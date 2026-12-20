@@ -1,0 +1,435 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Bell, ImagePlus, Moon, Palette, RotateCcw, Sparkles, Sun, Trash2 } from 'lucide-react';
+import { useApp } from '../lib/context';
+import { Locale } from '../shared/i18n-core';
+import { ACCENT_PRESETS, BACKGROUND_PRESETS, isValidHex, ThemeMode } from '../shared/theme';
+
+interface NotificationItem {
+  id: string;
+  type: 'task' | 'chat' | 'debt';
+  title: string;
+  subtitle: string;
+  href: string;
+}
+
+export function LanguageSwitcher() {
+  const { locale, setLocale, t } = useApp();
+  return (
+    <div
+      className="inline-flex items-center p-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] shrink-0"
+      role="group"
+      aria-label={t('common.language')}
+    >
+      {(['uz', 'ru', 'en'] as Locale[]).map((lang) => (
+        <button
+          key={lang}
+          type="button"
+          onClick={() => setLocale(lang)}
+          className={`px-2 py-1 text-[11px] font-semibold uppercase rounded-[6px] cursor-pointer whitespace-nowrap transition-colors ${
+            locale === lang
+              ? 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow-sm'
+              : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+          }`}
+        >
+          {lang.toUpperCase()}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) {
+  const { t, design, saveDesignInstant, applyDesignPreview, authHeaders, user, showToast } = useApp();
+  const [open, setOpen] = useState(false);
+  const [hexDraft, setHexDraft] = useState(design.accent);
+  const [uploading, setUploading] = useState(false);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setHexDraft(design.accent);
+  }, [design.accent]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (popRef.current && !popRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
+  const modes: Array<{ id: ThemeMode; label: string; icon: React.ComponentType<{ size?: number }> }> = [
+    { id: 'light', label: t('theme.light'), icon: Sun },
+    { id: 'dark', label: t('theme.dark'), icon: Moon },
+    { id: 'fazo', label: t('theme.fazo'), icon: Sparkles },
+  ];
+
+  const handleUploadBg = async (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      showToast(t('files.size_limit'));
+      return;
+    }
+    setUploading(true);
+    try {
+      if (user) {
+        const fd = new FormData();
+        fd.append('bg', file);
+        const res = await fetch('/api/settings/design/background', {
+          method: 'POST',
+          body: fd,
+          credentials: 'include',
+          headers: authHeaders(),
+        });
+        const data = await res.json();
+        if (res.ok && data.url) {
+          applyDesignPreview({ background: data.url });
+          showToast(t('common.saved'));
+          return;
+        }
+      }
+      // Also works immediately on Login screen (or fallback) via FileReader preview
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          applyDesignPreview({ background: reader.result });
+          showToast(t('common.saved'));
+        }
+      };
+      reader.readAsDataURL(file);
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1.5 shrink-0" ref={popRef}>
+      {/* Kun / Tun / Fazo segmented switch */}
+      <div
+        className="inline-flex items-center p-0.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)]"
+        role="group"
+        aria-label={t('common.theme')}
+      >
+        {modes.map((m) => {
+          const Icon = m.icon;
+          const active = design.mode === m.id;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              title={m.label}
+              aria-label={m.label}
+              onClick={() => saveDesignInstant({ mode: m.id })}
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded-[6px] cursor-pointer whitespace-nowrap transition-colors ${
+                active
+                  ? 'bg-[var(--accent)] text-white shadow-sm'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Icon size={13} />
+              {!compact && <span className="hidden lg:inline">{m.label}</span>}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Color & Background Upload Popover Trigger */}
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={t('theme.palette_title')}
+          title={t('theme.palette_title')}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
+        >
+          <span
+            className="w-3.5 h-3.5 rounded-full ring-1 ring-black/15 shrink-0"
+            style={{ backgroundColor: design.accent }}
+          />
+          <Palette size={14} />
+        </button>
+
+        {open && (
+          <div className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-full sm:mt-2 w-[300px] max-w-[calc(100vw-24px)] z-50 gt-popover p-4 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[var(--text)]">{t('theme.palette_title')}</div>
+              <button
+                type="button"
+                onClick={() =>
+                  saveDesignInstant({ mode: 'fazo', accent: '#0146D1', background: 'horizon', overlayOpacity: 38, blur: 0 })
+                }
+                className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] cursor-pointer"
+              >
+                <RotateCcw size={12} /> {t('theme.reset_default')}
+              </button>
+            </div>
+
+            {/* Mode Buttons inside popover for mobile convenience */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {modes.map((m) => {
+                const Icon = m.icon;
+                const active = design.mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => saveDesignInstant({ mode: m.id })}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-[var(--radius-sm)] border cursor-pointer transition-colors ${
+                      active
+                        ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
+                        : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    <Icon size={13} />
+                    <span>{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Accent Color Swatches + Custom Color Picker */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">{t('theme.pick_color')}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                {ACCENT_PRESETS.map((p) => {
+                  const selected = design.accent.toUpperCase() === p.hex.toUpperCase();
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      title={t(p.labelKey)}
+                      onClick={() => saveDesignInstant({ accent: p.hex })}
+                      className={`w-6 h-6 rounded-full cursor-pointer transition-transform hover:scale-110 ${
+                        selected ? 'ring-2 ring-offset-2 ring-[var(--text)] ring-offset-[var(--surface)]' : ''
+                      }`}
+                      style={{ backgroundColor: p.hex }}
+                    />
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  type="color"
+                  value={isValidHex(hexDraft) ? hexDraft : '#0146D1'}
+                  onChange={(e) => {
+                    const next = e.target.value.toUpperCase();
+                    setHexDraft(next);
+                    saveDesignInstant({ accent: next });
+                  }}
+                  aria-label={t('design.custom_hex')}
+                  className="w-9 h-8 rounded-[6px] border border-[var(--border)] bg-transparent cursor-pointer shrink-0 p-0.5"
+                />
+                <input
+                  type="text"
+                  value={hexDraft}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setHexDraft(v);
+                    if (isValidHex(v)) saveDesignInstant({ accent: v.toUpperCase() });
+                  }}
+                  placeholder="#0146D1"
+                  className="gt-input flex-1 px-2.5 py-1.5 text-xs font-mono-num"
+                />
+              </div>
+            </div>
+
+            {/* Background Preset & Custom Photo Upload */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">{t('design.background')}</div>
+              <div className="flex flex-wrap gap-1.5">
+                {BACKGROUND_PRESETS.map((bg) => {
+                  const active = design.background === bg.id;
+                  return (
+                    <button
+                      key={bg.id}
+                      type="button"
+                      onClick={() => saveDesignInstant({ background: bg.id })}
+                      className={`px-2 py-1 text-[11px] font-medium rounded-[6px] border cursor-pointer ${
+                        active
+                          ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
+                          : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+                      }`}
+                    >
+                      {t(bg.labelKey)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleUploadBg(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploading}
+                  onClick={() => fileRef.current?.click()}
+                  className="flex-1 gt-btn-secondary inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
+                >
+                  <ImagePlus size={14} />
+                  <span>{uploading ? t('app.loading') : t('theme.upload_photo')}</span>
+                </button>
+                {design.background && design.background !== 'none' && (
+                  <button
+                    type="button"
+                    onClick={() => saveDesignInstant({ background: 'none' })}
+                    title={t('theme.remove_photo')}
+                    aria-label={t('theme.remove_photo')}
+                    className="gt-btn-secondary p-1.5 text-[var(--danger)] cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <label className="space-y-1 text-[11px] text-[var(--text-muted)]">
+                  <div className="flex justify-between">
+                    <span>{t('design.opacity')}</span>
+                    <span className="font-mono-num">{design.overlayOpacity}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={15}
+                    max={90}
+                    value={design.overlayOpacity}
+                    onChange={(e) => applyDesignPreview({ overlayOpacity: Number(e.target.value) })}
+                    className="w-full accent-[var(--accent)]"
+                  />
+                </label>
+                <label className="space-y-1 text-[11px] text-[var(--text-muted)]">
+                  <div className="flex justify-between">
+                    <span>{t('design.blur')}</span>
+                    <span className="font-mono-num">{design.blur}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={14}
+                    value={design.blur}
+                    onChange={(e) => applyDesignPreview({ blur: Number(e.target.value) })}
+                    className="w-full accent-[var(--accent)]"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function NotificationsBell({ onNavigate }: { onNavigate: (path: string) => void }) {
+  const { t, apiFetch, authenticated } = useApp();
+  const [open, setOpen] = useState(false);
+  const [count, setCount] = useState(0);
+  const [items, setItems] = useState<NotificationItem[]>([]);
+  const ref = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    let active = true;
+    const load = () => {
+      apiFetch<{ count: number; items: NotificationItem[] }>('/api/notifications')
+        .then((res) => {
+          if (!active) return;
+          setCount(res.count || 0);
+          setItems(res.items || []);
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = setInterval(load, 60000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [authenticated, apiFetch]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
+  if (!authenticated) return null;
+
+  return (
+    <div className="relative shrink-0" ref={ref}>
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-label={t('notif.title')}
+        title={t('notif.title')}
+        className="relative p-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
+      >
+        <Bell size={16} />
+        {count > 0 && (
+          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[var(--danger)] text-white text-[10px] font-bold font-mono-num flex items-center justify-center shadow">
+            {count > 99 ? '99+' : count}
+          </span>
+        )}
+      </button>
+
+      {open && (
+        <div className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-full sm:mt-2 w-[320px] max-w-[calc(100vw-24px)] z-50 gt-popover overflow-hidden">
+          <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between">
+            <span className="text-xs font-semibold text-[var(--text)]">{t('notif.title')}</span>
+            <span className="text-[11px] font-mono-num text-[var(--text-muted)]">{count}</span>
+          </div>
+          <div className="max-h-[340px] overflow-y-auto divide-y divide-[var(--border)]">
+            {items.length === 0 ? (
+              <div className="px-4 py-6 text-xs text-center text-[var(--text-muted)]">{t('notif.empty')}</div>
+            ) : (
+              items.map((item) => {
+                const labelKey =
+                  item.type === 'task'
+                    ? 'notif.task_overdue'
+                    : item.type === 'chat'
+                    ? 'notif.chat_waiting'
+                    : 'notif.debt_alert';
+                const dotColor =
+                  item.type === 'task'
+                    ? 'text-[var(--danger)]'
+                    : item.type === 'chat'
+                    ? 'text-[var(--warning)]'
+                    : 'text-[var(--accent)]';
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onNavigate(item.href);
+                    }}
+                    className="w-full text-left px-4 py-3 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                  >
+                    <div className={`text-[10px] font-semibold uppercase tracking-wide ${dotColor}`}>{t(labelKey)}</div>
+                    <div className="text-xs font-medium text-[var(--text)] truncate mt-0.5">{item.title}</div>
+                    {item.subtitle && <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">{item.subtitle}</div>}
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

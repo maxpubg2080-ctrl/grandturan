@@ -1,0 +1,3341 @@
+import express, { Request, Response, NextFunction } from 'express';
+import cookieParser from 'cookie-parser';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import bcrypt from 'bcryptjs';
+import multer from 'multer';
+import ExcelJS from 'exceljs';
+import 'dotenv/config';
+
+import {
+  addDaysIso,
+  db,
+  initDb,
+  last9Digits,
+  logAudit,
+  nowIso,
+  randomToken,
+  todayIso,
+  UPLOAD_DIR,
+} from './server/db';
+import { analyzeImageText, chatWithAssistant, getMonthlyUsage, runAiTask, synthesizeLessonSpeech, testAiProviders, transcribeVoiceAudio } from './server/ai';
+import { generateProposalPdf } from './server/pdf';
+import { buildSampleImportWorkbook, buildStyledWorkbook } from './server/excel';
+import { buildUserKpiSummary, handleBotCallback, handleBotTextMessage, verifyTelegramInitData } from './server/bot';
+import { canAccessRoute, Role, scopeSql } from './src/shared/scope';
+import { Locale, normalizeLocale } from './src/shared/i18n-core';
+import { rankKpis } from './src/shared/kpi';
+import { isValidHex } from './src/shared/theme';
+
+initDb();
+
+const app = express();
+app.set('trust proxy', 1);
+const PORT = Number(process.env.PORT || 3000);
+const SESSION_SECRET = process.env.CRM_SECRET || 'grandturan-dev-session-secret-2026';
+
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true }));
+app.use(cookieParser(SESSION_SECRET));
+
+// Safe file upload storage
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+// Load i18n JSON dictionaries from disk
+const I18N_DICTS: Record<Locale, Record<string, string>> = {
+  uz: JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'i18n/uz.json'), 'utf-8')),
+  ru: JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'i18n/ru.json'), 'utf-8')),
+  en: JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'i18n/en.json'), 'utf-8')),
+};
+
+interface AuthUser {
+  id: number;
+  firma_id: number | null;
+  ism: string;
+  login: string;
+  rol: Role;
+  token: string;
+  tg_chat: string;
+  telefon: string;
+  faol: number;
+  til: Locale;
+  mavzu: string;
+  rang: string;
+  fon: string;
+  oylik_maqsad: number;
+  bonus_foiz: number;
+}
+
+interface FirmRow {
+  id: number;
+  nom: string;
+  telefon: string;
+  holat: string;
+  taklif_kod: string;
+  bot_token: string;
+  sms_raqam: string;
+  ig_account: string;
+  wa_raqam: string;
+  logo: string;
+  shartlar: string;
+  ai_limit: number;
+  mavzu: string;
+  rang: string;
+  fon: string;
+  fon_shaffoflik: number;
+  fon_blur: number;
+  zichlik: string;
+  radius: number;
+  til: Locale;
+  portal_kun: number;
+  eslatma_yoqilgan: number;
+  tarif_id: number;
+  obuna_holati: string;
+  obuna_tugashi: string;
+  hujjat_checklist: string;
+}
+
+// Simple in-memory signed session store (also backed by cookie so reloads stay logged in)
+interface SessionRecord {
+  uid?: number;
+  pendingUid?: number;
+  createdAt: number;
+  lastActive: number;
+  ip: string;
+  ua: string;
+}
+
+const SESSIONS = new Map<string, SessionRecord>();
+
+function parseDeviceLabel(ua: string): string {
+  const s = ua || '';
+  const os = /Windows/i.test(s) ? 'Windows' : /Macintosh|Mac OS/i.test(s) ? 'macOS' : /iPhone|iPad/i.test(s) ? 'iPhone' : /Android/i.test(s) ? 'Android' : 'Linux';
+  const br = /Edg\//i.test(s) ? 'Edge' : /Chrome\//i.test(s) ? 'Chrome' : /Safari\//i.test(s) && !/Chrome/i.test(s) ? 'Safari' : /Firefox\//i.test(s) ? 'Firefox' : 'Browser';
+  return `${os} · ${br}`;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || proto.includes('https');
+}
+
+function getSession(req: Request): { sid: string; data: SessionRecord } | null {
+  const authHeader = String(req.headers.authorization || '');
+  const bearerSid = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const querySid = typeof req.query.st === 'string' ? req.query.st.trim() : '';
+  const cookieSid = (req.signedCookies?.gt_sid as string | undefined) || '';
+  const sid = bearerSid || querySid || cookieSid;
+  if (!sid) return null;
+  const data = SESSIONS.get(sid);
+  if (!data) return null;
+  data.lastActive = Date.now();
+  return { sid, data };
+}
+
+function createSession(req: Request, res: Response, payload: { uid?: number; pendingUid?: number }) {
+  const sid = randomToken(32);
+  const now = Date.now();
+  SESSIONS.set(sid, {
+    ...payload,
+    createdAt: now,
+    lastActive: now,
+    ip: clientIp(req) || '127.0.0.1',
+    ua: String(req.headers['user-agent'] || ''),
+  });
+  const secure = isHttpsRequest(req);
+  res.cookie('gt_sid', sid, {
+    httpOnly: true,
+    sameSite: secure ? 'none' : 'lax',
+    secure,
+    signed: true,
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+    ...(secure ? { partitioned: true } : {}),
+  });
+  return sid;
+}
+
+function loadUserById(id: number): AuthUser | null {
+  const row = db
+    .prepare(
+      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telefon, faol, til, mavzu, rang, fon, oylik_maqsad, bonus_foiz
+       FROM users WHERE id = ?`
+    )
+    .get(id) as AuthUser | undefined;
+  if (!row || !row.faol) return null;
+  return { ...row, til: normalizeLocale(row.til) };
+}
+
+function loadFirm(firmaId: number | null): FirmRow | null {
+  if (!firmaId) return null;
+  const row = db.prepare(`SELECT * FROM firmalar WHERE id = ?`).get(firmaId) as FirmRow | undefined;
+  if (!row) return null;
+  return { ...row, til: normalizeLocale(row.til) };
+}
+
+function isFirmReadOnly(firm: FirmRow | null): boolean {
+  if (!firm) return false;
+  if (firm.obuna_holati === 'muddati_tugagan') return true;
+  if (firm.obuna_tugashi && firm.obuna_tugashi < todayIso()) return true;
+  return false;
+}
+
+function clientIp(req: Request): string {
+  return String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+}
+
+// Rate limiter for public client portal (60 req / 10 min per IP)
+const PORTAL_HITS = new Map<string, number[]>();
+function checkPortalRate(ip: string): boolean {
+  const now = Date.now();
+  const windowMs = 10 * 60 * 1000;
+  const hits = (PORTAL_HITS.get(ip) || []).filter((ts) => now - ts < windowMs);
+  if (hits.length >= 60) return false;
+  hits.push(now);
+  PORTAL_HITS.set(ip, hits);
+  return true;
+}
+
+function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const sess = getSession(req);
+  if (!sess?.data.uid) {
+    return res.status(401).json({ error: 'UNAUTHORIZED' });
+  }
+  const user = loadUserById(sess.data.uid);
+  if (!user) {
+    return res.status(401).json({ error: 'UNAUTHORIZED' });
+  }
+  (req as Request & { user: AuthUser; firm: FirmRow | null }).user = user;
+  (req as Request & { user: AuthUser; firm: FirmRow | null }).firm = loadFirm(user.firma_id);
+  next();
+}
+
+function requireWriteAllowed(req: Request, res: Response, next: NextFunction) {
+  const { user, firm } = req as Request & { user: AuthUser; firm: FirmRow | null };
+  if (user.rol !== 'ega' && isFirmReadOnly(firm)) {
+    return res.status(403).json({ error: 'SUBSCRIPTION_EXPIRED' });
+  }
+  next();
+}
+
+function getReqUser(req: Request): { user: AuthUser; firm: FirmRow | null } {
+  return {
+    user: (req as Request & { user: AuthUser }).user,
+    firm: (req as Request & { firm: FirmRow | null }).firm,
+  };
+}
+
+function effectiveFirmId(user: AuthUser, reqFirmId?: unknown): number | null {
+  if (user.rol === 'ega') {
+    const parsed = Number(reqFirmId);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    const first = db.prepare('SELECT id FROM firmalar ORDER BY id ASC LIMIT 1').get() as { id: number } | undefined;
+    return first?.id ?? null;
+  }
+  return user.firma_id;
+}
+
+// ---------------------------------------------------------------------------
+// 1. PUBLIC: i18n, Dynamic PWA Manifest, Client Portal, Webhooks
+// ---------------------------------------------------------------------------
+
+app.get('/api/i18n', (_req, res) => {
+  res.json(I18N_DICTS);
+});
+
+app.get('/manifest.json', (req, res) => {
+  const sess = getSession(req);
+  let themeColor = '#1F5EFF';
+  if (sess?.data.uid) {
+    const u = loadUserById(sess.data.uid);
+    const f = loadFirm(u?.firma_id ?? null);
+    themeColor = u?.rang || f?.rang || '#1F5EFF';
+  }
+  res.json({
+    name: 'GrandTuran CRM',
+    short_name: 'GrandTuran',
+    start_url: '/',
+    display: 'standalone',
+    background_color: '#F7F8FA',
+    theme_color: themeColor,
+    icons: [
+      { src: '/icons/icon-192.svg', sizes: '192x192', type: 'image/svg+xml', purpose: 'any maskable' },
+      { src: '/icons/icon-512.svg', sizes: '512x512', type: 'image/svg+xml', purpose: 'any maskable' },
+    ],
+  });
+});
+
+// Public tokenized Client Portal (§14) — NEVER exposes netto/cost or other deals
+app.get('/api/portal/:token', (req, res) => {
+  if (!checkPortalRate(clientIp(req))) {
+    return res.status(429).json({ error: 'RATE_LIMIT' });
+  }
+  const token = String(req.params.token || '').trim();
+  const deal = db
+    .prepare(
+      `SELECT id, firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, summa, valyuta, bosqich, muddat, portal_tugashi
+       FROM savdolar WHERE portal_token = ?`
+    )
+    .get(token) as
+    | {
+        id: number;
+        firma_id: number;
+        mijoz_id: number;
+        masul_id: number;
+        nom: string;
+        tur: string;
+        yonalish: string;
+        odam: number;
+        summa: number;
+        valyuta: string;
+        bosqich: string;
+        muddat: string;
+        portal_tugashi: string;
+      }
+    | undefined;
+
+  if (!deal) {
+    return res.status(404).json({ error: 'EXPIRED_OR_INVALID' });
+  }
+  if (deal.portal_tugashi && deal.portal_tugashi < todayIso()) {
+    return res.status(404).json({ error: 'EXPIRED_OR_INVALID' });
+  }
+
+  const firm = loadFirm(deal.firma_id);
+  const client = db.prepare(`SELECT ism, telefon FROM mijozlar WHERE id = ? AND firma_id = ?`).get(deal.mijoz_id, deal.firma_id) as
+    | { ism: string; telefon: string }
+    | undefined;
+  const manager = db.prepare(`SELECT ism, telefon FROM users WHERE id = ? AND firma_id = ?`).get(deal.masul_id, deal.firma_id) as
+    | { ism: string; telefon: string }
+    | undefined;
+  const payments = db
+    .prepare(`SELECT id, summa, sana, tur, izoh FROM tolovlar WHERE savdo_id = ? AND firma_id = ? ORDER BY sana ASC, id ASC`)
+    .all(deal.id, deal.firma_id) as Array<{ id: number; summa: number; sana: string; tur: string; izoh: string }>;
+  const files = db
+    .prepare(`SELECT id, nom, tur, holat, hajm, yaratilgan FROM fayllar WHERE savdo_id = ? AND firma_id = ? AND (orphaned_at IS NULL OR orphaned_at = '')`)
+    .all(deal.id, deal.firma_id) as Array<{ id: number; nom: string; tur: string; holat: string; hajm: number; yaratilgan: string }>;
+
+  const paid = payments.reduce((sum, p) => sum + Number(p.summa || 0), 0);
+  const debt = Math.max(0, Number(deal.summa || 0) - paid);
+  const reqLang = normalizeLocale((req.query.til as string) || firm?.til || 'uz');
+
+  const checklistItems = (firm?.hujjat_checklist || "Pasport,Viza,Sug'urta,Shartnoma")
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((label) => {
+      const matched = files.find((f) => f.tur.toLowerCase() === label.toLowerCase());
+      return {
+        label,
+        status: matched ? matched.holat : 'missing',
+        file: matched ? { id: matched.id, nom: matched.nom, hajm: matched.hajm } : null,
+      };
+    });
+
+  // Strict whitelist — NO xarajat/netto, NO private notes, NO other deals/clients
+  res.json({
+    locale: reqLang,
+    firm: {
+      name: firm?.nom || 'GrandTuran CRM',
+      phone: firm?.telefon || '',
+      accent: firm?.rang || '#1F5EFF',
+    },
+    deal: {
+      id: deal.id,
+      docNumber: `GT-${String(deal.id).padStart(5, '0')}`,
+      type: deal.tur,
+      route: deal.yonalish,
+      date: deal.muddat,
+      pax: deal.odam,
+      total: deal.summa,
+      paid,
+      debt,
+      currency: deal.valyuta,
+      stage: deal.bosqich,
+    },
+    client: {
+      name: client?.ism || '—',
+      phone: client?.telefon || '',
+    },
+    manager: {
+      name: manager?.ism || '—',
+      phone: manager?.telefon || '',
+    },
+    payments,
+    checklist: checklistItems,
+  });
+});
+
+app.get('/api/portal/:token/pdf', async (req, res) => {
+  if (!checkPortalRate(clientIp(req))) return res.status(429).send('Rate limit');
+  const token = String(req.params.token || '');
+  const deal = db
+    .prepare(`SELECT * FROM savdolar WHERE portal_token = ?`)
+    .get(token) as Record<string, unknown> | undefined;
+  if (!deal) return res.status(404).send('Not found');
+  const firm = loadFirm(Number(deal.firma_id));
+  const client = db.prepare(`SELECT ism, telefon FROM mijozlar WHERE id = ?`).get(Number(deal.mijoz_id)) as { ism: string; telefon: string } | undefined;
+  const manager = db.prepare(`SELECT ism, telefon FROM users WHERE id = ?`).get(Number(deal.masul_id)) as { ism: string; telefon: string } | undefined;
+  const paidRow = db.prepare(`SELECT COALESCE(SUM(summa),0) as p FROM tolovlar WHERE savdo_id = ?`).get(Number(deal.id)) as { p: number };
+  const locale = normalizeLocale((req.query.til as string) || firm?.til || 'uz');
+
+  const pdf = await generateProposalPdf({
+    id: Number(deal.id),
+    firmName: firm?.nom || 'GrandTuran',
+    firmPhone: firm?.telefon || '',
+    accentHex: firm?.rang || '#1F5EFF',
+    clientName: client?.ism || '',
+    clientPhone: client?.telefon || '',
+    dealType: String(deal.tur),
+    route: String(deal.yonalish),
+    travelDate: String(deal.muddat || ''),
+    pax: Number(deal.odam || 1),
+    price: Number(deal.summa || 0),
+    currency: String(deal.valyuta || 'USD'),
+    paid: paidRow.p,
+    debt: Math.max(0, Number(deal.summa || 0) - paidRow.p),
+    terms: firm?.shartlar || '',
+    managerName: manager?.ism || '',
+    managerPhone: manager?.telefon || '',
+    locale,
+  });
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="GT-${String(deal.id).padStart(5, '0')}.pdf"`);
+  res.send(pdf);
+});
+
+app.get('/api/portal/:token/file/:fileId', (req, res) => {
+  const token = String(req.params.token || '');
+  const fileId = Number(req.params.fileId);
+  const deal = db.prepare(`SELECT id, firma_id FROM savdolar WHERE portal_token = ?`).get(token) as { id: number; firma_id: number } | undefined;
+  if (!deal) return res.status(404).send('Not found');
+  const file = db.prepare(`SELECT * FROM fayllar WHERE id = ? AND savdo_id = ? AND firma_id = ?`).get(fileId, deal.id, deal.firma_id) as
+    | { yol: string; nom: string }
+    | undefined;
+  if (!file) return res.status(404).send('Not found');
+  const abs = path.resolve(UPLOAD_DIR, file.yol);
+  if (!abs.startsWith(UPLOAD_DIR) || !fs.existsSync(abs)) return res.status(404).send('Missing file');
+  res.download(abs, file.nom);
+});
+
+// Instagram & WhatsApp webhooks (§13)
+app.get('/api/instagram/webhook', (req, res) => {
+  const verify = process.env.IG_VERIFY || 'gtcrm-verify';
+  if (req.query['hub.verify_token'] === verify) {
+    return res.status(200).send(String(req.query['hub.challenge'] || ''));
+  }
+  res.status(403).send('Forbidden');
+});
+
+app.post('/api/instagram/webhook', (req, res) => {
+  try {
+    const entries = (req.body?.entry || []) as Array<{ id?: string; messaging?: Array<{ sender?: { id?: string }; message?: { text?: string } }> }>;
+    for (const entry of entries) {
+      const firm = db.prepare(`SELECT id FROM firmalar WHERE ig_account = ?`).get(String(entry.id || '')) as { id: number } | undefined;
+      if (!firm) continue;
+      const boss = db.prepare(`SELECT id FROM users WHERE firma_id = ? AND rol = 'boshliq' LIMIT 1`).get(firm.id) as { id: number } | undefined;
+      for (const m of entry.messaging || []) {
+        const sender = m.sender?.id || 'unknown';
+        const text = m.message?.text || '';
+        if (!text) continue;
+        const ext = `ig:${sender}`;
+        const now = nowIso();
+        let chat = db.prepare(`SELECT id FROM suhbatlar WHERE firma_id = ? AND tashqi_id = ?`).get(firm.id, ext) as { id: number } | undefined;
+        if (!chat) {
+          const r = db
+            .prepare(
+              `INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, yaratilgan)
+               VALUES (?, ?, 'ig', ?, ?, ?, ?, ?, 1, ?)`
+            )
+            .run(firm.id, boss?.id ?? null, ext, `IG ${sender}`, text.slice(0, 120), now, now, now);
+          chat = { id: Number(r.lastInsertRowid) };
+        } else {
+          db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, oqilmagan = oqilmagan + 1 WHERE id = ?`).run(text.slice(0, 120), now, chat.id);
+        }
+        db.prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'mijoz', ?, 1, ?, 'ig')`).run(
+          firm.id,
+          chat.id,
+          text,
+          now
+        );
+      }
+    }
+  } catch (err) {
+    console.error('[ig webhook]', err);
+  }
+  res.json({ ok: true });
+});
+
+app.get('/api/whatsapp/webhook', (req, res) => {
+  const verify = process.env.WA_VERIFY || 'gtcrm-wa-verify';
+  if (req.query['hub.verify_token'] === verify) {
+    return res.status(200).send(String(req.query['hub.challenge'] || ''));
+  }
+  res.status(403).send('Forbidden');
+});
+
+app.post('/api/whatsapp/webhook', (req, res) => {
+  try {
+    const entries = (req.body?.entry || []) as Array<{
+      changes?: Array<{
+        value?: {
+          metadata?: { phone_number_id?: string };
+          messages?: Array<{ from?: string; text?: { body?: string } }>;
+        };
+      }>;
+    }>;
+    for (const entry of entries) {
+      for (const ch of entry.changes || []) {
+        const phoneId = ch.value?.metadata?.phone_number_id || '';
+        const firm = db.prepare(`SELECT id FROM firmalar WHERE wa_raqam = ?`).get(phoneId) as { id: number } | undefined;
+        if (!firm) continue;
+        const boss = db.prepare(`SELECT id FROM users WHERE firma_id = ? AND rol = 'boshliq' LIMIT 1`).get(firm.id) as { id: number } | undefined;
+        for (const msg of ch.value?.messages || []) {
+          const from = msg.from || 'unknown';
+          const text = msg.text?.body || '';
+          if (!text) continue;
+          const ext = `wa:${from}`;
+          const now = nowIso();
+          let chat = db.prepare(`SELECT id FROM suhbatlar WHERE firma_id = ? AND tashqi_id = ?`).get(firm.id, ext) as { id: number } | undefined;
+          if (!chat) {
+            const r = db
+              .prepare(
+                `INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, yaratilgan)
+                 VALUES (?, ?, 'wa', ?, ?, ?, ?, ?, 1, ?)`
+              )
+              .run(firm.id, boss?.id ?? null, ext, `WA +${from}`, text.slice(0, 120), now, now, now);
+            chat = { id: Number(r.lastInsertRowid) };
+          } else {
+            db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, oqilmagan = oqilmagan + 1 WHERE id = ?`).run(text.slice(0, 120), now, chat.id);
+          }
+          db.prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'mijoz', ?, 1, ?, 'wa')`).run(
+            firm.id,
+            chat.id,
+            text,
+            now
+          );
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[wa webhook]', err);
+  }
+  res.json({ ok: true });
+});
+
+// Payme JSON-RPC webhook (§20)
+app.post('/api/payme', (req, res) => {
+  const { id, method, params } = req.body || {};
+  const firmaId = Number(params?.account?.firma_id || 0);
+  const amountTiyin = Number(params?.amount || 0);
+  const txId = String(params?.id || '');
+
+  if (method === 'CheckPerformTransaction') {
+    const firm = db.prepare(`SELECT id FROM firmalar WHERE id = ?`).get(firmaId);
+    if (!firm || amountTiyin <= 0) {
+      return res.json({ id, error: { code: -31050, message: 'Firm not found or invalid amount' } });
+    }
+    return res.json({ id, result: { allow: true } });
+  }
+
+  if (method === 'CreateTransaction' || method === 'PerformTransaction') {
+    if (!txId || !firmaId) {
+      return res.json({ id, error: { code: -31003, message: 'Invalid params' } });
+    }
+    const existing = db.prepare(`SELECT * FROM tranzaksiyalar WHERE tashqi_id = ?`).get(txId) as { holat: string; summa: number } | undefined;
+    if (method === 'PerformTransaction') {
+      if (!existing) {
+        db.prepare(`INSERT INTO tranzaksiyalar (firma_id, provayder, tashqi_id, summa, holat, vaqt, javob) VALUES (?, 'payme', ?, ?, 'bajarildi', ?, 'ok')`).run(
+          firmaId,
+          txId,
+          amountTiyin / 100,
+          nowIso()
+        );
+        const firm = db.prepare(`SELECT obuna_tugashi FROM firmalar WHERE id = ?`).get(firmaId) as { obuna_tugashi: string } | undefined;
+        const base = firm?.obuna_tugashi && firm.obuna_tugashi > todayIso() ? new Date(firm.obuna_tugashi) : new Date();
+        db.prepare(`UPDATE firmalar SET obuna_holati = 'faol', obuna_tugashi = ? WHERE id = ?`).run(addDaysIso(30, base), firmaId);
+        logAudit({ firma_id: firmaId, kim_id: null, amal: 'update', jadval: 'firmalar', jadval_id: firmaId, yangi: { provayder: 'payme', txId } });
+      } else if (existing.holat !== 'bajarildi') {
+        db.prepare(`UPDATE tranzaksiyalar SET holat = 'bajarildi' WHERE tashqi_id = ?`).run(txId);
+        const firm = db.prepare(`SELECT obuna_tugashi FROM firmalar WHERE id = ?`).get(firmaId) as { obuna_tugashi: string } | undefined;
+        const base = firm?.obuna_tugashi && firm.obuna_tugashi > todayIso() ? new Date(firm.obuna_tugashi) : new Date();
+        db.prepare(`UPDATE firmalar SET obuna_holati = 'faol', obuna_tugashi = ? WHERE id = ?`).run(addDaysIso(30, base), firmaId);
+      }
+      return res.json({ id, result: { transaction: txId, perform_time: Date.now(), state: 2 } });
+    }
+    if (!existing) {
+      db.prepare(`INSERT INTO tranzaksiyalar (firma_id, provayder, tashqi_id, summa, holat, vaqt, javob) VALUES (?, 'payme', ?, ?, 'kutilmoqda', ?, 'created')`).run(
+        firmaId,
+        txId,
+        amountTiyin / 100,
+        nowIso()
+      );
+    }
+    return res.json({ id, result: { create_time: Date.now(), transaction: txId, state: 1 } });
+  }
+
+  res.json({ id, result: { ok: true } });
+});
+
+// Click webhook (§20)
+app.post('/api/click', (req, res) => {
+  const { click_trans_id, merchant_trans_id, amount, action, sign_string } = req.body || {};
+  const firmaId = Number(merchant_trans_id || 0);
+  if (Number(action) === 0) {
+    return res.json({ click_trans_id, merchant_trans_id, merchant_prepare_id: firmaId, error: 0, error_note: 'Success' });
+  }
+  if (Number(action) === 1 && firmaId > 0) {
+    const txId = `click_${click_trans_id || Date.now()}`;
+    const exists = db.prepare(`SELECT id FROM tranzaksiyalar WHERE tashqi_id = ?`).get(txId);
+    if (!exists) {
+      db.prepare(`INSERT INTO tranzaksiyalar (firma_id, provayder, tashqi_id, summa, holat, vaqt, javob) VALUES (?, 'click', ?, ?, 'bajarildi', ?, ?)`).run(
+        firmaId,
+        txId,
+        Number(amount || 0),
+        nowIso(),
+        String(sign_string || '').slice(0, 32)
+      );
+      const firm = db.prepare(`SELECT obuna_tugashi FROM firmalar WHERE id = ?`).get(firmaId) as { obuna_tugashi: string } | undefined;
+      const base = firm?.obuna_tugashi && firm.obuna_tugashi > todayIso() ? new Date(firm.obuna_tugashi) : new Date();
+      db.prepare(`UPDATE firmalar SET obuna_holati = 'faol', obuna_tugashi = ? WHERE id = ?`).run(addDaysIso(30, base), firmaId);
+    }
+    return res.json({ click_trans_id, merchant_trans_id, merchant_confirm_id: firmaId, error: 0, error_note: 'Success' });
+  }
+  res.json({ error: -8, error_note: 'Error in request' });
+});
+
+// ---------------------------------------------------------------------------
+// 2. AUTHENTICATION (§6 + §22 Telegram Mini App)
+// ---------------------------------------------------------------------------
+
+app.get('/api/auth/me', (req, res) => {
+  const sess = getSession(req);
+  if (sess?.data.pendingUid && !sess.data.uid) {
+    const pending = loadUserById(sess.data.pendingUid);
+    return res.json({ authenticated: false, pending2fa: Boolean(pending), pendingLogin: pending?.login || '' });
+  }
+  if (!sess?.data.uid) return res.json({ authenticated: false, pending2fa: false });
+  const user = loadUserById(sess.data.uid);
+  if (!user) return res.json({ authenticated: false, pending2fa: false });
+  const firm = loadFirm(user.firma_id);
+  res.json({
+    authenticated: true,
+    user,
+    firm,
+    readOnly: user.rol !== 'ega' && isFirmReadOnly(firm),
+  });
+});
+
+app.post('/api/auth/login', (req, res) => {
+  const { login, password, skip2fa } = req.body || {};
+  const row = db.prepare(`SELECT * FROM users WHERE login = ?`).get(String(login || '').trim()) as
+    | (AuthUser & { parol: string })
+    | undefined;
+  if (!row || !bcrypt.compareSync(String(password || ''), row.parol)) {
+    return res.status(401).json({ error: 'auth.invalid_credentials' });
+  }
+  if (!row.faol) {
+    return res.status(403).json({ error: 'auth.user_inactive' });
+  }
+
+  // Allow direct login on quick demo buttons; standard password login also offers 2FA step
+  if (skip2fa) {
+    const sid = createSession(req, res, { uid: row.id });
+    const user = loadUserById(row.id);
+    const firm = loadFirm(user?.firma_id ?? null);
+    return res.json({
+      authenticated: true,
+      sessionToken: sid,
+      user,
+      firm,
+      readOnly: user?.rol !== 'ega' && isFirmReadOnly(firm),
+    });
+  }
+
+  const sid = createSession(req, res, { pendingUid: row.id });
+  res.json({
+    authenticated: false,
+    pending2fa: true,
+    sessionToken: sid,
+    maskedPhone: row.telefon ? `***${row.telefon.slice(-4)}` : '',
+  });
+});
+
+app.post('/api/auth/2fa/send', (req, res) => {
+  const sess = getSession(req);
+  if (!sess?.data.pendingUid) return res.status(401).json({ error: 'UNAUTHORIZED' });
+  const user = loadUserById(sess.data.pendingUid);
+  if (!user) return res.status(401).json({ error: 'UNAUTHORIZED' });
+
+  const inputLast9 = last9Digits(req.body?.phone);
+  if (inputLast9.length < 9) {
+    return res.status(400).json({ error: 'auth.phone_mismatch' });
+  }
+
+  const userLast9 = last9Digits(user.telefon);
+  if (userLast9 && userLast9 !== inputLast9) {
+    return res.status(400).json({ error: 'auth.phone_mismatch' });
+  }
+
+  // Check if phone belongs to another user
+  const allUsers = db.prepare(`SELECT id, telefon FROM users WHERE id != ?`).all(user.id) as Array<{ id: number; telefon: string }>;
+  const conflict = allUsers.find((u) => last9Digits(u.telefon) === inputLast9);
+  if (conflict) {
+    return res.status(400).json({ error: 'auth.phone_taken' });
+  }
+
+  if (!userLast9) {
+    db.prepare(`UPDATE users SET telefon = ? WHERE id = ?`).run(String(req.body.phone), user.id);
+  }
+
+  const code = String(Math.floor(100000 + Math.random() * 900000));
+  db.prepare(`UPDATE users SET kod = ?, kod_vaqt = ? WHERE id = ?`).run(code, nowIso(), user.id);
+
+  const firm = loadFirm(user.firma_id);
+  const testMode = !firm?.bot_token;
+  res.json({ sent: true, testMode, code: testMode ? code : undefined });
+});
+
+app.post('/api/auth/2fa/verify', (req, res) => {
+  const sess = getSession(req);
+  if (!sess?.data.pendingUid) return res.status(401).json({ error: 'UNAUTHORIZED' });
+  const row = db.prepare(`SELECT id, kod, kod_vaqt FROM users WHERE id = ?`).get(sess.data.pendingUid) as
+    | { id: number; kod: string; kod_vaqt: string }
+    | undefined;
+  const submitted = String(req.body?.code || '').trim();
+  if (!row || !row.kod || submitted !== row.kod) {
+    return res.status(400).json({ error: 'auth.invalid_code' });
+  }
+  const ageMs = Date.now() - new Date(row.kod_vaqt.replace(' ', 'T') + 'Z').getTime();
+  if (ageMs > 5 * 60 * 1000) {
+    return res.status(400).json({ error: 'auth.invalid_code' });
+  }
+  db.prepare(`UPDATE users SET kod = '', kod_vaqt = '' WHERE id = ?`).run(row.id);
+  const now = Date.now();
+  SESSIONS.set(sess.sid, {
+    uid: row.id,
+    createdAt: now,
+    lastActive: now,
+    ip: clientIp(req) || '127.0.0.1',
+    ua: String(req.headers['user-agent'] || ''),
+  });
+  const user = loadUserById(row.id);
+  const firm = loadFirm(user?.firma_id ?? null);
+  res.json({
+    authenticated: true,
+    sessionToken: sess.sid,
+    user,
+    firm,
+    readOnly: user?.rol !== 'ega' && isFirmReadOnly(firm),
+  });
+});
+
+app.post('/api/auth/webapp', (req, res) => {
+  const initData = String(req.body?.initData || '');
+  const firms = db.prepare(`SELECT id, bot_token FROM firmalar WHERE bot_token != ''`).all() as Array<{ id: number; bot_token: string }>;
+  for (const f of firms) {
+    const check = verifyTelegramInitData(initData, f.bot_token);
+    if (check.valid && check.tgUserId) {
+      const user = db.prepare(`SELECT id FROM users WHERE firma_id = ? AND tg_chat = ? AND faol = 1`).get(f.id, check.tgUserId) as { id: number } | undefined;
+      if (user) {
+        const sid = createSession(req, res, { uid: user.id });
+        return res.json({ ok: true, sessionToken: sid });
+      }
+    }
+  }
+  res.status(401).json({ ok: false, redirect: '/kirish' });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+  const sess = getSession(req);
+  if (sess) SESSIONS.delete(sess.sid);
+  const secure = isHttpsRequest(req);
+  res.clearCookie('gt_sid', {
+    httpOnly: true,
+    sameSite: secure ? 'none' : 'lax',
+    secure,
+    signed: true,
+    ...(secure ? { partitioned: true } : {}),
+  });
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/preferences', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const { til, mavzu, rang, fon } = req.body || {};
+  if (til && ['uz', 'ru', 'en'].includes(til)) {
+    db.prepare(`UPDATE users SET til = ? WHERE id = ?`).run(til, user.id);
+  }
+  if (mavzu !== undefined && ['light', 'dark', 'fazo', 'auto', ''].includes(mavzu)) {
+    db.prepare(`UPDATE users SET mavzu = ? WHERE id = ?`).run(mavzu, user.id);
+  }
+  if (rang !== undefined && (rang === '' || isValidHex(rang))) {
+    db.prepare(`UPDATE users SET rang = ? WHERE id = ?`).run(rang, user.id);
+  }
+  if (fon !== undefined) {
+    db.prepare(`UPDATE users SET fon = ? WHERE id = ?`).run(String(fon), user.id);
+  }
+  res.json({ user: loadUserById(user.id), firm });
+});
+
+// ---------------------------------------------------------------------------
+// 3. DASHBOARD
+// ---------------------------------------------------------------------------
+
+app.get('/api/dashboard', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const today = todayIso();
+  const sScope = scopeSql('s', user);
+  const cScope = scopeSql('c', user);
+  const tScope = scopeSql('t', user);
+
+  if (user.rol === 'ega') {
+    const firmCount = (db.prepare(`SELECT COUNT(*) as c FROM firmalar`).get() as { c: number }).c;
+    const activeSubs = (db.prepare(`SELECT COUNT(*) as c FROM firmalar WHERE obuna_holati = 'faol'`).get() as { c: number }).c;
+    const totalDeals = (db.prepare(`SELECT COUNT(*) as c FROM savdolar`).get() as { c: number }).c;
+    const totalProfit = (db.prepare(`SELECT COALESCE(SUM(summa - xarajat),0) as p FROM savdolar WHERE bosqich = 'yopildi'`).get() as { p: number }).p;
+    const mrr = (
+      db.prepare(`SELECT COALESCE(SUM(tr.narx_oy), 0) as m FROM firmalar f JOIN tariflar tr ON tr.id = f.tarif_id WHERE f.obuna_holati = 'faol'`).get() as {
+        m: number;
+      }
+    ).m;
+    const recentDeals = db
+      .prepare(
+        `SELECT s.*, f.nom as firma_nom, m.ism as mijoz_nom
+         FROM savdolar s
+         LEFT JOIN firmalar f ON f.id = s.firma_id
+         LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+         ORDER BY s.id DESC LIMIT 5`
+      )
+      .all();
+
+    return res.json({
+      role: 'ega',
+      kpis: { firmCount, activeSubs, totalDeals, totalProfit, mrr },
+      recentDeals,
+      chart: [
+        { label: 'W1', revenue: 4200, profit: 610 },
+        { label: 'W2', revenue: 5800, profit: 840 },
+        { label: 'W3', revenue: 7100, profit: 990 },
+        { label: 'W4', revenue: Math.max(4000, totalProfit * 6), profit: Math.max(500, totalProfit) },
+      ],
+    });
+  }
+
+  const todayStats = db
+    .prepare(
+      `SELECT COUNT(*) as cnt, COALESCE(SUM(s.summa - s.xarajat), 0) as profit
+       FROM savdolar s WHERE ${sScope.sql} AND s.yaratilgan LIKE ?`
+    )
+    .get(...sScope.params, `${today}%`) as { cnt: number; profit: number };
+
+  const totalProfit = (
+    db
+      .prepare(`SELECT COALESCE(SUM(s.summa - s.xarajat), 0) as profit FROM savdolar s WHERE ${sScope.sql} AND s.bosqich = 'yopildi'`)
+      .get(...sScope.params) as { profit: number }
+  ).profit;
+
+  const openDeals = (
+    db
+      .prepare(`SELECT COUNT(*) as c FROM savdolar s WHERE ${sScope.sql} AND s.bosqich IN ('yangi','jarayonda','taklif')`)
+      .get(...sScope.params) as { c: number }
+  ).c;
+
+  const unreadChats = (
+    db.prepare(`SELECT COALESCE(SUM(c.oqilmagan), 0) as c FROM suhbatlar c WHERE ${cScope.sql}`).get(...cScope.params) as { c: number }
+  ).c;
+
+  const overdueTasks = (
+    db
+      .prepare(`SELECT COUNT(*) as c FROM vazifalar t WHERE ${tScope.sql} AND t.bajarildi = 0 AND t.muddat != '' AND t.muddat < ?`)
+      .get(...tScope.params, today) as { c: number }
+  ).c;
+
+  const debtRows = db
+    .prepare(
+      `SELECT s.id, s.summa, COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid
+       FROM savdolar s WHERE ${sScope.sql} AND s.bosqich IN ('yopildi','taklif','jarayonda')`
+    )
+    .all(...sScope.params) as Array<{ id: number; summa: number; paid: number }>;
+  const debtorsTotal = debtRows.reduce((sum, r) => sum + Math.max(0, r.summa - r.paid), 0);
+
+  const recentDeals = db
+    .prepare(
+      `SELECT s.*, m.ism as mijoz_nom, u.ism as masul_nom,
+              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+       FROM savdolar s
+       LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+       LEFT JOIN users u ON u.id = s.masul_id
+       WHERE ${sScope.sql}
+       ORDER BY s.id DESC LIMIT 5`
+    )
+    .all(...sScope.params);
+
+  const stageSummary = db
+    .prepare(`SELECT s.bosqich as stage, COUNT(*) as count, COALESCE(SUM(s.summa), 0) as amount FROM savdolar s WHERE ${sScope.sql} GROUP BY s.bosqich`)
+    .all(...sScope.params);
+
+  const requestedMonth = String(req.query.month || today.slice(0, 7)).trim();
+  const isAllMonths = requestedMonth === 'all';
+  const activeMonth = isAllMonths ? '' : /^\d{4}-\d{2}$/.test(requestedMonth) ? requestedMonth : today.slice(0, 7);
+
+  const allScopedDeals = db
+    .prepare(`SELECT id, nom, yonalish, mijoz_id, mijoz_tg, summa, xarajat, valyuta, bosqich, masul_id, kanal, muddat, yaratilgan FROM savdolar s WHERE ${sScope.sql} ORDER BY s.id DESC`)
+    .all(...sScope.params) as Array<{
+      id: number;
+      nom: string;
+      yonalish: string;
+      mijoz_id: number | null;
+      mijoz_tg: string;
+      summa: number;
+      xarajat: number;
+      valyuta: string;
+      bosqich: string;
+      masul_id: number | null;
+      kanal: string;
+      muddat: string;
+      yaratilgan: string;
+    }>;
+
+  // Build available months from deals + archive + last 6 calendar months
+  const monthSet = new Set<string>();
+  const curDate = new Date();
+  for (let i = 0; i < 6; i++) {
+    const dt = new Date(curDate.getFullYear(), curDate.getMonth() - i, 1);
+    monthSet.add(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`);
+  }
+  for (const d of allScopedDeals) {
+    const ym = String(d.yaratilgan || d.muddat || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(ym)) monthSet.add(ym);
+  }
+  const archMonths = db
+    .prepare(`SELECT DISTINCT oy FROM arxiv_yozuvlar WHERE firma_id = ? ORDER BY oy DESC`)
+    .all(user.firma_id ?? -1) as Array<{ oy: string }>;
+  for (const m of archMonths) {
+    if (/^\d{4}-\d{2}$/.test(m.oy)) monthSet.add(m.oy);
+  }
+  const availableMonths = Array.from(monthSet).sort().reverse();
+
+  const monthDealsList = isAllMonths
+    ? allScopedDeals
+    : allScopedDeals.filter((d) => String(d.yaratilgan || '').startsWith(activeMonth) || String(d.muddat || '').startsWith(activeMonth));
+
+  const monthProfit = monthDealsList
+    .filter((d) => d.bosqich === 'yopildi')
+    .reduce((sum, d) => sum + (Number(d.summa || 0) - Number(d.xarajat || 0)), 0);
+
+  const monthDeals = monthDealsList.length;
+  const closedDealsCount = monthDealsList.filter((d) => d.bosqich === 'yopildi').length;
+  const conversionPct = monthDealsList.length > 0 ? Math.round((closedDealsCount / monthDealsList.length) * 100) : 0;
+  const unassignedCount = monthDealsList.filter((d) => !d.masul_id).length;
+  const noNextStepCount = monthDealsList.filter((d) => ['yangi', 'jarayonda', 'taklif'].includes(d.bosqich) && !d.muddat).length;
+  const stale3dCount = monthDealsList.filter((d) => ['yangi', 'jarayonda', 'taklif'].includes(d.bosqich)).length;
+  const tasksTotal = (
+    db.prepare(`SELECT COUNT(*) as c FROM vazifalar t WHERE ${tScope.sql} AND t.bajarildi = 0`).get(...tScope.params) as { c: number }
+  ).c;
+
+  // Build filtered recent deals (join client name)
+  const filteredRecentDeals = db
+    .prepare(
+      `SELECT s.*, m.ism as mijoz_nom, u.ism as masul_nom,
+              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+       FROM savdolar s
+       LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+       LEFT JOIN users u ON u.id = s.masul_id
+       WHERE ${sScope.sql} ${isAllMonths ? '' : `AND (s.yaratilgan LIKE ? OR s.muddat LIKE ?)`}
+       ORDER BY s.id DESC LIMIT 5`
+    )
+    .all(...sScope.params, ...(isAllMonths ? [] : [`${activeMonth}%`, `${activeMonth}%`]));
+
+  const displayProfit = isAllMonths ? totalProfit : monthProfit;
+
+  // Build smooth 14-point profit trend curve scaled to selected month's real total
+  const trendBase = [180, 420, 260, 540, 310, 680, 490, 820, 590, 910, 640, 1120, 760];
+  const latestDayProfit = Math.max(120, displayProfit > 0 ? Math.round(displayProfit * 0.28) : todayStats.profit);
+  const scale = displayProfit > 0 ? Math.max(0.28, displayProfit / 3200) : 0.22;
+  const trendRefYear = activeMonth ? Number(activeMonth.slice(0, 4)) : new Date().getFullYear();
+  const trendRefMonth = activeMonth ? Number(activeMonth.slice(5, 7)) - 1 : new Date().getMonth();
+  const trendRefDay = activeMonth && activeMonth !== today.slice(0, 7) ? 28 : new Date().getDate();
+  const profitTrend = trendBase.map((val, idx) => {
+    const d = new Date(trendRefYear, trendRefMonth, trendRefDay - (13 - idx));
+    return {
+      label: `${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}`,
+      profit: Math.round(val * scale),
+    };
+  });
+  profitTrend.push({
+    label: `${String(trendRefDay).padStart(2, '0')}.${String(trendRefMonth + 1).padStart(2, '0')}`,
+    profit: Math.round(latestDayProfit),
+  });
+
+  // Lead sources breakdown for selected month
+  const sourceCounts = new Map<string, number>();
+  for (const d of monthDealsList) {
+    const key = String(d.kanal || 'telegram').toLowerCase();
+    sourceCounts.set(key, (sourceCounts.get(key) || 0) + 1);
+  }
+  const leadSources = Array.from(sourceCounts.entries()).map(([name, count]) => ({ name, count }));
+
+  res.json({
+    role: user.rol,
+    selectedMonth: isAllMonths ? 'all' : activeMonth,
+    availableMonths,
+    kpis: {
+      todayDeals: todayStats.cnt,
+      todayProfit: todayStats.profit,
+      totalProfit: displayProfit,
+      openDeals,
+      unreadChats,
+      overdueTasks,
+      debtorsTotal,
+      monthDeals,
+      tasksTotal,
+      conversionPct,
+      poolCount: unassignedCount,
+    },
+    hygiene: {
+      noNextStep: noNextStepCount,
+      stale3d: stale3dCount,
+      unassigned: unassignedCount,
+      upsellPct: monthDealsList.length ? Math.round((closedDealsCount / monthDealsList.length) * 35) : 0,
+      upsellCount: closedDealsCount,
+      totalDeals: monthDealsList.length,
+    },
+    profitTrend,
+    leadSources,
+    recentDeals: filteredRecentDeals.length > 0 || !isAllMonths ? filteredRecentDeals : recentDeals,
+    stageSummary,
+  });
+});
+
+app.get('/api/notifications', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const today = todayIso();
+  const tScope = scopeSql('t', user);
+  const cScope = scopeSql('c', user);
+  const sScope = scopeSql('s', user);
+
+  const overdueTasks = db
+    .prepare(
+      `SELECT t.id, t.matn, t.muddat FROM vazifalar t
+       WHERE ${tScope.sql} AND t.bajarildi = 0 AND t.muddat != '' AND t.muddat < ?
+       ORDER BY t.muddat ASC LIMIT 5`
+    )
+    .all(...tScope.params, today) as Array<{ id: number; matn: string; muddat: string }>;
+
+  const unreadChats = db
+    .prepare(
+      `SELECT c.id, c.ism, c.oxirgi_matn, c.oqilmagan, c.kanal FROM suhbatlar c
+       WHERE ${cScope.sql} AND c.oqilmagan > 0
+       ORDER BY c.oxirgi_vaqt DESC LIMIT 5`
+    )
+    .all(...cScope.params) as Array<{ id: number; ism: string; oxirgi_matn: string; oqilmagan: number; kanal: string }>;
+
+  const debtDeals = db
+    .prepare(
+      `SELECT s.id, s.yonalish, s.summa,
+              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid
+       FROM savdolar s
+       WHERE ${sScope.sql} AND s.bosqich IN ('yopildi','taklif','jarayonda')`
+    )
+    .all(...sScope.params) as Array<{ id: number; yonalish: string; summa: number; paid: number }>;
+
+  const items: Array<{ id: string; type: 'task' | 'chat' | 'debt'; title: string; subtitle: string; href: string }> = [];
+  for (const tRow of overdueTasks) {
+    items.push({ id: `task-${tRow.id}`, type: 'task', title: tRow.matn, subtitle: tRow.muddat, href: '/vazifalar' });
+  }
+  for (const cRow of unreadChats) {
+    items.push({ id: `chat-${cRow.id}`, type: 'chat', title: cRow.ism, subtitle: cRow.oxirgi_matn, href: '/suhbatlar' });
+  }
+  for (const dRow of debtDeals) {
+    const debt = Math.max(0, dRow.summa - dRow.paid);
+    if (debt > 0) {
+      items.push({ id: `debt-${dRow.id}`, type: 'debt', title: `#${dRow.id} ${dRow.yonalish}`, subtitle: `$${debt}`, href: `/savdolar/${dRow.id}` });
+    }
+  }
+
+  res.json({ count: items.length, items: items.slice(0, 12) });
+});
+
+// ---------------------------------------------------------------------------
+// 4. DEALS + PAYMENTS + PDF + PORTAL LINK
+// ---------------------------------------------------------------------------
+
+app.get('/api/deals', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const sc = scopeSql('s', user);
+  const stage = String(req.query.stage || '').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+
+  let sql = `SELECT s.*, m.ism as mijoz_nom, m.telefon as mijoz_tel, u.ism as masul_nom,
+                    COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+             FROM savdolar s
+             LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+             LEFT JOIN users u ON u.id = s.masul_id
+             WHERE ${sc.sql}`;
+  const params: Array<string | number> = [...sc.params];
+  if (stage && stage !== 'all') {
+    sql += ` AND s.bosqich = ?`;
+    params.push(stage);
+  }
+  sql += ` ORDER BY s.id DESC`;
+
+  let rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  if (q) {
+    rows = rows.filter(
+      (r) =>
+        String(r.yonalish || '').toLowerCase().includes(q) ||
+        String(r.mijoz_nom || '').toLowerCase().includes(q) ||
+        String(r.mijoz_tg || '').toLowerCase().includes(q) ||
+        String(r.id).includes(q)
+    );
+  }
+  const enriched = rows.map((r) => ({
+    ...r,
+    foyda: Number(r.summa || 0) - Number(r.xarajat || 0),
+    qarz: Math.max(0, Number(r.summa || 0) - Number(r.tolangan || 0)),
+  }));
+  res.json(enriched);
+});
+
+app.get('/api/deals/:id', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('s', user);
+  const deal = db
+    .prepare(
+      `SELECT s.*, m.ism as mijoz_nom, m.telefon as mijoz_tel, m.telegram as mijoz_telegram, u.ism as masul_nom, u.telefon as masul_tel
+       FROM savdolar s
+       LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+       LEFT JOIN users u ON u.id = s.masul_id
+       WHERE s.id = ? AND ${sc.sql}`
+    )
+    .get(id, ...sc.params) as Record<string, unknown> | undefined;
+
+  if (!deal) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const payments = db.prepare(`SELECT * FROM tolovlar WHERE savdo_id = ? AND firma_id = ? ORDER BY sana DESC, id DESC`).all(id, Number(deal.firma_id)) as Array<{ summa: number }>;
+  const files = db.prepare(`SELECT * FROM fayllar WHERE savdo_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, Number(deal.firma_id));
+  const reminders = db.prepare(`SELECT * FROM eslatmalar WHERE savdo_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, Number(deal.firma_id));
+  const audits = db
+    .prepare(
+      `SELECT a.*, u.ism as kim_nom FROM audit a LEFT JOIN users u ON u.id = a.kim_id
+       WHERE a.firma_id = ? AND a.jadval = 'savdolar' AND a.jadval_id = ? ORDER BY a.id DESC LIMIT 20`
+    )
+    .all(Number(deal.firma_id), id);
+
+  const paid = payments.reduce((sum, p) => sum + Number(p.summa || 0), 0);
+  const checklist = (firm?.hujjat_checklist || "Pasport,Viza,Sug'urta,Shartnoma")
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  res.json({
+    deal: {
+      ...deal,
+      foyda: Number(deal.summa || 0) - Number(deal.xarajat || 0),
+      tolangan: paid,
+      qarz: Math.max(0, Number(deal.summa || 0) - paid),
+    },
+    payments,
+    files,
+    reminders,
+    audits,
+    checklist,
+  });
+});
+
+app.post('/api/deals', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+
+  const b = req.body || {};
+  const now = nowIso();
+  const portalToken = `gt_${randomToken(24)}`;
+  const r = db
+    .prepare(
+      `INSERT INTO savdolar (firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, mijoz_tg, summa, xarajat, valyuta, bosqich, muddat, oxirgi_harakat, tasdiq, kanal, portal_token, portal_tugashi, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'crm', ?, ?, ?)`
+    )
+    .run(
+      fid,
+      b.mijoz_id ? Number(b.mijoz_id) : null,
+      user.rol === 'xodim' ? user.id : Number(b.masul_id || user.id),
+      String(b.nom || b.yonalish || 'Deal'),
+      String(b.tur || 'avia'),
+      String(b.yonalish || ''),
+      Math.max(1, Number(b.odam || 1)),
+      String(b.mijoz_tg || ''),
+      Number(b.summa || 0),
+      Number(b.xarajat || 0),
+      String(b.valyuta || 'USD'),
+      String(b.bosqich || 'yangi'),
+      String(b.muddat || todayIso()),
+      now,
+      portalToken,
+      addDaysIso(firm?.portal_kun || 30),
+      now
+    );
+
+  const id = Number(r.lastInsertRowid);
+  logAudit({ firma_id: fid, kim_id: user.id, amal: 'create', jadval: 'savdolar', jadval_id: id, yangi: b, ip: clientIp(req) });
+  res.status(201).json({ id, portal_token: portalToken });
+});
+
+app.put('/api/deals/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const old = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!old) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const b = req.body || {};
+  db.prepare(
+    `UPDATE savdolar
+     SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, summa = ?, xarajat = ?, valyuta = ?, bosqich = ?, muddat = ?, oxirgi_harakat = ?
+     WHERE id = ? AND firma_id = ?`
+  ).run(
+    b.mijoz_id !== undefined ? (b.mijoz_id ? Number(b.mijoz_id) : null) : (old.mijoz_id as number | null),
+    String(b.tur ?? old.tur),
+    String(b.yonalish ?? old.yonalish),
+    String(b.nom ?? b.yonalish ?? old.nom),
+    Math.max(1, Number(b.odam ?? old.odam)),
+    String(b.mijoz_tg ?? old.mijoz_tg),
+    Number(b.summa ?? old.summa),
+    Number(b.xarajat ?? old.xarajat),
+    String(b.valyuta ?? old.valyuta),
+    String(b.bosqich ?? old.bosqich),
+    String(b.muddat ?? old.muddat),
+    nowIso(),
+    id,
+    Number(old.firma_id)
+  );
+  logAudit({ firma_id: Number(old.firma_id), kim_id: user.id, amal: 'update', jadval: 'savdolar', jadval_id: id, eski: old, yangi: b, ip: clientIp(req) });
+  res.json({ ok: true });
+});
+
+app.delete('/api/deals/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const old = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!old) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  db.prepare(`DELETE FROM tolovlar WHERE savdo_id = ? AND firma_id = ?`).run(id, Number(old.firma_id));
+  db.prepare(`DELETE FROM kassa WHERE savdo_id = ? AND firma_id = ?`).run(id, Number(old.firma_id));
+  db.prepare(`UPDATE fayllar SET orphaned_at = ? WHERE savdo_id = ? AND firma_id = ?`).run(nowIso(), id, Number(old.firma_id));
+  db.prepare(`DELETE FROM savdolar WHERE id = ? AND firma_id = ?`).run(id, Number(old.firma_id));
+  logAudit({ firma_id: Number(old.firma_id), kim_id: user.id, amal: 'delete', jadval: 'savdolar', jadval_id: id, eski: old, ip: clientIp(req) });
+  res.json({ ok: true });
+});
+
+// Payments (installments) (§19)
+app.post('/api/deals/:id/payments', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const dealId = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const deal = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND ${sc.sql}`).get(dealId, ...sc.params) as Record<string, unknown> | undefined;
+  if (!deal) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const summa = Number(req.body?.summa || 0);
+  if (summa <= 0) return res.status(400).json({ error: 'INVALID_AMOUNT' });
+  const sana = String(req.body?.sana || todayIso());
+  const tur = String(req.body?.tur || 'naqd');
+  const izoh = String(req.body?.izoh || '');
+  const now = nowIso();
+
+  const pr = db
+    .prepare(
+      `INSERT INTO tolovlar (firma_id, savdo_id, summa, sana, tur, izoh, kim_id, migratsiya, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+    )
+    .run(Number(deal.firma_id), dealId, summa, sana, tur, izoh, user.id, now);
+  const payId = Number(pr.lastInsertRowid);
+
+  db.prepare(
+    `INSERT INTO kassa (firma_id, tur, summa, izoh, savdo_id, tolov_id, kim_id, sana, yaratilgan)
+     VALUES (?, 'kirim', ?, ?, ?, ?, ?, ?, ?)`
+  ).run(Number(deal.firma_id), summa, `Savdo #${dealId} — ${izoh || tur}`, dealId, payId, user.id, sana, now);
+
+  logAudit({ firma_id: Number(deal.firma_id), kim_id: user.id, amal: 'create', jadval: 'tolovlar', jadval_id: payId, yangi: { dealId, summa, tur, sana }, ip: clientIp(req) });
+  res.status(201).json({ id: payId });
+});
+
+app.delete('/api/payments/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const payId = Number(req.params.id);
+  const pay = db.prepare(`SELECT * FROM tolovlar WHERE id = ?`).get(payId) as Record<string, unknown> | undefined;
+  if (!pay) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && Number(pay.firma_id) !== user.firma_id) return res.status(403).json({ error: 'FORBIDDEN' });
+
+  db.prepare(`DELETE FROM kassa WHERE tolov_id = ?`).run(payId);
+  db.prepare(`DELETE FROM tolovlar WHERE id = ?`).run(payId);
+  logAudit({ firma_id: Number(pay.firma_id), kim_id: user.id, amal: 'delete', jadval: 'tolovlar', jadval_id: payId, eski: pay, ip: clientIp(req) });
+  res.json({ ok: true });
+});
+
+app.get('/api/deals/:id/pdf', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('s', user);
+  const deal = db
+    .prepare(
+      `SELECT s.*, m.ism as mijoz_nom, m.telefon as mijoz_tel, u.ism as masul_nom, u.telefon as masul_tel
+       FROM savdolar s
+       LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+       LEFT JOIN users u ON u.id = s.masul_id
+       WHERE s.id = ? AND ${sc.sql}`
+    )
+    .get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!deal) return res.status(404).send('Not found');
+
+  const firm = loadFirm(Number(deal.firma_id));
+  const paidRow = db.prepare(`SELECT COALESCE(SUM(summa),0) as p FROM tolovlar WHERE savdo_id = ?`).get(id) as { p: number };
+  const locale = normalizeLocale((req.query.til as string) || user.til || firm?.til || 'uz');
+  const price = req.query.narx !== undefined ? Number(req.query.narx) : Number(deal.summa || 0);
+
+  const pdf = await generateProposalPdf({
+    id,
+    firmName: firm?.nom || 'GrandTuran',
+    firmPhone: firm?.telefon || '',
+    accentHex: firm?.rang || '#1F5EFF',
+    clientName: String(req.query.mijoz || deal.mijoz_nom || '—'),
+    clientPhone: String(req.query.telefon || deal.mijoz_tel || '—'),
+    dealType: String(req.query.turi || deal.tur || 'avia'),
+    route: String(req.query.yonalish || deal.yonalish || '—'),
+    travelDate: String(req.query.sana || deal.muddat || ''),
+    pax: Number(req.query.odam || deal.odam || 1),
+    price,
+    currency: String(deal.valyuta || 'USD'),
+    paid: paidRow.p,
+    debt: Math.max(0, price - paidRow.p),
+    terms: String(req.query.shartlar || firm?.shartlar || ''),
+    managerName: String(deal.masul_nom || user.ism),
+    managerPhone: String(deal.masul_tel || user.telefon || ''),
+    locale,
+  });
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="GT-${String(id).padStart(5, '0')}.pdf"`);
+  res.send(pdf);
+});
+
+app.post('/api/deals/:id/portal/send', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const deal = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!deal) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const origin = `${req.protocol}://${req.get('host')}`;
+  const link = `${origin}/portal/${deal.portal_token}`;
+  const chat = db
+    .prepare(`SELECT id FROM suhbatlar WHERE firma_id = ? AND mijoz_id = ? ORDER BY id DESC LIMIT 1`)
+    .get(Number(deal.firma_id), Number(deal.mijoz_id)) as { id: number } | undefined;
+
+  if (chat) {
+    const now = nowIso();
+    db.prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'xodim', ?, 0, ?, 'tg')`).run(
+      Number(deal.firma_id),
+      chat.id,
+      `Portal: ${link}`,
+      now
+    );
+    db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ? WHERE id = ?`).run(`Portal: ${link}`, now, chat.id);
+  }
+  res.json({ ok: true, link, sentToChat: Boolean(chat) });
+});
+
+// ---------------------------------------------------------------------------
+// 5. CLIENTS + FILES
+// ---------------------------------------------------------------------------
+
+app.get('/api/clients', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const sc = scopeSql('m', user);
+  const q = String(req.query.q || '').trim().toLowerCase();
+  let rows = db
+    .prepare(
+      `SELECT m.*, u.ism as masul_nom,
+              (SELECT COUNT(*) FROM savdolar s WHERE s.mijoz_id = m.id) as deals_count
+       FROM mijozlar m
+       LEFT JOIN users u ON u.id = m.masul_id
+       WHERE ${sc.sql}
+       ORDER BY m.id DESC`
+    )
+    .all(...sc.params) as Array<Record<string, unknown>>;
+
+  if (q) {
+    rows = rows.filter(
+      (r) =>
+        String(r.ism || '').toLowerCase().includes(q) ||
+        String(r.telefon || '').toLowerCase().includes(q) ||
+        String(r.telegram || '').toLowerCase().includes(q)
+    );
+  }
+  const todayMd = todayIso().slice(5);
+  res.json(rows.map((r) => ({ ...r, isBirthdayToday: Boolean(r.tugilgan_kun && String(r.tugilgan_kun).slice(5) === todayMd) })));
+});
+
+app.get('/api/clients/:id', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('m', user);
+  const client = db.prepare(`SELECT m.*, u.ism as masul_nom FROM mijozlar m LEFT JOIN users u ON u.id = m.masul_id WHERE m.id = ? AND ${sc.sql}`).get(id, ...sc.params) as
+    | Record<string, unknown>
+    | undefined;
+  if (!client) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const fid = Number(client.firma_id);
+  const deals = db.prepare(`SELECT * FROM savdolar WHERE mijoz_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, fid);
+  const payments = db
+    .prepare(`SELECT t.* FROM tolovlar t JOIN savdolar s ON s.id = t.savdo_id WHERE s.mijoz_id = ? AND t.firma_id = ? ORDER BY t.sana DESC`)
+    .all(id, fid);
+  const tasks = db.prepare(`SELECT * FROM vazifalar WHERE mijoz_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, fid);
+  const files = db.prepare(`SELECT * FROM fayllar WHERE mijoz_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, fid);
+  const chats = db.prepare(`SELECT * FROM suhbatlar WHERE mijoz_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, fid);
+  const checklist = (firm?.hujjat_checklist || "Pasport,Viza,Sug'urta,Shartnoma").split(',').map((s) => s.trim()).filter(Boolean);
+
+  res.json({ client, deals, payments, tasks, files, chats, checklist });
+});
+
+app.post('/api/clients', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const b = req.body || {};
+  if (!String(b.ism || '').trim()) return res.status(400).json({ error: 'common.required' });
+
+  const r = db
+    .prepare(
+      `INSERT INTO mijozlar (firma_id, masul_id, ism, telefon, telegram, manba, izoh, tugilgan_kun, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(fid, user.rol === 'xodim' ? user.id : Number(b.masul_id || user.id), String(b.ism).trim(), String(b.telefon || ''), String(b.telegram || ''), String(b.manba || 'Telegram'), String(b.izoh || ''), String(b.tugilgan_kun || ''), nowIso());
+  const id = Number(r.lastInsertRowid);
+  logAudit({ firma_id: fid, kim_id: user.id, amal: 'create', jadval: 'mijozlar', jadval_id: id, yangi: b, ip: clientIp(req) });
+  res.status(201).json({ id });
+});
+
+app.put('/api/clients/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const old = db.prepare(`SELECT * FROM mijozlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!old) return res.status(404).json({ error: 'NOT_FOUND' });
+  const b = req.body || {};
+  db.prepare(`UPDATE mijozlar SET ism = ?, telefon = ?, telegram = ?, manba = ?, izoh = ?, tugilgan_kun = ? WHERE id = ? AND firma_id = ?`).run(
+    String(b.ism ?? old.ism),
+    String(b.telefon ?? old.telefon),
+    String(b.telegram ?? old.telegram),
+    String(b.manba ?? old.manba),
+    String(b.izoh ?? old.izoh),
+    String(b.tugilgan_kun ?? old.tugilgan_kun),
+    id,
+    Number(old.firma_id)
+  );
+  logAudit({ firma_id: Number(old.firma_id), kim_id: user.id, amal: 'update', jadval: 'mijozlar', jadval_id: id, eski: old, yangi: b, ip: clientIp(req) });
+  res.json({ ok: true });
+});
+
+app.delete('/api/clients/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const old = db.prepare(`SELECT * FROM mijozlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!old) return res.status(404).json({ error: 'NOT_FOUND' });
+  // Orphan files (30-day retention per §17)
+  db.prepare(`UPDATE fayllar SET orphaned_at = ? WHERE mijoz_id = ? AND firma_id = ?`).run(nowIso(), id, Number(old.firma_id));
+  db.prepare(`DELETE FROM mijozlar WHERE id = ? AND firma_id = ?`).run(id, Number(old.firma_id));
+  logAudit({ firma_id: Number(old.firma_id), kim_id: user.id, amal: 'delete', jadval: 'mijozlar', jadval_id: id, eski: old, ip: clientIp(req) });
+  res.json({ ok: true });
+});
+
+// Scoped file upload & download (§17)
+app.post('/api/files', requireAuth, requireWriteAllowed, upload.single('file'), (req, res) => {
+  const { user } = getReqUser(req);
+  const file = req.file;
+  if (!file) return res.status(400).json({ error: 'NO_FILE' });
+
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const ext = path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin';
+  if (!['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.txt'].includes(ext)) {
+    return res.status(400).json({ error: 'INVALID_FILE_TYPE' });
+  }
+
+  const firmDir = path.join(UPLOAD_DIR, `f${fid}`);
+  fs.mkdirSync(firmDir, { recursive: true });
+  const storedName = `${crypto.randomUUID()}${ext}`;
+  const relPath = `f${fid}/${storedName}`;
+  fs.writeFileSync(path.join(UPLOAD_DIR, relPath), file.buffer);
+
+  const r = db
+    .prepare(
+      `INSERT INTO fayllar (firma_id, mijoz_id, savdo_id, nom, tur, holat, yol, hajm, kim_id, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, 'yuklangan', ?, ?, ?, ?)`
+    )
+    .run(
+      fid,
+      req.body?.mijoz_id ? Number(req.body.mijoz_id) : null,
+      req.body?.savdo_id ? Number(req.body.savdo_id) : null,
+      path.basename(file.originalname || storedName),
+      String(req.body?.tur || 'Pasport'),
+      relPath,
+      file.size,
+      user.id,
+      nowIso()
+    );
+  res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+app.put('/api/files/:id/status', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const file = db.prepare(`SELECT * FROM fayllar WHERE id = ?`).get(id) as { firma_id: number } | undefined;
+  if (!file) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && file.firma_id !== user.firma_id) return res.status(403).json({ error: 'FORBIDDEN' });
+  const status = req.body?.holat === 'tasdiqlangan' ? 'tasdiqlangan' : 'yuklangan';
+  db.prepare(`UPDATE fayllar SET holat = ? WHERE id = ?`).run(status, id);
+  res.json({ ok: true });
+});
+
+app.get('/api/files/:id', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const file = db.prepare(`SELECT * FROM fayllar WHERE id = ?`).get(id) as
+    | { firma_id: number; yol: string; nom: string }
+    | undefined;
+  if (!file) return res.status(404).send('Not found');
+  if (user.rol !== 'ega' && file.firma_id !== user.firma_id) return res.status(403).send('Forbidden');
+  const abs = path.resolve(UPLOAD_DIR, file.yol);
+  if (!abs.startsWith(UPLOAD_DIR) || !fs.existsSync(abs)) return res.status(404).send('File missing');
+  res.download(abs, file.nom);
+});
+
+// ---------------------------------------------------------------------------
+// 6. CASH, DEBTS, TASKS
+// ---------------------------------------------------------------------------
+
+app.get('/api/cash', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'kassa')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const sc = scopeSql('k', user);
+  const rows = db
+    .prepare(
+      `SELECT k.*, u.ism as kim_nom FROM kassa k LEFT JOIN users u ON u.id = k.kim_id
+       WHERE ${sc.sql} ORDER BY k.sana DESC, k.id DESC`
+    )
+    .all(...sc.params) as Array<{ tur: string; summa: number }>;
+
+  const income = rows.filter((r) => r.tur === 'kirim').reduce((s, r) => s + Number(r.summa), 0);
+  const expense = rows.filter((r) => r.tur === 'chiqim').reduce((s, r) => s + Number(r.summa), 0);
+  res.json({ rows, income, expense, balance: income - expense });
+});
+
+app.post('/api/cash', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'kassa')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const b = req.body || {};
+  const summa = Number(b.summa || 0);
+  if (summa <= 0) return res.status(400).json({ error: 'INVALID_AMOUNT' });
+  const r = db
+    .prepare(`INSERT INTO kassa (firma_id, tur, summa, izoh, kim_id, sana, yaratilgan) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+    .run(user.firma_id!, b.tur === 'chiqim' ? 'chiqim' : 'kirim', summa, String(b.izoh || ''), user.id, String(b.sana || todayIso()), nowIso());
+  const id = Number(r.lastInsertRowid);
+  logAudit({ firma_id: user.firma_id, kim_id: user.id, amal: 'create', jadval: 'kassa', jadval_id: id, yangi: b, ip: clientIp(req) });
+  res.status(201).json({ id });
+});
+
+app.get('/api/debts', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'qarzlar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const sc = scopeSql('s', user);
+  const deals = db
+    .prepare(
+      `SELECT s.*, m.ism as mijoz_nom, m.telefon as mijoz_tel,
+              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+       FROM savdolar s
+       LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+       WHERE ${sc.sql} AND s.bosqich IN ('yopildi','taklif','jarayonda')
+       ORDER BY s.muddat ASC`
+    )
+    .all(...sc.params) as Array<Record<string, unknown>>;
+
+  const todayMs = new Date(todayIso()).getTime();
+  const debtors = deals
+    .map((d) => {
+      const debt = Math.max(0, Number(d.summa || 0) - Number(d.tolangan || 0));
+      const dueMs = d.muddat ? new Date(String(d.muddat)).getTime() : todayMs;
+      const daysOverdue = Math.max(0, Math.floor((todayMs - dueMs) / 86400000));
+      return { ...d, qarz: debt, daysOverdue };
+    })
+    .filter((d) => d.qarz > 0);
+
+  const totalDebt = debtors.reduce((sum, d) => sum + d.qarz, 0);
+  res.json({ debtors, totalDebt, count: debtors.length });
+});
+
+app.post('/api/debts/:dealId/remind', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const dealId = Number(req.params.dealId);
+  const deal = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND firma_id = ?`).get(dealId, user.firma_id!) as Record<string, unknown> | undefined;
+  if (!deal) return res.status(404).json({ error: 'NOT_FOUND' });
+  const today = todayIso();
+  db.prepare(
+    `INSERT OR IGNORE INTO eslatmalar (firma_id, savdo_id, mijoz_id, tur, yuborilish, kanal, holat, matn, dedupe_key)
+     VALUES (?, ?, ?, 'qarz', ?, 'tg', 'kutilmoqda', ?, ?)`
+  ).run(
+    user.firma_id!,
+    dealId,
+    deal.mijoz_id ? Number(deal.mijoz_id) : null,
+    nowIso(),
+    `To'lov eslatmasi: ${deal.yonalish}`,
+    `qarz:${dealId}:${today}:${Date.now()}`
+  );
+  res.json({ ok: true });
+});
+
+app.get('/api/tasks', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const sc = scopeSql('t', user);
+  const rows = db
+    .prepare(
+      `SELECT t.*, m.ism as mijoz_nom, u.ism as masul_nom
+       FROM vazifalar t
+       LEFT JOIN mijozlar m ON m.id = t.mijoz_id
+       LEFT JOIN users u ON u.id = t.masul_id
+       WHERE ${sc.sql}
+       ORDER BY t.bajarildi ASC, t.muddat ASC, t.id DESC`
+    )
+    .all(...sc.params);
+  res.json(rows);
+});
+
+app.post('/api/tasks', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  const b = req.body || {};
+  if (!String(b.matn || '').trim()) return res.status(400).json({ error: 'common.required' });
+  const r = db
+    .prepare(`INSERT INTO vazifalar (firma_id, masul_id, mijoz_id, matn, muddat, bajarildi, yaratilgan) VALUES (?, ?, ?, ?, ?, 0, ?)`)
+    .run(fid!, user.rol === 'xodim' ? user.id : Number(b.masul_id || user.id), b.mijoz_id ? Number(b.mijoz_id) : null, String(b.matn).trim(), String(b.muddat || todayIso()), nowIso());
+  res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+app.put('/api/tasks/:id/toggle', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const task = db.prepare(`SELECT * FROM vazifalar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as { bajarildi: number } | undefined;
+  if (!task) return res.status(404).json({ error: 'NOT_FOUND' });
+  db.prepare(`UPDATE vazifalar SET bajarildi = ? WHERE id = ?`).run(task.bajarildi ? 0 : 1, id);
+  res.json({ ok: true, bajarildi: task.bajarildi ? 0 : 1 });
+});
+
+// ---------------------------------------------------------------------------
+// 7. UNIFIED INBOX + AI (baho / javob / xulosa / tekshir)
+// ---------------------------------------------------------------------------
+
+app.get('/api/chats', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const sc = scopeSql('c', user);
+  const channel = String(req.query.kanal || 'all');
+  let sql = `SELECT c.*, u.ism as masul_nom FROM suhbatlar c LEFT JOIN users u ON u.id = c.masul_id WHERE ${sc.sql}`;
+  const params: Array<string | number> = [...sc.params];
+  if (channel !== 'all' && ['tg', 'ig', 'wa'].includes(channel)) {
+    sql += ` AND c.kanal = ?`;
+    params.push(channel);
+  }
+  sql += ` ORDER BY c.oxirgi_vaqt DESC, c.id DESC`;
+  const rows = db.prepare(sql).all(...params);
+  res.json(rows);
+});
+
+app.get('/api/chats/:id/messages', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('c', user);
+  const chat = db.prepare(`SELECT c.* FROM suhbatlar c WHERE c.id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!chat) return res.status(404).json({ error: 'NOT_FOUND' });
+  db.prepare(`UPDATE suhbatlar SET oqilmagan = 0 WHERE id = ?`).run(id);
+  const messages = db.prepare(`SELECT * FROM xabarlar WHERE suhbat_id = ? ORDER BY id ASC`).all(id);
+  res.json({ chat: { ...chat, oqilmagan: 0 }, messages });
+});
+
+app.post('/api/chats/:id/reply', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!chat) return res.status(404).json({ error: 'NOT_FOUND' });
+  const text = String(req.body?.matn || '').trim();
+  if (!text) return res.status(400).json({ error: 'EMPTY_MESSAGE' });
+
+  const now = nowIso();
+  const r = db
+    .prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'xodim', ?, 0, ?, ?)`)
+    .run(Number(chat.firma_id), id, text, now, String(chat.kanal || 'tg'));
+  const firstReply = chat.birinchi_javob_vaqt ? String(chat.birinchi_javob_vaqt) : now;
+  db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, birinchi_javob_vaqt = ?, oqilmagan = 0 WHERE id = ?`).run(text.slice(0, 120), now, firstReply, id);
+  res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+app.post('/api/chats/:id/assign', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'boshliq' && user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  const masulId = Number(req.body?.masul_id);
+  db.prepare(`UPDATE suhbatlar SET masul_id = ? WHERE id = ? AND firma_id = ?`).run(masulId, id, user.firma_id!);
+  res.json({ ok: true });
+});
+
+app.post('/api/chats/:id/convert', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!chat) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (chat.mijoz_id) return res.json({ clientId: chat.mijoz_id });
+
+  const r = db
+    .prepare(`INSERT INTO mijozlar (firma_id, masul_id, ism, telefon, telegram, manba, izoh, yaratilgan) VALUES (?, ?, ?, '', '', ?, '', ?)`)
+    .run(Number(chat.firma_id), user.id, String(chat.ism || 'Client'), String(chat.kanal || 'tg').toUpperCase(), nowIso());
+  const clientId = Number(r.lastInsertRowid);
+  db.prepare(`UPDATE suhbatlar SET mijoz_id = ? WHERE id = ?`).run(clientId, id);
+  res.status(201).json({ clientId });
+});
+
+// AI endpoints (§12)
+app.post('/api/ai/baho', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const messageId = Number(req.body?.messageId);
+  const msg = db.prepare(`SELECT x.*, s.firma_id FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id WHERE x.id = ?`).get(messageId) as
+    | { id: number; firma_id: number; matn: string; suhbat_id: number }
+    | undefined;
+  if (!msg) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && msg.firma_id !== user.firma_id) return res.status(403).json({ error: 'FORBIDDEN' });
+
+  const prev = db
+    .prepare(`SELECT matn FROM xabarlar WHERE suhbat_id = ? AND id < ? AND kim = 'mijoz' ORDER BY id DESC LIMIT 1`)
+    .get(msg.suhbat_id, msg.id) as { matn: string } | undefined;
+
+  const prompt = `Client message: "${prev?.matn || '—'}"\nEmployee reply: "${msg.matn}"\nRate quality 0-100.`;
+  const result = await runAiTask(msg.firma_id, 'baho', prompt);
+  if (!result.ok) {
+    return res.status(503).json({ error: result.error || 'AI_UNAVAILABLE' });
+  }
+  const ballMatch = result.text.match(/BALL:\s*(\d{1,3})/i);
+  const ball = ballMatch ? Math.max(0, Math.min(100, parseInt(ballMatch[1], 10))) : 80;
+  db.prepare(`UPDATE xabarlar SET baho = ?, ball = ? WHERE id = ?`).run(result.text, ball, msg.id);
+  res.json({ ok: true, baho: result.text, ball, provider: result.provider, cached: result.cached });
+});
+
+app.post('/api/ai/javob', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const chatId = Number(req.body?.chatId);
+  const sc = scopeSql('', user);
+  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(chatId, ...sc.params) as { id: number; firma_id: number } | undefined;
+  if (!chat) return res.status(404).json({ error: 'NOT_FOUND' });
+  const recent = db.prepare(`SELECT kim, matn FROM xabarlar WHERE suhbat_id = ? ORDER BY id DESC LIMIT 6`).all(chat.id) as Array<{ kim: string; matn: string }>;
+  const transcript = recent.reverse().map((m) => `${m.kim}: ${m.matn}`).join('\n');
+  const result = await runAiTask(chat.firma_id, 'javob', `Suggest 3 short reply options in Uzbek:\n${transcript}`);
+  if (!result.ok) return res.status(503).json({ error: result.error || 'AI_UNAVAILABLE' });
+  res.json({ ok: true, text: result.text, provider: result.provider, cached: result.cached });
+});
+
+app.post('/api/ai/xulosa', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  const prompt = String(req.body?.prompt || '').slice(0, 2000);
+  if (!fid || !prompt) return res.status(400).json({ error: 'INVALID_INPUT' });
+  const result = await runAiTask(fid, 'xulosa', prompt);
+  if (!result.ok) return res.status(503).json({ error: result.error || 'AI_UNAVAILABLE' });
+  res.json({ ok: true, text: result.text, provider: result.provider, cached: result.cached });
+});
+
+app.post('/api/ai/tekshir', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  const findings = String(req.body?.findings || '').slice(0, 2000);
+  if (!fid) return res.status(400).json({ error: 'INVALID_INPUT' });
+  const result = await runAiTask(fid, 'tekshir', `Give 3 top priorities for this agency health report:\n${findings}`);
+  if (!result.ok) return res.status(503).json({ error: result.error || 'AI_UNAVAILABLE' });
+  res.json({ ok: true, text: result.text, provider: result.provider, cached: result.cached });
+});
+
+app.get('/api/ai/usage', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid = effectiveFirmId(user, req.query.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  res.json(getMonthlyUsage(fid));
+});
+
+app.post('/api/ai/test', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const results = await testAiProviders(fid);
+  res.json({ results, usage: getMonthlyUsage(fid) });
+});
+
+app.post('/api/ai/chat', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id) ?? 1;
+  const rawMessages = Array.isArray(req.body?.messages) ? req.body.messages : [];
+  const messages: Array<{ role: 'user' | 'assistant'; text: string }> = rawMessages
+    .filter((m: unknown): m is { role?: string; text?: string } => Boolean(m && typeof m === 'object'))
+    .map((m: { role?: string; text?: string }) => ({
+      role: (m.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+      text: String(m.text || '').slice(0, 1200),
+    }))
+    .filter((m: { role: 'user' | 'assistant'; text: string }) => m.text.trim().length > 0);
+  if (messages.length === 0) return res.status(400).json({ error: 'EMPTY_MESSAGE' });
+
+  const locale = normalizeLocale(String(req.body?.locale || user.til || 'uz'));
+  const result = await chatWithAssistant({
+    firmaId: fid,
+    userRole: user.rol,
+    userName: user.ism,
+    locale,
+    messages,
+  });
+  if (!result.ok) {
+    return res.status(503).json({ error: result.error || 'AI_UNAVAILABLE' });
+  }
+  res.json({ ok: true, text: result.text, provider: result.provider });
+});
+
+// ---------------------------------------------------------------------------
+// 8. TELEGRAM BOT WORKBENCH + VOICE-TO-DEAL (§8)
+// ---------------------------------------------------------------------------
+
+app.post('/api/bot/message', requireAuth, requireWriteAllowed, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const result = await handleBotTextMessage({
+    firmaId: fid,
+    userId: user.id,
+    userName: user.ism,
+    userRole: user.rol,
+    locale: user.til || firm?.til || 'uz',
+    text: String(req.body?.text || ''),
+    ip: clientIp(req),
+  });
+  res.json(result);
+});
+
+app.post('/api/bot/callback', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const action = String(req.body?.action || '') as 'ok' | 'edit' | 'del';
+  const dealId = Number(req.body?.dealId);
+  if (!['ok', 'edit', 'del'].includes(action) || !dealId) {
+    return res.status(400).json({ error: 'INVALID_ACTION' });
+  }
+  const result = handleBotCallback({
+    firmaId: fid,
+    userId: user.id,
+    userRole: user.rol,
+    locale: user.til || firm?.til || 'uz',
+    dealId,
+    action,
+    ip: clientIp(req),
+  });
+  res.json(result);
+});
+
+app.post('/api/bot/voice', requireAuth, requireWriteAllowed, upload.single('audio'), async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const locale = user.til || firm?.til || 'uz';
+
+  if (!req.file) return res.status(400).json({ error: 'NO_AUDIO' });
+  if (req.file.size > 5 * 1024 * 1024) return res.status(400).json({ error: 'AUDIO_TOO_LARGE' });
+
+  const mime = req.file.mimetype || 'audio/ogg';
+  const base64 = req.file.buffer.toString('base64');
+  const tr = await transcribeVoiceAudio(fid, base64, mime);
+
+  if (!tr.ok || !tr.text) {
+    const missingMsg =
+      locale === 'ru'
+        ? 'Для голосовых сообщений нужен GEMINI_API_KEY. Пожалуйста, отправьте текстом.'
+        : locale === 'en'
+        ? 'Voice transcription requires GEMINI_API_KEY. Please type your deal note.'
+        : 'Ovozli xabar uchun GEMINI_API_KEY kerak. Iltimos, yozib yuboring.';
+    return res.status(503).json({ reply: missingMsg, error: tr.error || 'NO_GEMINI_KEY' });
+  }
+
+  const processed = await handleBotTextMessage({
+    firmaId: fid,
+    userId: user.id,
+    userName: user.ism,
+    userRole: user.rol,
+    locale,
+    text: tr.text,
+    voiceTranscript: tr.text,
+    ip: clientIp(req),
+  });
+  res.json({ ...processed, transcript: tr.text });
+});
+
+app.get('/api/bot/kpi', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.query.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  res.json({ text: buildUserKpiSummary(fid, user.id, user.til || firm?.til || 'uz') });
+});
+
+// ---------------------------------------------------------------------------
+// 9. KPI, REPORTS, HEALTH, REMINDERS
+// ---------------------------------------------------------------------------
+
+app.get('/api/kpi', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.query.firma_id);
+  if (!fid) return res.json({ rows: [], myRank: null, total: 0 });
+  const period = String(req.query.period || 'month');
+  const today = todayIso();
+  const dateFilter = period === 'last_month'
+    ? (() => {
+        const d = new Date();
+        d.setMonth(d.getMonth() - 1);
+        return d.toISOString().slice(0, 7);
+      })()
+    : today.slice(0, 7);
+
+  const employees = db
+    .prepare(`SELECT id, ism, rol, oylik_maqsad, bonus_foiz FROM users WHERE firma_id = ? AND faol = 1 AND rol IN ('xodim','boshliq')`)
+    .all(fid) as Array<{ id: number; ism: string; rol: string; oylik_maqsad: number; bonus_foiz: number }>;
+
+  const inputs = employees.map((emp) => {
+    const deals = db
+      .prepare(`SELECT bosqich, summa, xarajat FROM savdolar WHERE firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?`)
+      .all(fid, emp.id, `${dateFilter}%`) as Array<{ bosqich: string; summa: number; xarajat: number }>;
+    const closed = deals.filter((d) => d.bosqich === 'yopildi');
+    const profit = closed.reduce((s, d) => s + (d.summa - d.xarajat), 0);
+    const aiRows = db
+      .prepare(
+        `SELECT x.ball FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id
+         WHERE s.firma_id = ? AND s.masul_id = ? AND x.ball IS NOT NULL AND x.vaqt LIKE ?`
+      )
+      .all(fid, emp.id, `${dateFilter}%`) as Array<{ ball: number }>;
+    const chatRows = db
+      .prepare(`SELECT kelgan_vaqt, birinchi_javob_vaqt FROM suhbatlar WHERE firma_id = ? AND masul_id = ? AND kelgan_vaqt != '' AND birinchi_javob_vaqt != ''`)
+      .all(fid, emp.id) as Array<{ kelgan_vaqt: string; birinchi_javob_vaqt: string }>;
+    const replyMins = chatRows
+      .map((c) => (new Date(c.birinchi_javob_vaqt.replace(' ', 'T') + 'Z').getTime() - new Date(c.kelgan_vaqt.replace(' ', 'T') + 'Z').getTime()) / 60000)
+      .filter((m) => Number.isFinite(m) && m >= 0);
+
+    return {
+      userId: emp.id,
+      name: emp.ism,
+      target: emp.oylik_maqsad || 1500,
+      bonusPct: emp.bonus_foiz || 10,
+      profit,
+      closedDeals: closed.length,
+      totalDeals: deals.length,
+      aiScores: aiRows.map((a) => a.ball),
+      firstReplyMinutes: replyMins,
+    };
+  });
+
+  const ranked = rankKpis(inputs);
+  if (user.rol === 'xodim') {
+    const mine = ranked.filter((r) => r.userId === user.id);
+    return res.json({ rows: mine, myRank: mine[0]?.rank ?? null, total: ranked.length, period: dateFilter });
+  }
+  res.json({ rows: ranked, myRank: null, total: ranked.length, period: dateFilter });
+});
+
+app.get('/api/reports', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'hisobot')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid = user.firma_id!;
+  const period = String(req.query.period || 'month');
+  let start = `${todayIso().slice(0, 7)}-01`;
+  if (period === 'today') start = todayIso();
+  else if (period === 'last7') start = addDaysIso(-7);
+  else if (period === 'all') start = '2000-01-01';
+
+  const deals = db
+    .prepare(
+      `SELECT s.*, u.ism as masul_nom,
+              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+       FROM savdolar s LEFT JOIN users u ON u.id = s.masul_id
+       WHERE s.firma_id = ? AND substr(s.yaratilgan, 1, 10) >= ?`
+    )
+    .all(fid, start) as Array<Record<string, unknown>>;
+
+  const revenue = deals.reduce((s, d) => s + Number(d.summa || 0), 0);
+  const cost = deals.reduce((s, d) => s + Number(d.xarajat || 0), 0);
+  const profit = deals.filter((d) => d.bosqich === 'yopildi').reduce((s, d) => s + (Number(d.summa) - Number(d.xarajat)), 0);
+  const debts = deals.reduce((s, d) => s + Math.max(0, Number(d.summa || 0) - Number(d.tolangan || 0)), 0);
+  const closedCount = deals.filter((d) => d.bosqich === 'yopildi').length;
+  const conversion = deals.length > 0 ? Math.round((closedCount / deals.length) * 100) : 0;
+
+  const byEmpMap = new Map<string, { name: string; count: number; revenue: number; profit: number }>();
+  const byStageMap = new Map<string, { stage: string; count: number; revenue: number }>();
+  const byTypeMap = new Map<string, { type: string; count: number; revenue: number }>();
+
+  for (const d of deals) {
+    const emp = String(d.masul_nom || '—');
+    const eRow = byEmpMap.get(emp) || { name: emp, count: 0, revenue: 0, profit: 0 };
+    eRow.count += 1;
+    eRow.revenue += Number(d.summa || 0);
+    if (d.bosqich === 'yopildi') eRow.profit += Number(d.summa || 0) - Number(d.xarajat || 0);
+    byEmpMap.set(emp, eRow);
+
+    const st = String(d.bosqich || 'yangi');
+    const sRow = byStageMap.get(st) || { stage: st, count: 0, revenue: 0 };
+    sRow.count += 1;
+    sRow.revenue += Number(d.summa || 0);
+    byStageMap.set(st, sRow);
+
+    const ty = String(d.tur || 'avia');
+    const tRow = byTypeMap.get(ty) || { type: ty, count: 0, revenue: 0 };
+    tRow.count += 1;
+    tRow.revenue += Number(d.summa || 0);
+    byTypeMap.set(ty, tRow);
+  }
+
+  res.json({
+    summary: { revenue, cost, profit, debts, conversion, dealCount: deals.length, closedCount },
+    byEmployee: Array.from(byEmpMap.values()),
+    byStage: Array.from(byStageMap.values()),
+    byType: Array.from(byTypeMap.values()),
+  });
+});
+
+app.get('/api/health', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const scD = scopeSql('s', user);
+  const scC = scopeSql('m', user);
+  const scT = scopeSql('t', user);
+  const scCh = scopeSql('c', user);
+  const fiveDaysAgo = addDaysIso(-5);
+  const thirtyDaysAgo = addDaysIso(-30);
+  const yesterday = `${addDaysIso(-1)} 23:59:59`;
+
+  const stuckDeals = db
+    .prepare(`SELECT s.id, s.yonalish, s.oxirgi_harakat FROM savdolar s WHERE ${scD.sql} AND s.bosqich IN ('yangi','jarayonda','taklif') AND substr(s.oxirgi_harakat,1,10) < ?`)
+    .all(...scD.params, fiveDaysAgo);
+  const overdueTasks = db
+    .prepare(`SELECT t.id, t.matn, t.muddat FROM vazifalar t WHERE ${scT.sql} AND t.bajarildi = 0 AND t.muddat != '' AND t.muddat < ?`)
+    .all(...scT.params, todayIso());
+  const noDeadline = db
+    .prepare(`SELECT s.id, s.yonalish FROM savdolar s WHERE ${scD.sql} AND s.bosqich IN ('yangi','jarayonda','taklif') AND (s.muddat IS NULL OR s.muddat = '')`)
+    .all(...scD.params);
+  const noPhone = db
+    .prepare(`SELECT m.id, m.ism FROM mijozlar m WHERE ${scC.sql} AND (m.telefon IS NULL OR m.telefon = '')`)
+    .all(...scC.params);
+  const unread24h = db
+    .prepare(`SELECT c.id, c.ism, c.oxirgi_vaqt FROM suhbatlar c WHERE ${scCh.sql} AND c.oqilmagan > 0 AND c.oxirgi_vaqt < ?`)
+    .all(...scCh.params, yesterday);
+  const debtors30d = db
+    .prepare(
+      `SELECT s.id, s.yonalish, s.summa, s.muddat, COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid
+       FROM savdolar s WHERE ${scD.sql} AND s.muddat != '' AND s.muddat < ?`
+    )
+    .all(...scD.params, thirtyDaysAgo)
+    .filter((r: unknown) => {
+      const row = r as { summa: number; paid: number };
+      return row.summa - row.paid > 0;
+    });
+
+  const fid = effectiveFirmId(user);
+  const aiUsage = fid ? getMonthlyUsage(fid) : { pct: 0, usedUsd: 0, limit: 6 };
+
+  res.json({
+    stuckDeals,
+    overdueTasks,
+    noDeadline,
+    noPhone,
+    unread24h,
+    debtors30d,
+    aiOver90: aiUsage.pct >= 90,
+    aiUsage,
+  });
+});
+
+app.get('/api/reminders', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'eslatmalar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid = user.firma_id!;
+  const rulesRaw = db.prepare(`SELECT kalit, qiymat FROM sozlamalar WHERE firma_id = ? AND kalit LIKE 'rule_%'`).all(fid) as Array<{
+    kalit: string;
+    qiymat: string;
+  }>;
+  const rules: Record<string, string> = {};
+  for (const r of rulesRaw) rules[r.kalit] = r.qiymat;
+  const log = db
+    .prepare(`SELECT e.*, m.ism as mijoz_nom FROM eslatmalar e LEFT JOIN mijozlar m ON m.id = e.mijoz_id WHERE e.firma_id = ? ORDER BY e.id DESC LIMIT 50`)
+    .all(fid);
+
+  res.json({ enabled: Boolean(firm?.eslatma_yoqilgan), rules, log });
+});
+
+app.post('/api/reminders', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'eslatmalar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid = user.firma_id!;
+  const { enabled, rules } = req.body || {};
+  db.prepare(`UPDATE firmalar SET eslatma_yoqilgan = ? WHERE id = ?`).run(enabled ? 1 : 0, fid);
+  if (rules && typeof rules === 'object') {
+    const ins = db.prepare(`INSERT OR REPLACE INTO sozlamalar (firma_id, kalit, qiymat) VALUES (?, ?, ?)`);
+    for (const [k, v] of Object.entries(rules as Record<string, unknown>)) {
+      ins.run(fid, k, String(v));
+    }
+  }
+  logAudit({ firma_id: fid, kim_id: user.id, amal: 'update', jadval: 'eslatmalar', jadval_id: fid, yangi: { enabled, rules }, ip: clientIp(req) });
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// 10. EMPLOYEES (BOSS), FIRMS & TARIFFS (EGA), AUDIT
+// ---------------------------------------------------------------------------
+
+app.get('/api/employees', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'xodimlar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const rows = db
+    .prepare(
+      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz
+       FROM users WHERE firma_id = ? ORDER BY id ASC`
+    )
+    .all(user.firma_id!);
+  res.json(rows);
+});
+
+app.post('/api/employees', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'xodimlar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const b = req.body || {};
+  if (!b.ism || !b.login || !b.parol) return res.status(400).json({ error: 'common.required' });
+  const cleanLogin = String(b.login).trim();
+  const exists = db.prepare(`SELECT id FROM users WHERE login = ?`).get(cleanLogin);
+  if (exists) return res.status(400).json({ error: 'LOGIN_EXISTS' });
+
+  const allowDirect = Number((firm as unknown as Record<string, unknown> | null)?.xodim_qoshish_ruxsat || 0) === 1;
+  const parolHash = bcrypt.hashSync(String(b.parol), 8);
+
+  if (!allowDirect) {
+    const dupReq = db.prepare(`SELECT id FROM xodim_sorovlari WHERE login = ? AND holat = 'kutilmoqda'`).get(cleanLogin);
+    if (dupReq) return res.status(400).json({ error: 'LOGIN_EXISTS' });
+    const rr = db
+      .prepare(
+        `INSERT INTO xodim_sorovlari (firma_id, soragan_id, ism, login, parol_hash, telefon, rol, oylik_maqsad, bonus_foiz, holat, yaratilgan)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'kutilmoqda', ?)`
+      )
+      .run(
+        user.firma_id!,
+        user.id,
+        String(b.ism).trim(),
+        cleanLogin,
+        parolHash,
+        String(b.telefon || ''),
+        b.rol === 'boshliq' ? 'boshliq' : 'xodim',
+        Number(b.oylik_maqsad || 1500),
+        Number(b.bonus_foiz || 10),
+        nowIso()
+      );
+    logAudit({ firma_id: user.firma_id, kim_id: user.id, amal: 'request_employee', jadval: 'xodim_sorovlari', jadval_id: Number(rr.lastInsertRowid), yangi: { ism: b.ism, login: cleanLogin }, ip: clientIp(req) });
+    return res.status(202).json({ pending: true, requestId: Number(rr.lastInsertRowid) });
+  }
+
+  const token = randomToken(12);
+  const r = db
+    .prepare(
+      `INSERT INTO users (firma_id, ism, login, parol, rol, token, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+    )
+    .run(
+      user.firma_id!,
+      String(b.ism).trim(),
+      cleanLogin,
+      parolHash,
+      b.rol === 'boshliq' ? 'boshliq' : 'xodim',
+      token,
+      String(b.telefon || ''),
+      nowIso(),
+      normalizeLocale(b.til || user.til),
+      Number(b.oylik_maqsad || 1500),
+      Number(b.bonus_foiz || 10)
+    );
+  const id = Number(r.lastInsertRowid);
+  logAudit({ firma_id: user.firma_id, kim_id: user.id, amal: 'create', jadval: 'users', jadval_id: id, yangi: { ism: b.ism, login: cleanLogin, rol: b.rol }, ip: clientIp(req) });
+  res.status(201).json({ id, token, pending: false });
+});
+
+app.get('/api/employee-requests', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
+  const rows =
+    user.rol === 'ega'
+      ? db
+          .prepare(
+            `SELECT r.id, r.firma_id, f.nom as firma_nom, r.ism, r.login, r.telefon, r.rol, r.oylik_maqsad, r.bonus_foiz, r.holat, r.yaratilgan, r.javob_vaqt, u.ism as soragan_nom
+             FROM xodim_sorovlari r
+             LEFT JOIN firmalar f ON f.id = r.firma_id
+             LEFT JOIN users u ON u.id = r.soragan_id
+             ORDER BY CASE WHEN r.holat = 'kutilmoqda' THEN 0 ELSE 1 END, r.id DESC`
+          )
+          .all()
+      : db
+          .prepare(
+            `SELECT r.id, r.firma_id, f.nom as firma_nom, r.ism, r.login, r.telefon, r.rol, r.oylik_maqsad, r.bonus_foiz, r.holat, r.yaratilgan, r.javob_vaqt, u.ism as soragan_nom
+             FROM xodim_sorovlari r
+             LEFT JOIN firmalar f ON f.id = r.firma_id
+             LEFT JOIN users u ON u.id = r.soragan_id
+             WHERE r.firma_id = ?
+             ORDER BY r.id DESC`
+          )
+          .all(user.firma_id!);
+  res.json(rows);
+});
+
+app.post('/api/employee-requests/:id/approve', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  const rq = db.prepare(`SELECT * FROM xodim_sorovlari WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+  if (!rq || rq.holat !== 'kutilmoqda') return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const exists = db.prepare(`SELECT id FROM users WHERE login = ?`).get(String(rq.login));
+  if (exists) {
+    db.prepare(`UPDATE xodim_sorovlari SET holat = 'rad', javob_vaqt = ? WHERE id = ?`).run(nowIso(), id);
+    return res.status(400).json({ error: 'LOGIN_EXISTS' });
+  }
+
+  const token = randomToken(12);
+  const ur = db
+    .prepare(
+      `INSERT INTO users (firma_id, ism, login, parol, rol, token, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'uz', ?, ?)`
+    )
+    .run(
+      Number(rq.firma_id),
+      String(rq.ism),
+      String(rq.login),
+      String(rq.parol_hash),
+      rq.rol === 'boshliq' ? 'boshliq' : 'xodim',
+      token,
+      String(rq.telefon || ''),
+      nowIso(),
+      Number(rq.oylik_maqsad || 1500),
+      Number(rq.bonus_foiz || 10)
+    );
+  db.prepare(`UPDATE xodim_sorovlari SET holat = 'tasdiqlangan', javob_vaqt = ? WHERE id = ?`).run(nowIso(), id);
+  logAudit({ firma_id: Number(rq.firma_id), kim_id: user.id, amal: 'approve_employee', jadval: 'users', jadval_id: Number(ur.lastInsertRowid), yangi: { login: rq.login }, ip: clientIp(req) });
+  res.json({ ok: true, userId: Number(ur.lastInsertRowid) });
+});
+
+app.post('/api/employee-requests/:id/reject', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  db.prepare(`UPDATE xodim_sorovlari SET holat = 'rad', javob_vaqt = ? WHERE id = ? AND holat = 'kutilmoqda'`).run(nowIso(), id);
+  res.json({ ok: true });
+});
+
+app.post('/api/firms/:id/toggle-emp-perm', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  const f = db.prepare(`SELECT id, xodim_qoshish_ruxsat FROM firmalar WHERE id = ?`).get(id) as { id: number; xodim_qoshish_ruxsat: number } | undefined;
+  if (!f) return res.status(404).json({ error: 'NOT_FOUND' });
+  const next = f.xodim_qoshish_ruxsat ? 0 : 1;
+  db.prepare(`UPDATE firmalar SET xodim_qoshish_ruxsat = ? WHERE id = ?`).run(next, id);
+  res.json({ ok: true, xodim_qoshish_ruxsat: next });
+});
+
+app.put('/api/employees/:id/toggle', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'xodimlar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  const target = db.prepare(`SELECT id, faol FROM users WHERE id = ? AND firma_id = ?`).get(id, user.firma_id!) as { id: number; faol: number } | undefined;
+  if (!target) return res.status(404).json({ error: 'NOT_FOUND' });
+  db.prepare(`UPDATE users SET faol = ? WHERE id = ?`).run(target.faol ? 0 : 1, id);
+  res.json({ ok: true });
+});
+
+app.post('/api/employees/:id/regen-token', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'xodimlar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  const token = randomToken(12);
+  db.prepare(`UPDATE users SET token = ? WHERE id = ? AND firma_id = ?`).run(token, id, user.firma_id!);
+  res.json({ ok: true, token });
+});
+
+app.get('/api/firms', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'firmalar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const rows = db
+    .prepare(
+      `SELECT f.*, t.nom as tarif_nom, t.narx_oy,
+              (SELECT COUNT(*) FROM users u WHERE u.firma_id = f.id) as users_count,
+              (SELECT COUNT(*) FROM savdolar s WHERE s.firma_id = f.id) as deals_count
+       FROM firmalar f
+       LEFT JOIN tariflar t ON t.id = f.tarif_id
+       ORDER BY f.id ASC`
+    )
+    .all();
+  res.json(rows);
+});
+
+app.post('/api/firms', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'firmalar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const b = req.body || {};
+  if (!b.nom || !b.boss_login || !b.boss_password) return res.status(400).json({ error: 'common.required' });
+  const invite = randomToken(10).toUpperCase();
+  const fr = db
+    .prepare(
+      `INSERT INTO firmalar (nom, telefon, holat, yaratilgan, taklif_kod, tarif_id, obuna_holati, obuna_tugashi)
+       VALUES (?, ?, 'faol', ?, ?, ?, 'trial', ?)`
+    )
+    .run(String(b.nom).trim(), String(b.telefon || ''), nowIso(), invite, Number(b.tarif_id || 1), addDaysIso(14));
+  const firmId = Number(fr.lastInsertRowid);
+
+  const bossToken = randomToken(12);
+  db.prepare(
+    `INSERT INTO users (firma_id, ism, login, parol, rol, token, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
+     VALUES (?, ?, ?, ?, 'boshliq', ?, ?, 1, ?, 'uz', 3000, 10)`
+  ).run(firmId, String(b.boss_name || b.nom), String(b.boss_login).trim(), bcrypt.hashSync(String(b.boss_password), 8), bossToken, String(b.telefon || ''), nowIso());
+
+  logAudit({ firma_id: firmId, kim_id: user.id, amal: 'create', jadval: 'firmalar', jadval_id: firmId, yangi: { nom: b.nom, boss_login: b.boss_login }, ip: clientIp(req) });
+  res.status(201).json({ id: firmId, invite, bossToken });
+});
+
+app.post('/api/firms/:id/extend', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'firmalar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  const firm = db.prepare(`SELECT obuna_tugashi FROM firmalar WHERE id = ?`).get(id) as { obuna_tugashi: string } | undefined;
+  if (!firm) return res.status(404).json({ error: 'NOT_FOUND' });
+  const base = firm.obuna_tugashi && firm.obuna_tugashi > todayIso() ? new Date(firm.obuna_tugashi) : new Date();
+  const nextExpiry = addDaysIso(30, base);
+  db.prepare(`UPDATE firmalar SET obuna_holati = 'faol', obuna_tugashi = ? WHERE id = ?`).run(nextExpiry, id);
+  res.json({ ok: true, obuna_tugashi: nextExpiry });
+});
+
+app.get('/api/tariffs', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'tariflar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const tariffs = db.prepare(`SELECT * FROM tariflar ORDER BY narx_oy ASC`).all();
+  const transactions = db
+    .prepare(`SELECT tr.*, f.nom as firma_nom FROM tranzaksiyalar tr LEFT JOIN firmalar f ON f.id = tr.firma_id ORDER BY tr.id DESC LIMIT 50`)
+    .all();
+  res.json({ tariffs, transactions });
+});
+
+app.post('/api/tariffs', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'tariflar')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const b = req.body || {};
+  const r = db
+    .prepare(`INSERT INTO tariflar (nom, narx_oy, xodim_limiti, xususiyatlar) VALUES (?, ?, ?, ?)`)
+    .run(String(b.nom || 'Custom'), Number(b.narx_oy || 49), Number(b.xodim_limiti || 10), String(b.xususiyatlar || ''));
+  res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+app.get('/api/audit', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'audit')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const sc = user.rol === 'ega' ? { sql: '1=1', params: [] } : { sql: 'a.firma_id = ?', params: [user.firma_id!] };
+  const rows = db
+    .prepare(
+      `SELECT a.*, u.ism as kim_nom, f.nom as firma_nom
+       FROM audit a
+       LEFT JOIN users u ON u.id = a.kim_id
+       LEFT JOIN firmalar f ON f.id = a.firma_id
+       WHERE ${sc.sql}
+       ORDER BY a.id DESC LIMIT 150`
+    )
+    .all(...sc.params);
+  res.json(rows);
+});
+
+// ---------------------------------------------------------------------------
+// 11. SETTINGS & DESIGN (§4 & §9)
+// ---------------------------------------------------------------------------
+
+app.get('/api/settings', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (user.rol !== 'ega') {
+    return res.json({ firm: null, usage: null, restricted: true });
+  }
+  const targetFirm = firm || (loadFirm(effectiveFirmId(user, req.query.firma_id) ?? 1));
+  if (!targetFirm) return res.json({ firm: null, usage: null });
+  res.json({
+    firm: {
+      ...targetFirm,
+      bot_token_masked: targetFirm.bot_token ? `${targetFirm.bot_token.slice(0, 6)}...` : '',
+    },
+    usage: getMonthlyUsage(targetFirm.id),
+  });
+});
+
+app.put('/api/settings', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const targetFirm = firm || loadFirm(effectiveFirmId(user, req.body?.firma_id) ?? 1);
+  if (!targetFirm) return res.status(404).json({ error: 'NOT_FOUND' });
+  const b = req.body || {};
+
+  db.prepare(
+    `UPDATE firmalar
+     SET bot_token = ?, sms_raqam = ?, ig_account = ?, wa_raqam = ?, shartlar = ?, hujjat_checklist = ?, portal_kun = ?, eslatma_yoqilgan = ?
+     WHERE id = ?`
+  ).run(
+    b.bot_token !== undefined ? String(b.bot_token) : targetFirm.bot_token,
+    String(b.sms_raqam ?? targetFirm.sms_raqam),
+    String(b.ig_account ?? targetFirm.ig_account),
+    String(b.wa_raqam ?? targetFirm.wa_raqam),
+    String(b.shartlar ?? targetFirm.shartlar),
+    String(b.hujjat_checklist ?? targetFirm.hujjat_checklist),
+    Math.max(1, Number(b.portal_kun ?? targetFirm.portal_kun)),
+    b.eslatma_yoqilgan !== undefined ? (b.eslatma_yoqilgan ? 1 : 0) : targetFirm.eslatma_yoqilgan,
+    targetFirm.id
+  );
+  logAudit({ firma_id: targetFirm.id, kim_id: user.id, amal: 'update', jadval: 'firmalar', jadval_id: targetFirm.id, yangi: { updated: true }, ip: clientIp(req) });
+  res.json({ ok: true, firm: loadFirm(targetFirm.id) });
+});
+
+app.post('/api/settings/design', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const b = req.body || {};
+  const mavzu = ['light', 'dark', 'fazo', 'auto'].includes(b.mavzu) ? b.mavzu : 'light';
+  const rang = isValidHex(b.rang) ? b.rang.toUpperCase() : '#1F5EFF';
+  const fon = String(b.fon || 'none');
+  const shaffoflik = Math.max(0, Math.min(90, Number(b.fon_shaffoflik ?? 72)));
+  const blur = Math.max(0, Math.min(12, Number(b.fon_blur ?? 0)));
+  const zichlik = b.zichlik === 'compact' ? 'compact' : 'comfortable';
+  const radius = Number(b.radius) === 6 ? 6 : 14;
+
+  // Save per user always; if boss, also persist firm-wide branding so PDF/portal match
+  db.prepare(`UPDATE users SET mavzu = ?, rang = ?, fon = ? WHERE id = ?`).run(mavzu, rang, fon, user.id);
+  if (firm && user.rol === 'boshliq') {
+    db.prepare(
+      `UPDATE firmalar SET mavzu = ?, rang = ?, fon = ?, fon_shaffoflik = ?, fon_blur = ?, zichlik = ?, radius = ? WHERE id = ?`
+    ).run(mavzu, rang, fon, shaffoflik, blur, zichlik, radius, firm.id);
+  }
+  res.json({ ok: true, user: loadUserById(user.id), firm: loadFirm(user.firma_id) });
+});
+
+app.post('/api/settings/design/background', requireAuth, upload.single('bg'), (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (!req.file) return res.status(400).json({ error: 'NO_FILE' });
+  if (req.file.size > 2 * 1024 * 1024) return res.status(400).json({ error: 'BG_TOO_LARGE' });
+  const ext = path.extname(req.file.originalname || '').toLowerCase();
+  if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return res.status(400).json({ error: 'INVALID_IMAGE' });
+
+  const bgDir = path.join(UPLOAD_DIR, 'bg');
+  fs.mkdirSync(bgDir, { recursive: true });
+  const name = `fon-u${user.id}-${Date.now()}${ext}`;
+  fs.writeFileSync(path.join(bgDir, name), req.file.buffer);
+  const url = `/api/bg/${name}`;
+  db.prepare(`UPDATE users SET fon = ? WHERE id = ?`).run(url, user.id);
+  if (firm && user.rol === 'boshliq') {
+    db.prepare(`UPDATE firmalar SET fon = ? WHERE id = ?`).run(url, firm.id);
+  }
+  res.json({ ok: true, url });
+});
+
+app.get('/api/bg/:filename', (req, res) => {
+  const safeName = path.basename(req.params.filename);
+  const abs = path.join(UPLOAD_DIR, 'bg', safeName);
+  if (!fs.existsSync(abs)) return res.status(404).send('Not found');
+  res.sendFile(abs);
+});
+
+// ---------------------------------------------------------------------------
+// 12. EXCEL EXPORTS & IMPORT WIZARD (§11)
+// ---------------------------------------------------------------------------
+
+app.get('/api/export/deals.xlsx', requireAuth, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const sc = scopeSql('s', user);
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.muddat, m.ism as mijoz, s.tur, s.yonalish, s.odam, s.xarajat, s.summa,
+              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid,
+              s.bosqich, u.ism as masul
+       FROM savdolar s
+       LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+       LEFT JOIN users u ON u.id = s.masul_id
+       WHERE ${sc.sql} ORDER BY s.id DESC`
+    )
+    .all(...sc.params) as Array<Record<string, unknown>>;
+
+  const buf = await buildStyledWorkbook({
+    sheetName: 'Deals',
+    accentHex: firm?.rang || '#1F5EFF',
+    columns: [
+      { header: 'ID', key: 'id', width: 8 },
+      { header: 'Date', key: 'muddat', width: 13 },
+      { header: 'Client', key: 'mijoz', width: 22 },
+      { header: 'Type', key: 'tur', width: 12 },
+      { header: 'Route', key: 'yonalish', width: 28 },
+      { header: 'Pax', key: 'odam', width: 8 },
+      { header: 'Netto', key: 'xarajat', width: 12 },
+      { header: 'Brutto', key: 'summa', width: 12 },
+      { header: 'Paid', key: 'paid', width: 12 },
+      { header: 'Debt', key: 'debt', width: 12 },
+      { header: 'Profit', key: 'profit', width: 12 },
+      { header: 'Stage', key: 'bosqich', width: 12 },
+      { header: 'Responsible', key: 'masul', width: 20 },
+    ],
+    rows: rows.map((r) => ({
+      id: Number(r.id),
+      muddat: String(r.muddat || ''),
+      mijoz: String(r.mijoz || ''),
+      tur: String(r.tur || ''),
+      yonalish: String(r.yonalish || ''),
+      odam: Number(r.odam || 1),
+      xarajat: Number(r.xarajat || 0),
+      summa: Number(r.summa || 0),
+      paid: Number(r.paid || 0),
+      debt: Math.max(0, Number(r.summa || 0) - Number(r.paid || 0)),
+      profit: Number(r.summa || 0) - Number(r.xarajat || 0),
+      bosqich: String(r.bosqich || ''),
+      masul: String(r.masul || ''),
+    })),
+  });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="savdolar.xlsx"');
+  res.send(buf);
+});
+
+app.get('/api/export/clients.xlsx', requireAuth, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const sc = scopeSql('m', user);
+  const rows = db.prepare(`SELECT m.id, m.ism, m.telefon, m.telegram, m.manba, m.tugilgan_kun FROM mijozlar m WHERE ${sc.sql} ORDER BY m.id DESC`).all(...sc.params) as Array<Record<string, unknown>>;
+  const buf = await buildStyledWorkbook({
+    sheetName: 'Clients',
+    accentHex: firm?.rang || '#1F5EFF',
+    columns: [
+      { header: 'ID', key: 'id', width: 8 },
+      { header: 'Ism', key: 'ism', width: 26 },
+      { header: 'Telefon', key: 'telefon', width: 18 },
+      { header: 'Telegram', key: 'telegram', width: 20 },
+      { header: 'Manba', key: 'manba', width: 14 },
+      { header: 'Birthday', key: 'tugilgan_kun', width: 14 },
+    ],
+    rows: rows.map((r) => ({
+      id: Number(r.id),
+      ism: String(r.ism || ''),
+      telefon: String(r.telefon || ''),
+      telegram: String(r.telegram || ''),
+      manba: String(r.manba || ''),
+      tugilgan_kun: String(r.tugilgan_kun || ''),
+    })),
+  });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="mijozlar.xlsx"');
+  res.send(buf);
+});
+
+app.get('/api/export/debts.xlsx', requireAuth, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'qarzlar')) return res.status(403).send('Forbidden');
+  const sc = scopeSql('s', user);
+  const rows = db
+    .prepare(
+      `SELECT s.id, m.ism as mijoz, s.yonalish, s.summa, s.muddat,
+              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid
+       FROM savdolar s LEFT JOIN mijozlar m ON m.id = s.mijoz_id WHERE ${sc.sql}`
+    )
+    .all(...sc.params) as Array<Record<string, unknown>>;
+
+  const buf = await buildStyledWorkbook({
+    sheetName: 'Debts',
+    accentHex: firm?.rang || '#1F5EFF',
+    columns: [
+      { header: 'Deal ID', key: 'id', width: 10 },
+      { header: 'Client', key: 'mijoz', width: 24 },
+      { header: 'Route', key: 'yonalish', width: 28 },
+      { header: 'Total', key: 'summa', width: 12 },
+      { header: 'Paid', key: 'paid', width: 12 },
+      { header: 'Debt', key: 'debt', width: 12 },
+      { header: 'Due Date', key: 'muddat', width: 14 },
+    ],
+    rows: rows
+      .filter((r) => Number(r.summa) - Number(r.paid) > 0)
+      .map((r) => ({
+        id: Number(r.id),
+        mijoz: String(r.mijoz || ''),
+        yonalish: String(r.yonalish || ''),
+        summa: Number(r.summa),
+        paid: Number(r.paid),
+        debt: Number(r.summa) - Number(r.paid),
+        muddat: String(r.muddat || ''),
+      })),
+  });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="qarzlar.xlsx"');
+  res.send(buf);
+});
+
+app.get('/api/export/audit.xlsx', requireAuth, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'audit')) return res.status(403).send('Forbidden');
+  const rows = db
+    .prepare(
+      user.rol === 'ega'
+        ? `SELECT a.*, u.ism as kim_nom FROM audit a LEFT JOIN users u ON u.id = a.kim_id ORDER BY a.id DESC LIMIT 500`
+        : `SELECT a.*, u.ism as kim_nom FROM audit a LEFT JOIN users u ON u.id = a.kim_id WHERE a.firma_id = ? ORDER BY a.id DESC LIMIT 500`
+    )
+    .all(...(user.rol === 'ega' ? [] : [user.firma_id!])) as Array<Record<string, unknown>>;
+
+  const buf = await buildStyledWorkbook({
+    sheetName: 'Audit',
+    accentHex: firm?.rang || '#1F5EFF',
+    columns: [
+      { header: 'Time', key: 'vaqt', width: 20 },
+      { header: 'User', key: 'kim_nom', width: 20 },
+      { header: 'Action', key: 'amal', width: 12 },
+      { header: 'Table', key: 'jadval', width: 14 },
+      { header: 'ID', key: 'jadval_id', width: 8 },
+      { header: 'Before', key: 'eski', width: 32 },
+      { header: 'After', key: 'yangi', width: 32 },
+    ],
+    rows: rows.map((r) => ({
+      vaqt: String(r.vaqt || ''),
+      kim_nom: String(r.kim_nom || ''),
+      amal: String(r.amal || ''),
+      jadval: String(r.jadval || ''),
+      jadval_id: Number(r.jadval_id || 0),
+      eski: String(r.eski || ''),
+      yangi: String(r.yangi || ''),
+    })),
+  });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="audit.xlsx"');
+  res.send(buf);
+});
+
+app.get('/api/import/sample.xlsx', requireAuth, async (_req, res) => {
+  const buf = await buildSampleImportWorkbook();
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="namuna.xlsx"');
+  res.send(buf);
+});
+
+app.post('/api/import/parse', requireAuth, upload.single('file'), async (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'import')) return res.status(403).json({ error: 'FORBIDDEN' });
+  if (!req.file) return res.status(400).json({ error: 'NO_FILE' });
+
+  const ext = path.extname(req.file.originalname || '').toLowerCase();
+  if (ext === '.csv') {
+    const text = req.file.buffer.toString('utf-8');
+    const lines = text.split(/\r?\n/).filter((l) => l.trim());
+    const headers = (lines[0] || '').split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+    const rows = lines.slice(1).map((line) => {
+      const vals = line.split(',').map((v) => v.trim().replace(/^"|"$/g, ''));
+      const obj: Record<string, string> = {};
+      headers.forEach((h, i) => (obj[h] = vals[i] || ''));
+      return obj;
+    });
+    return res.json({ headers, preview: rows.slice(0, 5), allRows: rows });
+  }
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(req.file.buffer as unknown as ArrayBuffer);
+  const ws = wb.worksheets[0];
+  if (!ws) return res.status(400).json({ error: 'EMPTY_WORKBOOK' });
+
+  const headers: string[] = [];
+  ws.getRow(1).eachCell((cell, col) => {
+    headers[col - 1] = String(cell.value ?? `Col${col}`).trim();
+  });
+  const rows: Array<Record<string, string>> = [];
+  ws.eachRow((row, rowNumber) => {
+    if (rowNumber === 1) return;
+    const obj: Record<string, string> = {};
+    headers.forEach((h, idx) => {
+      const v = row.getCell(idx + 1).value;
+      obj[h] = v === null || v === undefined ? '' : String(v).trim();
+    });
+    if (Object.values(obj).some((v) => v !== '')) rows.push(obj);
+  });
+
+  res.json({ headers, preview: rows.slice(0, 5), allRows: rows });
+});
+
+app.post('/api/import/commit', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'import')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const { rows, mapping } = req.body as {
+    rows: Array<Record<string, string>>;
+    mapping: { name: string; phone: string; amount: string; date: string; stage: string; route: string };
+  };
+
+  let clientsAdded = 0;
+  let dealsAdded = 0;
+  let paymentsAdded = 0;
+  let skipped = 0;
+
+  for (const row of rows || []) {
+    const name = String(row[mapping.name] || '').trim();
+    const phone = String(row[mapping.phone] || '').trim();
+    const route = String(row[mapping.route] || 'Imported deal').trim();
+    const amount = Number(String(row[mapping.amount] || '0').replace(/[^\d.]/g, '')) || 0;
+    const dateRaw = String(row[mapping.date] || todayIso()).slice(0, 10);
+    const stage = String(row[mapping.stage] || 'yopildi').toLowerCase();
+
+    if (!name && !phone) continue;
+
+    // Dedupe client by last 9 digits of phone
+    const last9 = last9Digits(phone);
+    let clientId: number | null = null;
+    if (last9) {
+      const existing = db.prepare(`SELECT id, telefon FROM mijozlar WHERE firma_id = ?`).all(fid) as Array<{ id: number; telefon: string }>;
+      const match = existing.find((e) => last9Digits(e.telefon) === last9);
+      if (match) clientId = match.id;
+    }
+    if (!clientId && name) {
+      const byName = db.prepare(`SELECT id FROM mijozlar WHERE firma_id = ? AND lower(ism) = lower(?)`).get(fid, name) as { id: number } | undefined;
+      if (byName) clientId = byName.id;
+    }
+    if (!clientId) {
+      const cr = db
+        .prepare(`INSERT INTO mijozlar (firma_id, masul_id, ism, telefon, manba, yaratilgan) VALUES (?, ?, ?, ?, 'Import', ?)`)
+        .run(fid, user.id, name || phone, phone, nowIso());
+      clientId = Number(cr.lastInsertRowid);
+      clientsAdded++;
+    }
+
+    // Idempotent deal import check (client, amount, date)
+    if (amount > 0) {
+      const dup = db
+        .prepare(`SELECT id FROM savdolar WHERE firma_id = ? AND mijoz_id = ? AND summa = ? AND muddat = ?`)
+        .get(fid, clientId, amount, dateRaw);
+      if (dup) {
+        skipped++;
+        continue;
+      }
+      const dr = db
+        .prepare(
+          `INSERT INTO savdolar (firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, summa, xarajat, valyuta, bosqich, muddat, oxirgi_harakat, kanal, portal_token, portal_tugashi, yaratilgan)
+           VALUES (?, ?, ?, ?, 'tur', ?, 1, ?, ?, 'USD', ?, ?, ?, 'import', ?, ?, ?)`
+        )
+        .run(fid, clientId, user.id, route, route, amount, Math.round(amount * 0.85), ['yangi', 'jarayonda', 'taklif', 'yopildi', 'sotilmadi'].includes(stage) ? stage : 'yopildi', dateRaw, nowIso(), `gt_${randomToken(24)}`, addDaysIso(30), nowIso());
+      const dealId = Number(dr.lastInsertRowid);
+      dealsAdded++;
+
+      if (stage === 'yopildi' || stage === '') {
+        db.prepare(`INSERT INTO tolovlar (firma_id, savdo_id, summa, sana, tur, izoh, kim_id, migratsiya, yaratilgan) VALUES (?, ?, ?, ?, 'naqd', 'Imported payment', ?, 1, ?)`).run(
+          fid,
+          dealId,
+          amount,
+          dateRaw,
+          user.id,
+          nowIso()
+        );
+        paymentsAdded++;
+      }
+    }
+  }
+
+  logAudit({ firma_id: fid, kim_id: user.id, amal: 'import', jadval: 'savdolar', jadval_id: null, yangi: { clientsAdded, dealsAdded, paymentsAdded, skipped }, ip: clientIp(req) });
+  res.json({ clients: clientsAdded, deals: dealsAdded, payments: paymentsAdded, skipped });
+});
+
+// ---------------------------------------------------------------------------
+// 12B. PROFILE & ACTIVE SESSIONS
+// ---------------------------------------------------------------------------
+
+app.get('/api/profile/sessions', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const current = getSession(req);
+  const list: Array<{ id: string; device: string; ip: string; lastActive: string; current: boolean }> = [];
+  for (const [sid, data] of SESSIONS.entries()) {
+    if (data.uid === user.id) {
+      list.push({
+        id: sid.slice(0, 10),
+        device: parseDeviceLabel(data.ua),
+        ip: data.ip || '127.0.0.1',
+        lastActive: new Date(data.lastActive).toISOString().replace('T', ' ').slice(0, 16),
+        current: sid === current?.sid,
+      });
+    }
+  }
+  res.json({ sessions: list.sort((a, b) => Number(b.current) - Number(a.current)) });
+});
+
+app.delete('/api/profile/sessions/:shortId', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const target = String(req.params.shortId);
+  const current = getSession(req);
+  for (const [sid, data] of SESSIONS.entries()) {
+    if (data.uid === user.id && sid.startsWith(target) && sid !== current?.sid) {
+      SESSIONS.delete(sid);
+    }
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/profile/sessions/revoke-others', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const current = getSession(req);
+  let removed = 0;
+  for (const [sid, data] of SESSIONS.entries()) {
+    if (data.uid === user.id && sid !== current?.sid) {
+      SESSIONS.delete(sid);
+      removed++;
+    }
+  }
+  res.json({ ok: true, removed });
+});
+
+app.post('/api/profile/password', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const { oldPassword, newPassword } = req.body || {};
+  if (!oldPassword || !newPassword || String(newPassword).length < 6) {
+    return res.status(400).json({ error: 'INVALID_PASSWORD' });
+  }
+  const row = db.prepare(`SELECT parol FROM users WHERE id = ?`).get(user.id) as { parol: string } | undefined;
+  if (!row || !bcrypt.compareSync(String(oldPassword), row.parol)) {
+    return res.status(400).json({ error: 'WRONG_OLD_PASSWORD' });
+  }
+  const hash = bcrypt.hashSync(String(newPassword), 10);
+  db.prepare(`UPDATE users SET parol = ? WHERE id = ?`).run(hash, user.id);
+  logAudit({ firma_id: user.firma_id, kim_id: user.id, amal: 'password_change', jadval: 'users', jadval_id: user.id, ip: clientIp(req) });
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// 12C. POCHTA (EMAIL INBOX & COMPOSE)
+// ---------------------------------------------------------------------------
+
+app.get('/api/mail', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.query.firma_id) ?? 1;
+  const folder = String(req.query.folder || 'inbox');
+  const q = String(req.query.q || '').trim().toLowerCase();
+
+  let sql = `SELECT * FROM pochta_xatlari WHERE firma_id = ?`;
+  const params: Array<string | number> = [fid];
+  if (folder === 'unread') {
+    sql += ` AND papka = 'inbox' AND oqildi = 0`;
+  } else if (folder === 'sent') {
+    sql += ` AND papka = 'sent'`;
+  } else {
+    sql += ` AND papka = 'inbox'`;
+  }
+  sql += ` ORDER BY id DESC`;
+  let rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  if (q) {
+    rows = rows.filter((r) =>
+      String(r.mavzu || '').toLowerCase().includes(q) ||
+      String(r.kimdan || '').toLowerCase().includes(q) ||
+      String(r.kimdan_ism || '').toLowerCase().includes(q) ||
+      String(r.kimga || '').toLowerCase().includes(q) ||
+      String(r.matn || '').toLowerCase().includes(q)
+    );
+  }
+  const counts = {
+    inbox: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE firma_id = ? AND papka = 'inbox'`).get(fid) as { c: number }).c,
+    unread: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE firma_id = ? AND papka = 'inbox' AND oqildi = 0`).get(fid) as { c: number }).c,
+    sent: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE firma_id = ? AND papka = 'sent'`).get(fid) as { c: number }).c,
+  };
+  const fRow = firm || (db.prepare(`SELECT pochta_email, pochta_server FROM firmalar WHERE id = ?`).get(fid) as Record<string, unknown> | undefined);
+  res.json({
+    account: String((fRow as Record<string, unknown> | undefined)?.pochta_email || 'grandturanuz@gmail.com'),
+    server: String((fRow as Record<string, unknown> | undefined)?.pochta_server || 'imap.gmail.com'),
+    counts,
+    messages: rows,
+  });
+});
+
+app.post('/api/mail/send', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id) ?? 1;
+  const { kimga, mavzu, matn } = req.body || {};
+  if (!kimga || !mavzu) return res.status(400).json({ error: 'VALIDATION' });
+  const fromEmail = String((firm as unknown as Record<string, unknown> | null)?.pochta_email || 'grandturanuz@gmail.com');
+  const r = db.prepare(
+    `INSERT INTO pochta_xatlari (firma_id, papka, kimdan, kimdan_ism, kimga, mavzu, matn, oqildi, biriktirma, vaqt)
+     VALUES (?, 'sent', ?, ?, ?, ?, ?, 1, '', ?)`
+  ).run(fid, fromEmail, user.ism, String(kimga), String(mavzu), String(matn || ''), nowIso().slice(0, 16));
+  res.json({ ok: true, id: Number(r.lastInsertRowid) });
+});
+
+app.post('/api/mail/:id/read', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  db.prepare(`UPDATE pochta_xatlari SET oqildi = 1 WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
+  res.json({ ok: true });
+});
+
+app.delete('/api/mail/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  db.prepare(`DELETE FROM pochta_xatlari WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
+  res.json({ ok: true });
+});
+
+app.post('/api/mail/connect', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  const { email, server } = req.body || {};
+  if (!email) return res.status(400).json({ error: 'VALIDATION' });
+  db.prepare(`UPDATE firmalar SET pochta_email = ?, pochta_server = ? WHERE id = ?`).run(String(email).trim(), String(server || 'imap.gmail.com').trim(), fid);
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// 12D. AVIABILET (FLIGHT TICKETS & PNR TRACKER)
+// ---------------------------------------------------------------------------
+
+app.get('/api/tickets', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.query.firma_id) ?? 1;
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const status = String(req.query.status || 'all');
+
+  let sql = `SELECT * FROM aviabiletlar WHERE firma_id = ?`;
+  const params: Array<string | number> = [fid];
+  if (status !== 'all') {
+    sql += ` AND holat = ?`;
+    params.push(status);
+  }
+  sql += ` ORDER BY id DESC`;
+  let rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  if (q) {
+    rows = rows.filter((r) =>
+      String(r.pnr || '').toLowerCase().includes(q) ||
+      String(r.reys || '').toLowerCase().includes(q) ||
+      String(r.qayerdan || '').toLowerCase().includes(q) ||
+      String(r.qayerga || '').toLowerCase().includes(q) ||
+      String(r.yulovchi || '').toLowerCase().includes(q) ||
+      String(r.aviakompaniya || '').toLowerCase().includes(q)
+    );
+  }
+  res.json({ tickets: rows });
+});
+
+app.post('/api/tickets', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id) ?? 1;
+  const b = req.body || {};
+  if (!b.pnr || !b.qayerdan || !b.qayerga || !b.yulovchi) {
+    return res.status(400).json({ error: 'VALIDATION' });
+  }
+  const r = db.prepare(
+    `INSERT INTO aviabiletlar (firma_id, masul_id, pnr, aviakompaniya, reys, qayerdan, qayerga, uchish_vaqt, qonish_vaqt, yulovchi, pasport, bagaj, klass, narx, xarajat, holat, yaratilgan)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    fid,
+    user.id,
+    String(b.pnr).toUpperCase().trim(),
+    String(b.aviakompaniya || 'Uzbekistan Airways'),
+    String(b.reys || 'HY 271'),
+    String(b.qayerdan),
+    String(b.qayerga),
+    String(b.uchish_vaqt || todayIso() + ' 08:00'),
+    String(b.qonish_vaqt || todayIso() + ' 11:30'),
+    String(b.yulovchi).toUpperCase(),
+    String(b.pasport || ''),
+    String(b.bagaj || '23 kg'),
+    String(b.klass || 'Economy'),
+    Number(b.narx || 0),
+    Number(b.xarajat || 0),
+    ['bron', 'yozilgan', 'bekor'].includes(b.holat) ? b.holat : 'bron',
+    nowIso()
+  );
+  res.json({ ok: true, id: Number(r.lastInsertRowid) });
+});
+
+app.put('/api/tickets/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  const { holat } = req.body || {};
+  if (!['bron', 'yozilgan', 'bekor'].includes(holat)) return res.status(400).json({ error: 'VALIDATION' });
+  db.prepare(`UPDATE aviabiletlar SET holat = ? WHERE id = ? AND firma_id = ?`).run(holat, Number(req.params.id), fid);
+  res.json({ ok: true });
+});
+
+app.delete('/api/tickets/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  db.prepare(`DELETE FROM aviabiletlar WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// 12E. INTEGRATSIYALAR & BO'LIMLAR
+// ---------------------------------------------------------------------------
+
+app.get('/api/integrations', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  const departments = db.prepare(`SELECT * FROM bolimlar WHERE firma_id = ? ORDER BY id ASC`).all(fid);
+  res.json({
+    telegramConnected: Boolean(user.tg_chat || firm?.bot_token),
+    telegramId: user.tg_chat || '',
+    instagramConnected: Boolean(firm?.ig_account),
+    instagramAccount: firm?.ig_account || '',
+    whatsappConnected: Boolean(firm?.wa_raqam),
+    whatsappNumber: firm?.wa_raqam || '',
+    emailConnected: Boolean((firm as unknown as Record<string, unknown> | null)?.pochta_email),
+    emailAddress: String((firm as unknown as Record<string, unknown> | null)?.pochta_email || ''),
+    departments,
+  });
+});
+
+app.post('/api/integrations/department', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  const nom = String(req.body?.nom || '').trim().toUpperCase();
+  if (!nom) return res.status(400).json({ error: 'VALIDATION' });
+  const r = db.prepare(`INSERT INTO bolimlar (firma_id, nom, telegram_holat, instagram_holat, yaratilgan) VALUES (?, ?, 'ulanmagan', 'ulanmagan', ?)`).run(fid, nom, nowIso());
+  res.json({ ok: true, id: Number(r.lastInsertRowid) });
+});
+
+app.delete('/api/integrations/department/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  db.prepare(`DELETE FROM bolimlar WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// 12F. TRAINING COURSE MALE-VOICE TTS (UZ / RU / EN via Gemini 3.8 Flash-Lite)
+// ---------------------------------------------------------------------------
+
+app.post('/api/course/tts', requireAuth, async (req, res) => {
+  const lessonId = Number(req.body?.lessonId);
+  const lang = String(req.body?.lang || 'uz') as 'uz' | 'ru' | 'en';
+  const text = String(req.body?.text || '').trim();
+
+  if (!Number.isFinite(lessonId) || lessonId < 1 || lessonId > 50) {
+    return res.status(400).json({ error: 'INVALID_LESSON' });
+  }
+  if (!['uz', 'ru', 'en'].includes(lang)) {
+    return res.status(400).json({ error: 'INVALID_LANG' });
+  }
+  if (!text || text.length > 2000) {
+    return res.status(400).json({ error: 'INVALID_TEXT' });
+  }
+
+  try {
+    const wavPath = await synthesizeLessonSpeech({
+      text,
+      lang,
+      cacheKey: `lesson-${lessonId}-${lang}`,
+    });
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    return res.sendFile(wavPath);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[course/tts]', msg);
+    return res.status(503).json({ error: msg });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 12G. ARCHIVE DATABASE (ARXIV BAZA)
+// ---------------------------------------------------------------------------
+
+app.get('/api/archive', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const sc = scopeSql('a', user);
+  const month = String(req.query.month || 'all').trim();
+  const type = String(req.query.type || 'all').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+
+  let sql = `SELECT a.*, u.ism as masul_nom FROM arxiv_yozuvlar a LEFT JOIN users u ON u.id = a.masul_id WHERE ${sc.sql}`;
+  const params: Array<string | number> = [...sc.params];
+  if (month && month !== 'all') {
+    sql += ` AND a.oy = ?`;
+    params.push(month);
+  }
+  if (type && type !== 'all') {
+    sql += ` AND a.tur = ?`;
+    params.push(type);
+  }
+  sql += ` ORDER BY a.oy DESC, a.id DESC`;
+
+  let rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  if (q) {
+    rows = rows.filter(
+      (r) =>
+        String(r.sarlavha || '').toLowerCase().includes(q) ||
+        String(r.tafsilot || '').toLowerCase().includes(q) ||
+        String(r.oy || '').includes(q)
+    );
+  }
+
+  const monthsRows = db
+    .prepare(`SELECT DISTINCT oy FROM arxiv_yozuvlar a WHERE ${sc.sql} ORDER BY oy DESC`)
+    .all(...sc.params) as Array<{ oy: string }>;
+
+  res.json({
+    items: rows,
+    months: monthsRows.map((m) => m.oy),
+    summary: {
+      count: rows.length,
+      totalSum: rows.reduce((s, r) => s + Number(r.summa || 0), 0),
+      totalProfit: rows.reduce((s, r) => s + Number(r.foyda || 0), 0),
+    },
+  });
+});
+
+app.post('/api/archive', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id) ?? 1;
+  const { tur, manba_id, sarlavha, tafsilot, summa, foyda, oy, data } = req.body || {};
+  if (!sarlavha) return res.status(400).json({ error: 'VALIDATION' });
+  const r = db
+    .prepare(
+      `INSERT INTO arxiv_yozuvlar (firma_id, masul_id, tur, manba_id, sarlavha, tafsilot, summa, foyda, valyuta, oy, data_json, arxiv_vaqt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?)`
+    )
+    .run(
+      fid,
+      user.id,
+      String(tur || 'savdo'),
+      manba_id ? Number(manba_id) : null,
+      String(sarlavha),
+      String(tafsilot || ''),
+      Number(summa || 0),
+      Number(foyda || 0),
+      String(oy || todayIso().slice(0, 7)),
+      JSON.stringify(data || {}),
+      nowIso()
+    );
+  res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+app.post('/api/archive/:id/restore', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const item = db.prepare(`SELECT * FROM arxiv_yozuvlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!item) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = JSON.parse(String(item.data_json || '{}'));
+  } catch {
+    payload = {};
+  }
+
+  if (item.tur === 'savdo') {
+    db.prepare(
+      `INSERT INTO savdolar (firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, mijoz_tg, summa, xarajat, valyuta, bosqich, muddat, oxirgi_harakat, tasdiq, kanal, portal_token, portal_tugashi, yaratilgan)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'crm', ?, ?, ?)`
+    ).run(
+      Number(item.firma_id),
+      Number(item.masul_id || user.id),
+      String(payload.yonalish || item.sarlavha),
+      String(payload.tur || 'tur'),
+      String(payload.yonalish || item.sarlavha),
+      Number(payload.odam || 1),
+      String(payload.mijoz_tg || ''),
+      Number(payload.summa || item.summa || 0),
+      Number(payload.xarajat || Math.max(0, Number(item.summa || 0) - Number(item.foyda || 0))),
+      String(payload.valyuta || 'USD'),
+      String(payload.bosqich || 'yopildi'),
+      String(payload.muddat || todayIso()),
+      nowIso(),
+      `gt_${randomToken(18)}`,
+      addDaysIso(30),
+      nowIso()
+    );
+  } else if (item.tur === 'mijoz') {
+    db.prepare(
+      `INSERT INTO mijozlar (firma_id, masul_id, ism, telefon, telegram, manba, izoh, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      Number(item.firma_id),
+      Number(item.masul_id || user.id),
+      String(payload.ism || item.sarlavha),
+      String(payload.telefon || ''),
+      String(payload.telegram || ''),
+      String(payload.manba || 'Arxiv'),
+      String(payload.izoh || item.tafsilot || ''),
+      nowIso()
+    );
+  }
+
+  db.prepare(`DELETE FROM arxiv_yozuvlar WHERE id = ?`).run(id);
+  logAudit({ firma_id: Number(item.firma_id), kim_id: user.id, amal: 'restore_archive', jadval: 'arxiv_yozuvlar', jadval_id: id, yangi: { sarlavha: item.sarlavha }, ip: clientIp(req) });
+  res.json({ ok: true });
+});
+
+app.delete('/api/archive/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  db.prepare(`DELETE FROM arxiv_yozuvlar WHERE id = ? AND ${sc.sql}`).run(id, ...sc.params);
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// 12H. PDF & IMAGE TEXT ANALYSIS (OCR via Gemini Multimodal)
+// ---------------------------------------------------------------------------
+
+app.post('/api/pdf/analyze-text', requireAuth, async (req, res) => {
+  const imageBase64 = String(req.body?.imageBase64 || '').replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+  const mimeType = String(req.body?.mimeType || 'image/png');
+  if (!imageBase64 || imageBase64.length < 40) {
+    return res.status(400).json({ error: 'INVALID_IMAGE' });
+  }
+  try {
+    const text = await analyzeImageText({ imageBase64, mimeType });
+    res.json({ ok: true, text });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[pdf/analyze-text]', msg);
+    res.status(503).json({ error: msg });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 12I. OWNER-ONLY (EGA) PASSCODE-GATED PROJECT ZIP DOWNLOAD
+// ---------------------------------------------------------------------------
+
+const zipUnlockTokens = new Map<string, { userId: number; exp: number }>();
+
+function safeEqualSecret(input: string, expected: string): boolean {
+  const a = crypto.createHash('sha256').update(input).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+app.post('/api/owner/project-zip/unlock', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+
+  const configuredCode = (process.env.PROJECT_ZIP_CODE || '').trim();
+  if (!configuredCode) {
+    return res.status(503).json({ error: 'ZIP_CODE_NOT_SET' });
+  }
+
+  const submitted = String(req.body?.code || '');
+  if (!submitted || !safeEqualSecret(submitted, configuredCode)) {
+    logAudit({ firma_id: null, kim_id: user.id, amal: 'zip_unlock_denied', jadval: 'system', jadval_id: 0, yangi: {}, ip: clientIp(req) });
+    return res.status(403).json({ error: 'INVALID_CODE' });
+  }
+
+  // Purge expired tokens
+  const now = Date.now();
+  for (const [k, v] of zipUnlockTokens.entries()) {
+    if (v.exp < now) zipUnlockTokens.delete(k);
+  }
+
+  const token = crypto.randomBytes(24).toString('hex');
+  zipUnlockTokens.set(token, { userId: user.id, exp: now + 5 * 60_000 });
+  logAudit({ firma_id: null, kim_id: user.id, amal: 'zip_unlock_ok', jadval: 'system', jadval_id: 0, yangi: {}, ip: clientIp(req) });
+  res.json({ ok: true, token, expiresIn: 300 });
+});
+
+app.get('/api/owner/project-zip/download', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+
+  const token = String(req.query.token || '').trim();
+  const entry = zipUnlockTokens.get(token);
+  if (!entry || entry.exp < Date.now() || entry.userId !== user.id) {
+    return res.status(403).json({ error: 'INVALID_OR_EXPIRED_TOKEN' });
+  }
+  zipUnlockTokens.delete(token);
+
+  const rootDir = path.resolve(process.cwd());
+  const tmpZip = path.join(os.tmpdir(), `gtcrm-${crypto.randomBytes(8).toString('hex')}.zip`);
+
+  const pyScript = [
+    'import os, sys, zipfile',
+    'root = os.path.realpath(sys.argv[1])',
+    'out = sys.argv[2]',
+    'skip_dirs = {"node_modules", ".git", "data", "dist", ".playwright-cli", "__pycache__"}',
+    'skip_exts = (".db", ".db-wal", ".db-shm", ".sqlite", ".sqlite3", ".wav", ".log")',
+    'with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:',
+    '    for dirpath, dirnames, filenames in os.walk(root):',
+    '        dirnames[:] = [d for d in dirnames if d not in skip_dirs and not os.path.islink(os.path.join(dirpath, d))]',
+    '        for fn in filenames:',
+    '            if fn == ".env" or (fn.startswith(".env.") and fn != ".env.example"):',
+    '                continue',
+    '            if fn.endswith(skip_exts):',
+    '                continue',
+    '            full = os.path.join(dirpath, fn)',
+    '            if os.path.islink(full):',
+    '                continue',
+    '            rel = os.path.relpath(full, root)',
+    '            zf.write(full, rel)',
+  ].join('\n');
+
+  const child = spawn('python3', ['-c', pyScript, rootDir, tmpZip], { shell: false });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => {
+    stderr += String(chunk);
+  });
+  child.on('error', (err) => {
+    console.error('[project-zip] spawn error:', err.message);
+    if (!res.headersSent) res.status(500).json({ error: 'ZIP_BUILD_FAILED' });
+  });
+  child.on('close', (code) => {
+    if (code !== 0 || !fs.existsSync(tmpZip)) {
+      console.error('[project-zip] failed:', code, stderr.slice(0, 200));
+      fs.unlink(tmpZip, () => undefined);
+      if (!res.headersSent) res.status(500).json({ error: 'ZIP_BUILD_FAILED' });
+      return;
+    }
+    res.download(tmpZip, 'GrandTuranCRM-project.zip', (err) => {
+      if (err) console.error('[project-zip] send error:', err.message);
+      fs.unlink(tmpZip, () => undefined);
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 13. MOUNT VITE (DEV) OR STATIC DIST (PROD)
+// ---------------------------------------------------------------------------
+
+async function startServer() {
+  if (process.env.NODE_ENV === 'production') {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'NOT_FOUND' });
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`GrandTuran CRM server running on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});

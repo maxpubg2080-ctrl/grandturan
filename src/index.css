@@ -1,0 +1,430 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@import "@fontsource/plus-jakarta-sans/400.css";
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/500.css";
+@import "@fontsource/jetbrains-mono/600.css";
+
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-subtle: #f1f3f6;
+  --border: #e5e7eb;
+  --border-strong: #d1d5db;
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+
+  --accent: #0146d1;
+  --accent-strong: #0136a4;
+  --accent-weak: rgba(1, 70, 209, 0.12);
+  --accent-border: rgba(1, 70, 209, 0.28);
+  --accent-contrast: #ffffff;
+
+  --success: #15803d;
+  --warning: #b45309;
+  --danger: #b91c1c;
+
+  --radius: 14px;
+  --radius-sm: 8px;
+  --row-h: 44px;
+  --overlay-opacity: 0.72;
+  --bg-blur: 0px;
+
+  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.dark,
+[data-theme="dark"] {
+  --bg: #0b1120;
+  --surface: #111827;
+  --surface-subtle: #1a2335;
+  --border: #1f2937;
+  --border-strong: #334155;
+  --text: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --overlay-opacity: 0.78;
+}
+
+.fazo,
+[data-theme="fazo"] {
+  --bg: #0c071b;
+  --surface: rgba(25, 16, 48, 0.78);
+  --surface-subtle: rgba(38, 25, 72, 0.65);
+  --border: rgba(167, 139, 250, 0.16);
+  --border-strong: rgba(196, 181, 253, 0.28);
+  --text: #f6f3ff;
+  --text-secondary: #d4cbec;
+  --text-muted: #9f92c2;
+
+  --success: #34d399;
+  --warning: #fbbf24;
+  --danger: #fb7185;
+  --overlay-opacity: 0.58;
+}
+
+:root body,
+.dark body,
+.fazo body {
+  background-color: var(--bg);
+  background-image: var(--bg-aurora, none);
+  background-attachment: fixed;
+  transition: background-color 220ms ease;
+}
+
+.fazo body {
+  background-image:
+    var(--bg-aurora, none),
+    radial-gradient(1px 1px at 18% 22%, rgba(255, 255, 255, 0.45) 50%, transparent 100%),
+    radial-gradient(1px 1px at 72% 16%, rgba(255, 255, 255, 0.4) 50%, transparent 100%),
+    radial-gradient(1.5px 1.5px at 42% 68%, rgba(255, 255, 255, 0.35) 50%, transparent 100%),
+    radial-gradient(1px 1px at 86% 74%, rgba(255, 255, 255, 0.32) 50%, transparent 100%);
+  background-attachment: fixed;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.gt-card {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background-color 200ms ease, border-color 200ms ease;
+}
+
+.fazo .gt-card {
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 10px 30px rgba(4, 2, 12, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.gt-hero-card {
+  background:
+    radial-gradient(280px 180px at 92% 88%, rgba(251, 146, 60, 0.55), transparent 68%),
+    linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 62%, rgba(15, 10, 35, 0.92) 100%);
+  color: #ffffff;
+  border-radius: var(--radius);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 16px 40px -12px var(--accent-border);
+}
+
+.gt-sidebar-surface {
+  background-color: var(--sidebar-bg, var(--surface));
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  transition: background-color 200ms ease, border-color 200ms ease;
+}
+
+.fazo .gt-glass-bar,
+.dark .gt-glass-bar {
+  background-color: var(--sidebar-bg, var(--surface));
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+
+.gt-popover {
+  background-color: var(--popover-bg, #ffffff);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: 0 20px 50px -12px rgba(15, 23, 42, 0.25);
+}
+
+.dark .gt-popover,
+[data-theme="dark"] .gt-popover {
+  background-color: var(--popover-bg, #111827);
+  border-color: var(--border-strong);
+  box-shadow: 0 24px 60px -12px rgba(0, 0, 0, 0.65);
+}
+
+.fazo .gt-popover,
+[data-theme="fazo"] .gt-popover {
+  background-color: var(--popover-bg, #170e30);
+  border-color: var(--border-strong);
+  box-shadow: 0 24px 64px -8px rgba(4, 2, 14, 0.82), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.gt-input {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.gt-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-weak);
+}
+
+.gt-btn-primary {
+  background-color: var(--accent);
+  color: var(--accent-contrast);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms ease;
+}
+
+.gt-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-strong);
+}
+
+.gt-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.gt-btn-secondary {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.gt-btn-secondary:hover:not(:disabled) {
+  background-color: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+
+.gt-table th:not(.text-right):not(.text-center) {
+  text-align: left;
+}
+.gt-table th {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.gt-table td {
+  height: var(--row-h);
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13.5px;
+  vertical-align: middle;
+}
+
+.gt-table tbody tr:hover {
+  background-color: var(--surface-subtle);
+}
+
+/* Sleek custom scrollbars (fixes bulky white native Windows scrollbar) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.25) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.24);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(148, 163, 184, 0.45);
+}
+
+.gt-nav-scroll {
+  scrollbar-width: none;
+}
+
+.gt-nav-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+
+.gt-nav-scroll::-webkit-scrollbar-thumb {
+  background-color: transparent;
+  border-radius: 9999px;
+  transition: background-color 180ms ease;
+}
+
+.gt-nav-scroll:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.28);
+}
+
+/* Fazo twinkling starfield animation */
+@keyframes gt-twinkle {
+  0%, 100% {
+    opacity: var(--star-min, 0.2);
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: var(--star-max, 0.95);
+    transform: scale(1.22);
+  }
+}
+
+@keyframes gt-star-float {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-10px);
+  }
+}
+
+@keyframes gt-shooting {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(-32deg);
+    opacity: 0;
+  }
+  6% {
+    opacity: 0.9;
+  }
+  18% {
+    transform: translate3d(-420px, 260px, 0) rotate(-32deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(-420px, 260px, 0) rotate(-32deg);
+    opacity: 0;
+  }
+}
+
+.gt-star {
+  position: absolute;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #ffffff 0%, rgba(219, 234, 254, 0.85) 45%, transparent 100%);
+  animation: gt-twinkle var(--tw-dur, 4s) ease-in-out var(--tw-delay, 0s) infinite;
+  will-change: opacity, transform;
+}
+
+.gt-star-layer {
+  position: absolute;
+  inset: -18% -4%;
+  will-change: transform;
+  transform: translate3d(0, calc(var(--scroll-y, 0px) * var(--parallax-factor, -0.2)), 0);
+  transition: transform 90ms linear;
+}
+
+.gt-shooting-star {
+  position: absolute;
+  width: 96px;
+  height: 1.5px;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.95), rgba(147, 197, 253, 0.48), transparent);
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.72));
+  animation: gt-shooting var(--sh-dur, 12s) ease-in var(--sh-delay, 2s) infinite;
+}
+
+/* Animated Northern Lights (Shimol yog'dusi) for Yog'du background */
+@keyframes gt-aurora-wave-a {
+  0% {
+    transform: translate3d(-6%, -2%, 0) rotate(-6deg) scaleX(1.06) scaleY(1);
+    opacity: 0.56;
+  }
+  50% {
+    transform: translate3d(7%, 4%, 0) rotate(3deg) scaleX(1.18) scaleY(1.16);
+    opacity: 0.82;
+  }
+  100% {
+    transform: translate3d(-6%, -2%, 0) rotate(-6deg) scaleX(1.06) scaleY(1);
+    opacity: 0.56;
+  }
+}
+
+@keyframes gt-aurora-wave-b {
+  0% {
+    transform: translate3d(8%, 3%, 0) rotate(5deg) scaleX(1.1) scaleY(1.08);
+    opacity: 0.44;
+  }
+  50% {
+    transform: translate3d(-9%, -3%, 0) rotate(-4deg) scaleX(1.22) scaleY(0.95);
+    opacity: 0.74;
+  }
+  100% {
+    transform: translate3d(8%, 3%, 0) rotate(5deg) scaleX(1.1) scaleY(1.08);
+    opacity: 0.44;
+  }
+}
+
+@keyframes gt-aurora-curtain {
+  0% {
+    transform: translate3d(0%, 0%, 0) skewX(-8deg) scaleY(1);
+    opacity: 0.34;
+  }
+  50% {
+    transform: translate3d(-5%, 2%, 0) skewX(6deg) scaleY(1.24);
+    opacity: 0.58;
+  }
+  100% {
+    transform: translate3d(0%, 0%, 0) skewX(-8deg) scaleY(1);
+    opacity: 0.34;
+  }
+}
+
+.gt-aurora-ribbon {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(56px);
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.gt-aurora-a {
+  animation: gt-aurora-wave-a 16s ease-in-out infinite;
+}
+
+.gt-aurora-b {
+  animation: gt-aurora-wave-b 21s ease-in-out infinite;
+}
+
+.gt-aurora-c {
+  animation: gt-aurora-curtain 13s ease-in-out infinite;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}

@@ -1,0 +1,146 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parseAccountingNote, formatDealCard } from './parser';
+import { computeKpiMetrics, rankKpis, median } from './kpi';
+import { contrastTextFor, deriveAccentVars, isValidHex, resolveThemeMode } from './theme';
+import { fmtDate, fmtMoney, resolveLocale, translateFromDicts } from './i18n-core';
+import { scopeSql, canAccessRoute } from './scope';
+
+test('parser handles standard 6-line Telegram accounting note', () => {
+  const ref = new Date('2026-12-18T10:00:00Z');
+  const note = `Tas ssh\n19.12\n9\n1800\n1890\n@Fayzulloh0505azhariy`;
+  const res = parseAccountingNote(note, ref);
+  assert.ok(res);
+  assert.equal(res.yonalish, 'Tas ssh');
+  assert.equal(res.tur, 'avia');
+  assert.equal(res.sana, '2026-12-19');
+  assert.equal(res.odam, 9);
+  assert.equal(res.netto, 1800);
+  assert.equal(res.brutto, 1890);
+  assert.equal(res.foyda, 90);
+  assert.equal(res.valyuta, 'USD');
+  assert.equal(res.mijoz_tg, '@Fayzulloh0505azhariy');
+});
+
+test('parser handles Sharm tour, phone, explicit $, swapped values, and rejects short notes', () => {
+  const ref = new Date('2026-12-18T10:00:00Z');
+  const note = `Sharm tur paket\n05.01\n2\n$450\n$380\n+998 90 123 45 67`;
+  const res = parseAccountingNote(note, ref);
+  assert.ok(res);
+  assert.equal(res.tur, 'tur');
+  assert.equal(res.sana, '2027-01-05');
+  assert.equal(res.odam, 2);
+  assert.equal(res.netto, 380);
+  assert.equal(res.brutto, 450);
+  assert.equal(res.foyda, 70);
+  assert.equal(res.valyuta, 'USD');
+  assert.equal(res.mijoz_tel, '+998901234567');
+
+  const somNote = `Dubai viza\n22.12\n1\n12 500 000\n13 200 000\n@ali_travel`;
+  const somRes = parseAccountingNote(somNote, ref);
+  assert.ok(somRes);
+  assert.equal(somRes.tur, 'viza');
+  assert.equal(somRes.valyuta, 'UZS');
+  assert.equal(somRes.foyda, 700000);
+
+  assert.equal(parseAccountingNote('Tas ssh\n19.12\n9', ref), null);
+});
+
+test('card formatter outputs exact localized templates', () => {
+  const payload = {
+    id: 416,
+    sana: '2026-12-18',
+    odam: 9,
+    netto: 1800,
+    brutto: 1890,
+    foyda: 90,
+    valyuta: 'USD',
+    mijoz_tg: '@x',
+    today_count: 5,
+  };
+  const uz = formatDealCard('uz', payload);
+  assert.ok(uz.includes('✅ #416 saqlandi (2026-12-18)'));
+  assert.ok(uz.includes('9 kishi · Netto $1 800 · Brutto $1 890'));
+  assert.ok(uz.includes('Foyda: $90'));
+  assert.ok(uz.includes("telefon yo'q"));
+  assert.ok(uz.includes('Bugun jami: 5 ta savdo'));
+
+  const ru = formatDealCard('ru', payload);
+  assert.ok(ru.includes('✅ #416 сохранено'));
+  assert.ok(ru.includes('9 чел.'));
+  assert.ok(ru.includes('Прибыль: $90'));
+
+  const en = formatDealCard('en', payload);
+  assert.ok(en.includes('✅ #416 saved'));
+  assert.ok(en.includes('9 pax'));
+  assert.ok(en.includes('Profit: $90'));
+});
+
+test('KPI calculation and ranking follow exact §16 formula', () => {
+  assert.equal(median([10, 40, 20]), 20);
+  assert.equal(median([10, 20, 30, 40]), 25);
+
+  const m = computeKpiMetrics({
+    userId: 1,
+    name: 'Shamsiddin',
+    target: 2000,
+    bonusPct: 10,
+    profit: 2000,
+    closedDeals: 8,
+    totalDeals: 10,
+    aiScores: [80, 90],
+    firstReplyMinutes: [10, 20, 30], // median 20 -> replyScore 90
+  });
+  // 0.50*100 + 0.20*85 + 0.20*90 + 0.10*80 = 50 + 17 + 18 + 8 = 93
+  assert.equal(m.finalScore, 93);
+  assert.equal(m.suggestedBonus, 200);
+
+  const ranked = rankKpis([
+    { userId: 2, name: 'Low', target: 1000, bonusPct: 5, profit: 200, closedDeals: 1, totalDeals: 5, aiScores: [50], firstReplyMinutes: [80] },
+    { userId: 1, name: 'High', target: 1000, bonusPct: 5, profit: 1000, closedDeals: 5, totalDeals: 5, aiScores: [90], firstReplyMinutes: [5] },
+  ]);
+  assert.equal(ranked[0].userId, 1);
+  assert.equal(ranked[0].rank, 1);
+  assert.equal(ranked[1].rank, 2);
+});
+
+test('theme helpers enforce contrast and hex validation', () => {
+  assert.equal(isValidHex('#1F5EFF'), true);
+  assert.equal(isValidHex('#fff'), false);
+  assert.equal(contrastTextFor('#1F5EFF'), '#FFFFFF');
+  assert.equal(contrastTextFor('#FACC15'), '#0F172A');
+  const vars = deriveAccentVars('#1F5EFF', false);
+  assert.equal(vars.accent, '#1F5EFF');
+  assert.ok(vars.accentWeak.startsWith('rgba('));
+  assert.equal(resolveThemeMode('auto', true), 'dark');
+  assert.equal(resolveThemeMode('auto', false), 'light');
+});
+
+test('i18n fallback and money/date formatters', () => {
+  const dicts = {
+    uz: { hello: 'Salom {name}', only_uz: 'O‘zbekcha' },
+    ru: { hello: 'Привет {name}' },
+    en: { hello: 'Hello {name}' },
+  };
+  assert.equal(translateFromDicts(dicts, 'ru', 'hello', { name: 'Ali' }), 'Привет Ali');
+  assert.equal(translateFromDicts(dicts, 'en', 'only_uz'), 'O‘zbekcha');
+  assert.equal(translateFromDicts(dicts, 'uz', 'missing.key'), 'missing.key');
+  assert.equal(fmtMoney(1800000, 'UZS'), "1 800 000 so'm");
+  assert.equal(fmtMoney(1800, 'USD'), '$1 800');
+  assert.equal(fmtDate('2026-12-18'), '18.12.2026');
+  assert.equal(resolveLocale(['', 'ru-RU']), 'ru');
+});
+
+test('scopeSql enforces strict multi-tenant isolation', () => {
+  assert.deepEqual(scopeSql('s', { id: 1, firma_id: null, rol: 'ega' }), { sql: '1=1', params: [] });
+  assert.deepEqual(scopeSql('s', { id: 2, firma_id: 7, rol: 'boshliq' }), { sql: 's.firma_id = ?', params: [7] });
+  assert.deepEqual(scopeSql('s', { id: 5, firma_id: 7, rol: 'xodim' }), { sql: 's.firma_id = ? AND s.masul_id = ?', params: [7, 5] });
+  assert.equal(canAccessRoute('xodim', 'audit'), false);
+  assert.equal(canAccessRoute('boshliq', 'firmalar'), false);
+  assert.equal(canAccessRoute('ega', 'kassa'), false);
+  assert.equal(canAccessRoute('ega', 'firmalar'), true);
+  assert.equal(canAccessRoute('ega', 'sozlama'), true);
+  assert.equal(canAccessRoute('boshliq', 'sozlama'), true);
+  assert.equal(canAccessRoute('xodim', 'sozlama'), true);
+});
+

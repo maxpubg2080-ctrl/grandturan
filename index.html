@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>GrandTuran CRM — Tourism Agency CRM</title>
+    <meta name="description" content="Multi-tenant tourism agency CRM with UZ/RU/EN localization, Telegram deal capture, client portal, installments, KPI rating, and customizable branding." />
+    <meta property="og:title" content="GrandTuran CRM" />
+    <meta property="og:description" content="Multi-tenant tourism agency CRM with Telegram-first deal capture, installments, client portal, and KPI rating." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#1F5EFF" />
+    <link rel="manifest" href="/manifest.json" />
+    <script>
+      (function () {
+        try {
+          var mode = localStorage.getItem('gt_theme_mode') || 'fazo';
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var resolved = mode === 'auto' ? (prefersDark ? 'dark' : 'light') : mode;
+          document.documentElement.setAttribute('data-theme', resolved);
+          if (resolved === 'dark' || resolved === 'fazo') document.documentElement.classList.add('dark');
+          if (resolved === 'fazo') document.documentElement.classList.add('fazo');
+          var accent = localStorage.getItem('gt_accent');
+          if (accent) document.documentElement.style.setProperty('--accent', accent);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+

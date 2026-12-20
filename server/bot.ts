@@ -1,0 +1,532 @@
+import crypto from 'node:crypto';
+import { addDaysIso, db, last9Digits, logAudit, nowIso, randomToken, todayIso } from './db';
+import { formatDealCard, parseAccountingNote, ParsedDealNote } from '../src/shared/parser';
+import { fmtMoney, Locale } from '../src/shared/i18n-core';
+import { computeKpiMetrics, rankKpis } from '../src/shared/kpi';
+import { runAiTask } from './ai';
+
+export interface BotActionResponse {
+  reply: string;
+  dealId?: number;
+  card?: {
+    dealId: number;
+    confirmed: boolean;
+    deleted: boolean;
+    canUndo: boolean;
+    createdAt: string;
+  };
+  routedToInbox?: boolean;
+  usedAi?: boolean;
+}
+
+function getPendingEdit(firmaId: number, userId: number): number | null {
+  const row = db
+    .prepare(`SELECT qiymat FROM sozlamalar WHERE firma_id = ? AND kalit = ?`)
+    .get(firmaId, `pending_edit_${userId}`) as { qiymat: string } | undefined;
+  const id = row ? parseInt(row.qiymat, 10) : 0;
+  return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+function setPendingEdit(firmaId: number, userId: number, dealId: number | null) {
+  const key = `pending_edit_${userId}`;
+  if (!dealId) {
+    db.prepare(`DELETE FROM sozlamalar WHERE firma_id = ? AND kalit = ?`).run(firmaId, key);
+  } else {
+    db.prepare(`INSERT OR REPLACE INTO sozlamalar (firma_id, kalit, qiymat) VALUES (?, ?, ?)`).run(firmaId, key, String(dealId));
+  }
+}
+
+export function verifyTelegramInitData(initData: string, botToken: string): { valid: boolean; tgUserId?: string } {
+  if (!initData || !botToken) return { valid: false };
+  try {
+    const params = new URLSearchParams(initData);
+    const hash = params.get('hash');
+    if (!hash) return { valid: false };
+    params.delete('hash');
+    const dataCheck = Array.from(params.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n');
+
+    const secret = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+    const computed = crypto.createHmac('sha256', secret).update(dataCheck).digest('hex');
+    if (computed !== hash) return { valid: false };
+
+    const userRaw = params.get('user');
+    if (!userRaw) return { valid: false };
+    const userObj = JSON.parse(userRaw) as { id?: number | string };
+    return { valid: true, tgUserId: String(userObj.id || '') };
+  } catch {
+    return { valid: false };
+  }
+}
+
+function upsertClientFromNote(firmaId: number, userId: number, parsed: ParsedDealNote): number {
+  const last9 = last9Digits(parsed.mijoz_tel);
+  if (last9) {
+    const existing = db
+      .prepare(`SELECT id, telefon FROM mijozlar WHERE firma_id = ?`)
+      .all(firmaId) as Array<{ id: number; telefon: string }>;
+    const found = existing.find((c) => last9Digits(c.telefon) === last9);
+    if (found) return found.id;
+  }
+  if (parsed.mijoz_tg) {
+    const found = db
+      .prepare(`SELECT id FROM mijozlar WHERE firma_id = ? AND lower(telegram) = lower(?)`)
+      .get(firmaId, parsed.mijoz_tg) as { id: number } | undefined;
+    if (found) return found.id;
+  }
+
+  const name = parsed.mijoz_tg ? parsed.mijoz_tg.replace(/^@/, '') : parsed.mijoz_tel || 'Telegram Client';
+  const r = db
+    .prepare(
+      `INSERT INTO mijozlar (firma_id, masul_id, ism, telefon, telegram, manba, izoh, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, 'Telegram', '', ?)`
+    )
+    .run(firmaId, userId, name, parsed.mijoz_tel, parsed.mijoz_tg, nowIso());
+  return Number(r.lastInsertRowid);
+}
+
+export function saveOrUpdateDealFromNote(params: {
+  firmaId: number;
+  userId: number;
+  locale: Locale;
+  parsed: ParsedDealNote;
+  voiceTranscript?: string;
+  ip?: string;
+}): BotActionResponse {
+  const { firmaId, userId, locale, parsed, voiceTranscript, ip } = params;
+  const now = nowIso();
+  const today = todayIso();
+  const editDealId = getPendingEdit(firmaId, userId);
+
+  if (editDealId) {
+    const existing = db
+      .prepare(`SELECT * FROM savdolar WHERE id = ? AND firma_id = ?`)
+      .get(editDealId, firmaId) as Record<string, unknown> | undefined;
+    setPendingEdit(firmaId, userId, null);
+
+    if (existing) {
+      const clientId = upsertClientFromNote(firmaId, userId, parsed);
+      db.prepare(
+        `UPDATE savdolar
+         SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, summa = ?, xarajat = ?, valyuta = ?, muddat = ?, oxirgi_harakat = ?
+         WHERE id = ? AND firma_id = ?`
+      ).run(
+        clientId,
+        parsed.tur,
+        parsed.yonalish,
+        parsed.yonalish,
+        parsed.odam,
+        parsed.mijoz_tg,
+        parsed.brutto,
+        parsed.netto,
+        parsed.valyuta,
+        parsed.sana,
+        now,
+        editDealId,
+        firmaId
+      );
+
+      // Recalculate matching cash row & payment
+      db.prepare(`UPDATE kassa SET summa = ?, izoh = ? WHERE savdo_id = ? AND firma_id = ? AND tur = 'kirim'`).run(
+        parsed.brutto,
+        `Savdo #${editDealId} — ${parsed.yonalish}`,
+        editDealId,
+        firmaId
+      );
+      db.prepare(`UPDATE tolovlar SET summa = ? WHERE savdo_id = ? AND firma_id = ? AND migratsiya = 0`).run(
+        parsed.brutto,
+        editDealId,
+        firmaId
+      );
+
+      logAudit({
+        firma_id: firmaId,
+        kim_id: userId,
+        amal: 'edit',
+        jadval: 'savdolar',
+        jadval_id: editDealId,
+        eski: { summa: existing.summa, xarajat: existing.xarajat, odam: existing.odam, yonalish: existing.yonalish },
+        yangi: { summa: parsed.brutto, xarajat: parsed.netto, odam: parsed.odam, yonalish: parsed.yonalish },
+        ip,
+      });
+
+      const todayCount = (
+        db.prepare(`SELECT COUNT(*) as c FROM savdolar WHERE firma_id = ? AND yaratilgan LIKE ?`).get(firmaId, `${today}%`) as { c: number }
+      ).c;
+
+      const reply = formatDealCard(locale, {
+        id: editDealId,
+        sana: parsed.sana,
+        odam: parsed.odam,
+        netto: parsed.netto,
+        brutto: parsed.brutto,
+        foyda: parsed.foyda,
+        valyuta: parsed.valyuta,
+        mijoz_tg: parsed.mijoz_tg,
+        mijoz_tel: parsed.mijoz_tel,
+        today_count: todayCount,
+        voice_transcript: voiceTranscript,
+      });
+      return {
+        reply,
+        dealId: editDealId,
+        card: { dealId: editDealId, confirmed: false, deleted: false, canUndo: true, createdAt: String(existing.yaratilgan) },
+      };
+    }
+  }
+
+  const firm = db.prepare(`SELECT portal_kun FROM firmalar WHERE id = ?`).get(firmaId) as { portal_kun: number } | undefined;
+  const portalDays = firm?.portal_kun ?? 30;
+  const clientId = upsertClientFromNote(firmaId, userId, parsed);
+  const portalToken = `gt_${randomToken(24)}`;
+
+  const res = db
+    .prepare(
+      `INSERT INTO savdolar (firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, mijoz_tg, summa, xarajat, valyuta, bosqich, muddat, oxirgi_harakat, tasdiq, kanal, portal_token, portal_tugashi, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'yopildi', ?, ?, 0, 'bot', ?, ?, ?)`
+    )
+    .run(
+      firmaId,
+      clientId,
+      userId,
+      parsed.yonalish,
+      parsed.tur,
+      parsed.yonalish,
+      parsed.odam,
+      parsed.mijoz_tg,
+      parsed.brutto,
+      parsed.netto,
+      parsed.valyuta,
+      parsed.sana,
+      now,
+      portalToken,
+      addDaysIso(portalDays),
+      now
+    );
+
+  const dealId = Number(res.lastInsertRowid);
+  const payRes = db
+    .prepare(
+      `INSERT INTO tolovlar (firma_id, savdo_id, summa, sana, tur, izoh, kim_id, migratsiya, yaratilgan)
+       VALUES (?, ?, ?, ?, 'naqd', 'Bot auto-payment', ?, 0, ?)`
+    )
+    .run(firmaId, dealId, parsed.brutto, today, userId, now);
+  const payId = Number(payRes.lastInsertRowid);
+
+  db.prepare(
+    `INSERT INTO kassa (firma_id, tur, summa, izoh, savdo_id, tolov_id, kim_id, sana, yaratilgan)
+     VALUES (?, 'kirim', ?, ?, ?, ?, ?, ?, ?)`
+  ).run(firmaId, parsed.brutto, `Savdo #${dealId} — ${parsed.yonalish}`, dealId, payId, userId, today, now);
+
+  logAudit({
+    firma_id: firmaId,
+    kim_id: userId,
+    amal: 'create',
+    jadval: 'savdolar',
+    jadval_id: dealId,
+    yangi: { yonalish: parsed.yonalish, summa: parsed.brutto, xarajat: parsed.netto, odam: parsed.odam, kanal: 'bot' },
+    ip,
+  });
+
+  const todayCount = (
+    db.prepare(`SELECT COUNT(*) as c FROM savdolar WHERE firma_id = ? AND yaratilgan LIKE ?`).get(firmaId, `${today}%`) as { c: number }
+  ).c;
+
+  const reply = formatDealCard(locale, {
+    id: dealId,
+    sana: parsed.sana,
+    odam: parsed.odam,
+    netto: parsed.netto,
+    brutto: parsed.brutto,
+    foyda: parsed.foyda,
+    valyuta: parsed.valyuta,
+    mijoz_tg: parsed.mijoz_tg,
+    mijoz_tel: parsed.mijoz_tel,
+    today_count: todayCount,
+    voice_transcript: voiceTranscript,
+  });
+
+  return {
+    reply,
+    dealId,
+    card: { dealId, confirmed: false, deleted: false, canUndo: true, createdAt: now },
+  };
+}
+
+export function handleBotCallback(params: {
+  firmaId: number;
+  userId: number;
+  userRole: string;
+  locale: Locale;
+  dealId: number;
+  action: 'ok' | 'edit' | 'del';
+  ip?: string;
+}): BotActionResponse {
+  const { firmaId, userId, userRole, locale, dealId, action, ip } = params;
+  const deal = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND firma_id = ?`).get(dealId, firmaId) as
+    | Record<string, unknown>
+    | undefined;
+
+  if (!deal) {
+    return { reply: locale === 'ru' ? 'Сделка не найдена.' : locale === 'en' ? 'Deal not found.' : 'Savdo topilmadi.' };
+  }
+
+  if (action === 'ok') {
+    db.prepare(`UPDATE savdolar SET tasdiq = 1 WHERE id = ? AND firma_id = ?`).run(dealId, firmaId);
+    logAudit({ firma_id: firmaId, kim_id: userId, amal: 'update', jadval: 'savdolar', jadval_id: dealId, eski: { tasdiq: 0 }, yangi: { tasdiq: 1 }, ip });
+    return {
+      reply: locale === 'ru' ? `✅ #${dealId} подтверждено.` : locale === 'en' ? `✅ #${dealId} confirmed.` : `✅ #${dealId} tasdiqlandi.`,
+      dealId,
+      card: { dealId, confirmed: true, deleted: false, canUndo: true, createdAt: String(deal.yaratilgan) },
+    };
+  }
+
+  if (action === 'edit') {
+    setPendingEdit(firmaId, userId, dealId);
+    return {
+      reply:
+        locale === 'ru'
+          ? `✏️ Отправьте исправленные 6 строк для #${dealId} (или /bekor)`
+          : locale === 'en'
+          ? `✏️ Send the corrected 6-line note for #${dealId} (or /bekor)`
+          : `✏️ #${dealId} uchun tuzatilgan 6 qatorni yuboring (yoki /bekor)`,
+      dealId,
+    };
+  }
+
+  // Delete (10-minute window unless boss)
+  const createdMs = new Date(String(deal.yaratilgan).replace(' ', 'T') + 'Z').getTime();
+  const ageMin = (Date.now() - createdMs) / 60000;
+  if (userRole !== 'boshliq' && ageMin > 10) {
+    return {
+      reply:
+        locale === 'ru'
+          ? 'Удаление возможно только в течение 10 минут. Обратитесь к директору.'
+          : locale === 'en'
+          ? 'Delete is only allowed within 10 minutes. Ask your manager.'
+          : "Faqat 10 daqiqa ichida o'chirish mumkin. Boshliqqa ayting.",
+      dealId,
+      card: { dealId, confirmed: Boolean(deal.tasdiq), deleted: false, canUndo: false, createdAt: String(deal.yaratilgan) },
+    };
+  }
+
+  db.prepare(`DELETE FROM tolovlar WHERE savdo_id = ? AND firma_id = ?`).run(dealId, firmaId);
+  db.prepare(`DELETE FROM kassa WHERE savdo_id = ? AND firma_id = ?`).run(dealId, firmaId);
+  db.prepare(`DELETE FROM eslatmalar WHERE savdo_id = ? AND firma_id = ? AND holat = 'kutilmoqda'`).run(dealId, firmaId);
+  db.prepare(`DELETE FROM savdolar WHERE id = ? AND firma_id = ?`).run(dealId, firmaId);
+  logAudit({ firma_id: firmaId, kim_id: userId, amal: 'undo', jadval: 'savdolar', jadval_id: dealId, eski: deal, ip });
+
+  return {
+    reply: locale === 'ru' ? `🗑 #${dealId} удалено.` : locale === 'en' ? `🗑 #${dealId} deleted.` : `🗑 #${dealId} o'chirildi.`,
+    dealId,
+    card: { dealId, confirmed: false, deleted: true, canUndo: false, createdAt: String(deal.yaratilgan) },
+  };
+}
+
+export function buildUserKpiSummary(firmaId: number, userId: number, locale: Locale): string {
+  const monthPrefix = todayIso().slice(0, 7);
+  const employees = db
+    .prepare(`SELECT id, ism, oylik_maqsad, bonus_foiz FROM users WHERE firma_id = ? AND faol = 1 AND rol IN ('xodim','boshliq')`)
+    .all(firmaId) as Array<{ id: number; ism: string; oylik_maqsad: number; bonus_foiz: number }>;
+
+  const inputs = employees.map((emp) => {
+    const deals = db
+      .prepare(`SELECT bosqich, summa, xarajat FROM savdolar WHERE firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?`)
+      .all(firmaId, emp.id, `${monthPrefix}%`) as Array<{ bosqich: string; summa: number; xarajat: number }>;
+    const closed = deals.filter((d) => d.bosqich === 'yopildi');
+    const profit = closed.reduce((acc, d) => acc + (d.summa - d.xarajat), 0);
+    const aiRows = db
+      .prepare(
+        `SELECT x.ball FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id
+         WHERE s.firma_id = ? AND s.masul_id = ? AND x.ball IS NOT NULL AND x.vaqt LIKE ?`
+      )
+      .all(firmaId, emp.id, `${monthPrefix}%`) as Array<{ ball: number }>;
+    const chatRows = db
+      .prepare(
+        `SELECT kelgan_vaqt, birinchi_javob_vaqt FROM suhbatlar
+         WHERE firma_id = ? AND masul_id = ? AND kelgan_vaqt != '' AND birinchi_javob_vaqt != ''`
+      )
+      .all(firmaId, emp.id) as Array<{ kelgan_vaqt: string; birinchi_javob_vaqt: string }>;
+    const replyMins = chatRows
+      .map((c) => (new Date(c.birinchi_javob_vaqt.replace(' ', 'T') + 'Z').getTime() - new Date(c.kelgan_vaqt.replace(' ', 'T') + 'Z').getTime()) / 60000)
+      .filter((m) => Number.isFinite(m) && m >= 0);
+
+    return {
+      userId: emp.id,
+      name: emp.ism,
+      target: emp.oylik_maqsad || 1500,
+      bonusPct: emp.bonus_foiz || 10,
+      profit,
+      closedDeals: closed.length,
+      totalDeals: deals.length,
+      aiScores: aiRows.map((r) => r.ball),
+      firstReplyMinutes: replyMins,
+    };
+  });
+
+  const ranked = rankKpis(inputs);
+  const mine = ranked.find((r) => r.userId === userId) || computeKpiMetrics(inputs[0] || { userId, name: '-', target: 1500, bonusPct: 10, profit: 0, closedDeals: 0, totalDeals: 0, aiScores: [], firstReplyMinutes: [] });
+  const rankNum = 'rank' in mine ? mine.rank : 1;
+
+  if (locale === 'ru') {
+    return `🏆 Ваш рейтинг: ${rankNum} / ${ranked.length}\nПрибыль: ${fmtMoney(mine.profit, 'USD')} (${mine.targetProgressPct}% плана)\nИИ-оценка: ${mine.aiBall} · Скорость: ${mine.replyMedianMin} мин\nИтоговый балл: ${mine.finalScore}`;
+  }
+  if (locale === 'en') {
+    return `🏆 Your rank: ${rankNum} / ${ranked.length}\nProfit: ${fmtMoney(mine.profit, 'USD')} (${mine.targetProgressPct}% of target)\nAI score: ${mine.aiBall} · Reply: ${mine.replyMedianMin} min\nFinal score: ${mine.finalScore}`;
+  }
+  return `🏆 O'rningiz: ${rankNum} / ${ranked.length}\nFoyda: ${fmtMoney(mine.profit, 'USD')} (${mine.targetProgressPct}% reja)\nAI baho: ${mine.aiBall} · Tezlik: ${mine.replyMedianMin} daq\nYakuniy ball: ${mine.finalScore}`;
+}
+
+export async function handleBotTextMessage(params: {
+  firmaId: number;
+  userId: number;
+  userName: string;
+  userRole: string;
+  locale: Locale;
+  text: string;
+  voiceTranscript?: string;
+  ip?: string;
+}): Promise<BotActionResponse> {
+  const { firmaId, userId, userName, userRole, locale, text, voiceTranscript, ip } = params;
+  const trimmed = (text || '').trim();
+  const today = todayIso();
+
+  if (trimmed === '/bekor') {
+    setPendingEdit(firmaId, userId, null);
+    return { reply: locale === 'ru' ? 'Редактирование отменено.' : locale === 'en' ? 'Edit cancelled.' : 'Tahrirlash bekor qilindi.' };
+  }
+
+  if (trimmed.startsWith('/start')) {
+    return {
+      reply:
+        locale === 'ru'
+          ? `GrandTuran CRM бот готов, ${userName}.\nОтправьте 6-строчную заметку о сделке или голосовое сообщение.`
+          : locale === 'en'
+          ? `GrandTuran CRM bot ready, ${userName}.\nSend a 6-line deal note or voice message.`
+          : `GrandTuran CRM bot tayyor, ${userName}.\n6 qatorli savdo yozuvi yoki ovozli xabar yuboring.`,
+    };
+  }
+
+  if (trimmed.startsWith('/kim')) {
+    return { reply: `${userName} · ${userRole} · firma #${firmaId}` };
+  }
+
+  if (trimmed.startsWith('/reyting')) {
+    return { reply: buildUserKpiSummary(firmaId, userId, locale) };
+  }
+
+  if (trimmed.startsWith('/total') || trimmed.startsWith('/hisobot')) {
+    const row = db
+      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit FROM savdolar WHERE firma_id = ? AND yaratilgan LIKE ?`)
+      .get(firmaId, `${today}%`) as { cnt: number; profit: number };
+    return {
+      reply:
+        locale === 'ru'
+          ? `📊 ${today}: ${row.cnt} сделок · Прибыль ${fmtMoney(row.profit, 'USD')}`
+          : locale === 'en'
+          ? `📊 ${today}: ${row.cnt} deals · Profit ${fmtMoney(row.profit, 'USD')}`
+          : `📊 ${today}: ${row.cnt} ta savdo · Foyda ${fmtMoney(row.profit, 'USD')}`,
+    };
+  }
+
+  if (trimmed.startsWith('/tasdiq')) {
+    const row = db
+      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit FROM savdolar WHERE firma_id = ? AND yaratilgan LIKE ?`)
+      .get(firmaId, `${today}%`) as { cnt: number; profit: number };
+    db.prepare(`UPDATE savdolar SET tasdiq = 1 WHERE firma_id = ? AND yaratilgan LIKE ?`).run(firmaId, `${today}%`);
+    return {
+      reply:
+        locale === 'ru'
+          ? `✅ ${today} · подтверждено: ${row.cnt} сделок · прибыль ${fmtMoney(row.profit, 'USD')}`
+          : locale === 'en'
+          ? `✅ ${today} · confirmed: ${row.cnt} deals · profit ${fmtMoney(row.profit, 'USD')}`
+          : `✅ ${today} · total tasdiqlandi: ${row.cnt} ta savdo · foyda ${fmtMoney(row.profit, 'USD')}`,
+    };
+  }
+
+  if (trimmed.startsWith('/ochir ')) {
+    const id = parseInt(trimmed.replace('/ochir', '').trim(), 10);
+    if (Number.isFinite(id) && id > 0) {
+      return handleBotCallback({ firmaId, userId, userRole, locale, dealId: id, action: 'del', ip });
+    }
+  }
+
+  // Deterministic 6-line parser (ZERO AI for normal text!)
+  const parsed = parseAccountingNote(trimmed);
+  if (parsed) {
+    return saveOrUpdateDealFromNote({ firmaId, userId, locale, parsed, voiceTranscript, ip });
+  }
+
+  // Fallback AI parsing ONLY for voice transcripts when deterministic parser returned null
+  if (voiceTranscript) {
+    const aiRes = await runAiTask(
+      firmaId,
+      'hisob',
+      `Extract JSON {"yonalish","sana","odam","netto","brutto","mijoz","tur"} from: ${trimmed}`
+    );
+    if (aiRes.ok && aiRes.text) {
+      try {
+        const jsonMatch = aiRes.text.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const obj = JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+          const netto = Number(obj.netto || 0);
+          const brutto = Number(obj.brutto || 0);
+          if (netto > 0 || brutto > 0) {
+            const p: ParsedDealNote = {
+              yonalish: String(obj.yonalish || 'Tour'),
+              tur: (['avia', 'tur', 'viza', 'transfer', 'mehmonxona'].includes(String(obj.tur)) ? String(obj.tur) : 'avia') as ParsedDealNote['tur'],
+              sana: /^\d{4}-\d{2}-\d{2}$/.test(String(obj.sana)) ? String(obj.sana) : today,
+              odam: Math.max(1, Number(obj.odam || 1)),
+              netto: Math.min(netto, brutto),
+              brutto: Math.max(netto, brutto),
+              foyda: Math.abs(brutto - netto),
+              valyuta: Math.max(netto, brutto) < 100000 ? 'USD' : 'UZS',
+              mijoz_tg: String(obj.mijoz || ''),
+              mijoz_tel: '',
+            };
+            const saved = saveOrUpdateDealFromNote({ firmaId, userId, locale, parsed: p, voiceTranscript, ip });
+            return { ...saved, usedAi: true };
+          }
+        }
+      } catch {
+        // fall through to friendly message
+      }
+    }
+    return {
+      reply:
+        locale === 'ru'
+          ? `Сделка не распознана из голоса. Текст: «${voiceTranscript}». Напишите в 6 строк или отредактируйте.`
+          : locale === 'en'
+          ? `Could not detect a deal from voice. Transcript: «${voiceTranscript}». Use the 6-line format or edit.`
+          : `Ovozdan savdo aniqlanmadi. Matn: «${voiceTranscript}». 6 qatorli shaklda yozing yoki tahrirlang.`,
+    };
+  }
+
+  // Otherwise route to unified client inbox (no AI!)
+  const now = nowIso();
+  const chatRes = db
+    .prepare(
+      `INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, yaratilgan)
+       VALUES (?, ?, 'tg', ?, ?, ?, ?, ?, 1, ?)`
+    )
+    .run(firmaId, userId, `tg:bot:${Date.now()}`, userName, trimmed.slice(0, 120), now, now, now);
+  const chatId = Number(chatRes.lastInsertRowid);
+  db.prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'mijoz', ?, 1, ?, 'tg')`).run(
+    firmaId,
+    chatId,
+    trimmed,
+    now
+  );
+
+  return {
+    reply:
+      locale === 'ru'
+        ? '6-строчная сделка не найдена — сообщение передано в чаты клиентов.'
+        : locale === 'en'
+        ? 'Not a 6-line deal — routed to the client inbox.'
+        : "6 qatorli savdo topilmadi — xabar mijozlar suhbatiga yuborildi.",
+    routedToInbox: true,
+  };
+}

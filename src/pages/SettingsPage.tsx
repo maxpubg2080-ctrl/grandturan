@@ -1,0 +1,471 @@
+import React, { useEffect, useState } from 'react';
+import { Layers, Palette, RotateCcw, Save, Sparkles, SunMoon, Upload } from 'lucide-react';
+import { useApp } from '../lib/context';
+import { SegmentedTabs } from '../components/UI';
+import { ACCENT_PRESETS, BACKGROUND_PRESETS, DEFAULT_LOGO_BLUE, isValidHex, ThemeMode } from '../shared/theme';
+
+export function SettingsPage() {
+  const { t, user, apiFetch, showToast, design, applyDesignPreview, saveDesignInstant, refreshAuth } = useApp();
+  const isOwner = user?.rol === 'ega';
+  const [tab, setTab] = useState('design');
+  const [firmForm, setFirmForm] = useState({
+    bot_token: '',
+    ig_account: '',
+    wa_raqam: '',
+    sms_raqam: '',
+    shartlar: '',
+    hujjat_checklist: '',
+    portal_kun: 30,
+    eslatma_yoqilgan: true,
+  });
+  const [usage, setUsage] = useState<{
+    oy: string;
+    limit: number;
+    usedUsd: number;
+    calls: number;
+    pct: number;
+    byProvider: Array<{ provayder: string; calls: number; tok_in: number; tok_out: number; usd: number }>;
+    configured: { gemini: boolean; claude: boolean };
+    models: { gemini: string; transcribe: string; claude: string };
+  } | null>(null);
+  const [aiTestResult, setAiTestResult] = useState<Record<string, { ok: boolean; detail: string; model: string }> | null>(null);
+  const [customHex, setCustomHex] = useState(design.accent);
+
+  useEffect(() => {
+    setCustomHex(design.accent);
+  }, [design.accent]);
+
+  useEffect(() => {
+    if (!isOwner) {
+      setTab('design');
+      return;
+    }
+    apiFetch<{ firm: Record<string, unknown>; usage: typeof usage }>('/api/settings')
+      .then((res) => {
+        if (res.firm) {
+          setFirmForm({
+            bot_token: String(res.firm.bot_token || ''),
+            ig_account: String(res.firm.ig_account || ''),
+            wa_raqam: String(res.firm.wa_raqam || ''),
+            sms_raqam: String(res.firm.sms_raqam || ''),
+            shartlar: String(res.firm.shartlar || ''),
+            hujjat_checklist: String(res.firm.hujjat_checklist || ''),
+            portal_kun: Number(res.firm.portal_kun || 30),
+            eslatma_yoqilgan: Boolean(res.firm.eslatma_yoqilgan),
+          });
+        }
+        setUsage(res.usage);
+      })
+      .catch(() => undefined);
+  }, [apiFetch, isOwner]);
+
+  const saveGeneral = async () => {
+    try {
+      await apiFetch('/api/settings', { method: 'PUT', body: JSON.stringify(firmForm) });
+      showToast(t('common.saved'));
+      refreshAuth();
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
+  const saveDesign = async () => {
+    try {
+      await apiFetch('/api/settings/design', {
+        method: 'POST',
+        body: JSON.stringify({
+          mavzu: design.mode,
+          rang: design.accent,
+          fon: design.background,
+          fon_shaffoflik: design.overlayOpacity,
+          fon_blur: design.blur,
+          zichlik: design.density,
+          radius: design.radius,
+        }),
+      });
+      showToast(t('common.saved'));
+      refreshAuth();
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
+  const resetDesign = () => {
+    const def = {
+      mode: 'fazo' as ThemeMode,
+      accent: DEFAULT_LOGO_BLUE,
+      background: 'horizon',
+      overlayOpacity: 38,
+      blur: 0,
+      density: 'comfortable' as const,
+      radius: 14,
+    };
+    saveDesignInstant(def);
+    setCustomHex(DEFAULT_LOGO_BLUE);
+  };
+
+  const uploadBg = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('bg', file);
+    try {
+      const res = await apiFetch<{ url: string }>('/api/settings/design/background', { method: 'POST', body: fd });
+      applyDesignPreview({ background: res.url });
+      showToast(t('common.saved'));
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
+  const testAi = async () => {
+    try {
+      const res = await apiFetch<{ results: typeof aiTestResult; usage: typeof usage }>('/api/ai/test', { method: 'POST' });
+      setAiTestResult(res.results);
+      setUsage(res.usage);
+    } catch {
+      showToast(t('settings.ai_unavailable'));
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      {isOwner && (
+        <div className="gt-card p-1.5 inline-flex max-w-full overflow-x-auto">
+          <SegmentedTabs
+            value={tab}
+            onChange={setTab}
+            options={[
+              { value: 'design', label: t('settings.tab_design') },
+              { value: 'bot', label: t('settings.tab_bot') },
+              { value: 'docs', label: t('settings.tab_docs') },
+              { value: 'ai', label: t('settings.tab_ai') },
+              { value: 'portal', label: t('settings.tab_portal') },
+            ]}
+          />
+        </div>
+      )}
+
+      {tab === 'design' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="lg:col-span-8 gt-card divide-y divide-[var(--border)] overflow-hidden">
+            {/* Section 1: Theme Mode */}
+            <div className="p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
+                  <SunMoon size={17} />
+                </span>
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text)]">{t('design.mode')}</div>
+                  <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                    {t('theme.light')} · {t('theme.dark')} · {t('theme.fazo')}
+                  </div>
+                </div>
+              </div>
+              <SegmentedTabs
+                value={design.mode}
+                onChange={(v) => saveDesignInstant({ mode: v as ThemeMode })}
+                options={[
+                  { value: 'light', label: t('theme.light') },
+                  { value: 'dark', label: t('theme.dark') },
+                  { value: 'fazo', label: t('theme.fazo') },
+                ]}
+              />
+            </div>
+
+            {/* Section 2: Accent Color (#0146D1 default logo blue) */}
+            <div className="p-5 sm:p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
+                  <Palette size={17} />
+                </span>
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text)]">{t('design.accent')}</div>
+                  <div className="text-xs text-[var(--text-muted)] mt-0.5 font-mono-num">
+                    Grand Turan: {DEFAULT_LOGO_BLUE}
+                  </div>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-4 pl-0 sm:pl-12">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {ACCENT_PRESETS.map((p) => {
+                    const active = design.accent.toUpperCase() === p.hex.toUpperCase();
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        title={t(p.labelKey)}
+                        aria-label={t(p.labelKey)}
+                        onClick={() => {
+                          saveDesignInstant({ accent: p.hex });
+                          setCustomHex(p.hex);
+                        }}
+                        className={`w-8 h-8 rounded-full border-2 cursor-pointer transition-all ${
+                          active ? 'border-[var(--text)] scale-110 ring-2 ring-[var(--accent-weak)]' : 'border-white/10 hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: p.hex }}
+                      />
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    aria-label={t('design.custom_hex')}
+                    value={isValidHex(design.accent) ? design.accent : DEFAULT_LOGO_BLUE}
+                    onChange={(e) => {
+                      const next = e.target.value.toUpperCase();
+                      saveDesignInstant({ accent: next });
+                      setCustomHex(next);
+                    }}
+                    className="w-9 h-9 rounded-lg border border-[var(--border)] bg-transparent cursor-pointer p-0.5"
+                  />
+                  <input
+                    type="text"
+                    value={customHex}
+                    aria-label={t('design.custom_hex')}
+                    onChange={(e) => {
+                      setCustomHex(e.target.value);
+                      if (isValidHex(e.target.value)) saveDesignInstant({ accent: e.target.value.toUpperCase() });
+                    }}
+                    placeholder={DEFAULT_LOGO_BLUE}
+                    className="gt-input px-3 py-2 text-xs font-mono-num w-28"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Section 3: Background & Yog'du Aurora */}
+            <div className="p-5 sm:p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
+                  <Sparkles size={17} />
+                </span>
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text)]">{t('design.background')}</div>
+                  <div className="text-xs text-[var(--text-muted)] mt-0.5">{t('design.bg.horizon')} · {t('design.bg.cosmos')}</div>
+                </div>
+              </div>
+              <div className="pl-0 sm:pl-12 space-y-4">
+                <div className="flex flex-wrap items-center gap-2">
+                  {BACKGROUND_PRESETS.map((bp) => (
+                    <button
+                      key={bp.id}
+                      type="button"
+                      onClick={() => saveDesignInstant({ background: bp.id })}
+                      className={`px-3.5 py-2 text-xs rounded-[var(--radius-sm)] border cursor-pointer transition-colors ${
+                        design.background === bp.id
+                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white font-semibold'
+                          : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+                      }`}
+                    >
+                      {t(bp.labelKey)}
+                    </button>
+                  ))}
+                  <label className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs cursor-pointer">
+                    <Upload size={13} /> {t('design.bg_upload')}
+                    <input type="file" accept=".jpg,.jpeg,.png,.webp" className="hidden" onChange={uploadBg} />
+                  </label>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="flex justify-between text-xs text-[var(--text-muted)] mb-1.5">
+                      <span>{t('design.opacity')}</span>
+                      <span className="font-mono-num text-[var(--text)]">{design.overlayOpacity}%</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={90}
+                      value={design.overlayOpacity}
+                      onChange={(e) => applyDesignPreview({ overlayOpacity: Number(e.target.value) })}
+                      className="w-full accent-[var(--accent)] cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <label className="flex justify-between text-xs text-[var(--text-muted)] mb-1.5">
+                      <span>{t('design.blur')}</span>
+                      <span className="font-mono-num text-[var(--text)]">{design.blur}px</span>
+                    </label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={12}
+                      value={design.blur}
+                      onChange={(e) => applyDesignPreview({ blur: Number(e.target.value) })}
+                      className="w-full accent-[var(--accent)] cursor-pointer"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Section 4: Layout Density & Corner Radius */}
+            <div className="p-5 sm:p-6 space-y-4">
+              <div className="flex items-start gap-3">
+                <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
+                  <Layers size={17} />
+                </span>
+                <div>
+                  <div className="text-sm font-semibold text-[var(--text)]">{t('design.density')} & {t('design.radius')}</div>
+                </div>
+              </div>
+              <div className="pl-0 sm:pl-12 flex flex-wrap gap-6">
+                <div>
+                  <div className="text-xs text-[var(--text-muted)] mb-2">{t('design.density')}</div>
+                  <SegmentedTabs
+                    value={design.density}
+                    onChange={(v) => saveDesignInstant({ density: v as 'comfortable' | 'compact' })}
+                    options={[
+                      { value: 'comfortable', label: t('design.comfortable') },
+                      { value: 'compact', label: t('design.compact') },
+                    ]}
+                  />
+                </div>
+                <div>
+                  <div className="text-xs text-[var(--text-muted)] mb-2">{t('design.radius')}</div>
+                  <SegmentedTabs
+                    value={String(design.radius)}
+                    onChange={(v) => saveDesignInstant({ radius: Number(v) })}
+                    options={[
+                      { value: '14', label: t('design.radius_rounded') },
+                      { value: '6', label: t('design.radius_sharp') },
+                    ]}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Action Footer */}
+            <div className="px-5 sm:px-6 py-4 bg-[var(--surface-subtle)] flex items-center justify-between gap-3">
+              <button type="button" onClick={resetDesign} className="gt-btn-secondary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer">
+                <RotateCcw size={13} /> {t('design.reset')}
+              </button>
+              <button type="button" onClick={saveDesign} className="gt-btn-primary inline-flex items-center gap-1.5 px-5 py-2 text-xs cursor-pointer">
+                <Save size={13} /> {t('common.save')}
+              </button>
+            </div>
+          </div>
+
+          {/* Right Live Preview Card */}
+          <div className="lg:col-span-4 gt-card p-5 space-y-4 lg:sticky lg:top-20">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">{t('design.preview')}</div>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-num font-semibold text-[var(--accent)]">
+                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: design.accent }} />
+                {design.accent}
+              </span>
+            </div>
+            <div className="gt-hero-card p-5 space-y-1.5">
+              <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold">Grand Turan</div>
+              <div className="font-mono-num text-3xl font-bold text-white">$1 890</div>
+              <div className="text-xs text-white/75">Tashkent — Sharm El-Sheikh · 9 pax</div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)]">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">{t('design.mode')}</div>
+                <div className="text-xs font-semibold text-[var(--text)] mt-0.5 capitalize">{t(`theme.${design.mode}`)}</div>
+              </div>
+              <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)]">
+                <div className="text-[10px] uppercase text-[var(--text-muted)]">{t('design.background')}</div>
+                <div className="text-xs font-semibold text-[var(--text)] mt-0.5 truncate">
+                  {design.background.startsWith('/api/') ? 'Photo' : t(`design.bg.${design.background}`)}
+                </div>
+              </div>
+            </div>
+            <button type="button" className="gt-btn-primary w-full py-2.5 text-xs font-semibold cursor-pointer">
+              {t('design.preview_cta')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isOwner && tab === 'bot' && (
+        <div className="gt-card p-6 max-w-2xl space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('settings.bot_token')}</label>
+            <input type="password" className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={firmForm.bot_token} onChange={(e) => setFirmForm({ ...firmForm, bot_token: e.target.value })} placeholder="123456:ABC-DEF..." />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('settings.ig_account')}</label>
+              <input className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={firmForm.ig_account} onChange={(e) => setFirmForm({ ...firmForm, ig_account: e.target.value })} />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('settings.wa_number')}</label>
+              <input className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={firmForm.wa_raqam} onChange={(e) => setFirmForm({ ...firmForm, wa_raqam: e.target.value })} />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('settings.sms_number')}</label>
+            <input className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={firmForm.sms_raqam} onChange={(e) => setFirmForm({ ...firmForm, sms_raqam: e.target.value })} />
+          </div>
+          <p className="text-xs text-[var(--text-muted)]">{t('settings.meta_note')}</p>
+          <button type="button" onClick={saveGeneral} className="gt-btn-primary px-5 py-2 text-xs cursor-pointer">{t('common.save')}</button>
+        </div>
+      )}
+
+      {isOwner && tab === 'docs' && (
+        <div className="gt-card p-6 max-w-2xl space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('settings.pdf_terms')}</label>
+            <textarea rows={4} className="gt-input w-full px-3 py-2 text-sm" value={firmForm.shartlar} onChange={(e) => setFirmForm({ ...firmForm, shartlar: e.target.value })} />
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('settings.checklist')}</label>
+            <input className="gt-input w-full px-3 py-2 text-sm" value={firmForm.hujjat_checklist} onChange={(e) => setFirmForm({ ...firmForm, hujjat_checklist: e.target.value })} />
+          </div>
+          <div className="text-xs text-[var(--text-muted)] font-mono-num">
+            {t('settings.placeholders_title')}: {'{{MIJOZ}} {{TELEFON}} {{TURI}} {{YONALISH}} {{SANA}} {{ODAM}} {{NARX}} {{TOLANGAN}} {{QARZ}}'}
+          </div>
+          <button type="button" onClick={saveGeneral} className="gt-btn-primary px-5 py-2 text-xs cursor-pointer">{t('common.save')}</button>
+        </div>
+      )}
+
+      {isOwner && tab === 'ai' && usage && (
+        <div className="gt-card p-6 max-w-2xl space-y-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-xs text-[var(--text-muted)]">{t('settings.ai_usage')} ({usage.oy})</div>
+              <div className="font-mono-num text-2xl font-bold mt-1">${usage.usedUsd.toFixed(4)} / ${usage.limit}</div>
+            </div>
+            <button type="button" onClick={testAi} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">{t('settings.ai_test')}</button>
+          </div>
+          <div className="h-2.5 w-full rounded-full bg-[var(--surface-subtle)] overflow-hidden">
+            <div className="h-full transition-all" style={{ width: `${Math.max(2, usage.pct)}%`, backgroundColor: usage.pct >= 90 ? 'var(--danger)' : 'var(--accent)' }} />
+          </div>
+          <div className="grid grid-cols-2 gap-3 text-xs">
+            <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--border)]">
+              <div className="font-semibold">Gemini ({usage.models.gemini})</div>
+              <div className="text-[var(--text-muted)] mt-1">{usage.configured.gemini ? t('common.active') : t('common.inactive')}</div>
+            </div>
+            <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--border)]">
+              <div className="font-semibold">Claude ({usage.models.claude})</div>
+              <div className="text-[var(--text-muted)] mt-1">{usage.configured.claude ? t('common.active') : t('common.inactive')}</div>
+            </div>
+          </div>
+          {aiTestResult && (
+            <div className="space-y-2 text-xs font-mono-num">
+              {Object.entries(aiTestResult).map(([k, v]) => (
+                <div key={k} className="p-2.5 rounded border border-[var(--border)] flex justify-between">
+                  <span className="font-semibold">{k} ({v.model})</span>
+                  <span className={v.ok ? 'text-[var(--success)]' : 'text-[var(--text-muted)]'}>{v.ok ? 'OK' : v.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {isOwner && tab === 'portal' && (
+        <div className="gt-card p-6 max-w-md space-y-4">
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('settings.portal_days')}</label>
+            <input type="number" min={1} max={365} className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={firmForm.portal_kun} onChange={(e) => setFirmForm({ ...firmForm, portal_kun: Number(e.target.value) })} />
+          </div>
+          <button type="button" onClick={saveGeneral} className="gt-btn-primary px-5 py-2 text-xs cursor-pointer">{t('common.save')}</button>
+        </div>
+      )}
+    </div>
+  );
+}

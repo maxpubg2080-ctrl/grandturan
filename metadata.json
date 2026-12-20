@@ -1,0 +1,6 @@
+{
+  "name": "GrandTuran CRM",
+  "description": "Multi-tenant tourism agency CRM with Uzbek, Russian, and English localization, Telegram-first deal capture, voice transcription, installments, client portals, KPI rating, and customizable themes.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
