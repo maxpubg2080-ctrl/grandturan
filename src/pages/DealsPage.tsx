@@ -289,7 +289,7 @@ export function DealsPage({ onNavigate }: { onNavigate: (path: string) => void }
           </div>
           <div>
             <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.route')}</label>
-            <input required className="gt-input w-full px-3 py-2 text-sm" value={form.yonalish} onChange={(e) => setForm({ ...form, yonalish: e.target.value })} placeholder="Tashkent — Sharm El-Sheikh" />
+            <input required className="gt-input w-full px-3 py-2 text-sm" value={form.yonalish} onChange={(e) => setForm({ ...form, yonalish: e.target.value })} placeholder={t('deals.route')} />
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>

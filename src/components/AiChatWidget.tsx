@@ -19,7 +19,7 @@ const COPY = {
     error: 'AI hozir javob bera olmadi. Qayta urinib ko‘ring.',
     clear: 'Tozalash',
     quick: [
-      'Mijozga Sharm tur taklifi yozib ber',
+      'Mijozga tur taklifi matnini yozib ber',
       'Qarzdor mijozga muloyim eslatma matni',
       'Bugungi savdoni oshirish bo‘yicha 3 maslahat',
     ],
@@ -49,7 +49,7 @@ const COPY = {
     error: 'AI could not respond right now. Please try again.',
     clear: 'Clear',
     quick: [
-      'Draft a Sharm tour offer message',
+      'Draft a tour offer message',
       'Write a polite debt payment reminder',
       'Give 3 tips to boost travel sales today',
     ],

@@ -1,26 +1,128 @@
-import React, { useState } from 'react';
-import { ArrowRight, BookOpen, FileEdit, Lock, ShieldCheck, Sparkles, User } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, BookOpen, FileEdit, Lock, Phone, ShieldCheck, Sparkles, User, UserPlus } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { BrandMark } from '../components/UI';
 import { LanguageSwitcher, ThemeModeAndPalette } from '../components/ThemeToolbar';
 
-const DEMO_ACCOUNTS = [
-  { login: 'boshliq', pass: '123456', label: 'Grand Turan · Boshliq', phone: '+998 90 111 22 33', badge: 'GT' },
-  { login: 'xodim1', pass: '123456', label: 'Shamsiddin · Xodim', phone: '+998 90 222 33 44', badge: 'SH' },
-  { login: 'sheynaz_b', pass: '123456', label: 'Sheynaz · Boshliq', phone: '+998 93 444 55 66', badge: 'ST' },
-  { login: 'admin', pass: 'admin123', label: 'Platform Owner (Ega)', phone: '+998 90 000 00 01', badge: 'EG' },
-];
-
 export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
-  const { t, hydrateAuth, authHeaders } = useApp();
-  const [step, setStep] = useState<'login' | 'phone' | 'code'>('login');
+  const { t, locale, hydrateAuth, authHeaders } = useApp();
+  const [step, setStep] = useState<'loading' | 'setup' | 'login' | 'phone' | 'code'>('loading');
+  const [name, setName] = useState('');
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
-  const [testCode, setTestCode] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const setupCopy =
+    locale === 'ru'
+      ? {
+          title: 'Первоначальная настройка',
+          subtitle: 'Создайте учётную запись владельца платформы для запуска системы.',
+          nameLabel: 'Имя и фамилия',
+          namePlaceholder: 'Введите имя',
+          loginLabel: 'Логин администратора',
+          phoneLabel: 'Телефон',
+          passLabel: 'Пароль (минимум 8 символов)',
+          submit: 'Создать аккаунт и войти',
+          passShort: 'Пароль должен быть не менее 8 символов.',
+          required: 'Заполните все обязательные поля.',
+          exists: 'Система уже инициализирована.',
+          badLogin: 'Этот логин уже занят.',
+        }
+      : locale === 'en'
+      ? {
+          title: 'Initial Setup',
+          subtitle: 'Create the platform owner account to launch your CRM.',
+          nameLabel: 'Full name',
+          namePlaceholder: 'Enter full name',
+          loginLabel: 'Owner login',
+          phoneLabel: 'Phone number',
+          passLabel: 'Password (min 8 characters)',
+          submit: 'Create owner & enter',
+          passShort: 'Password must be at least 8 characters.',
+          required: 'Please fill in all required fields.',
+          exists: 'System is already initialized.',
+          badLogin: 'This login is already taken.',
+        }
+      : {
+          title: 'Dastlabki sozlash',
+          subtitle: 'Tizimni ishga tushirish uchun platforma egasi hisobini yarating.',
+          nameLabel: 'Ism va familiya',
+          namePlaceholder: 'Ismingizni kiriting',
+          loginLabel: 'Ega logini',
+          phoneLabel: 'Telefon raqam',
+          passLabel: 'Parol (kamida 8 belgi)',
+          submit: 'Hisob yaratish va kirish',
+          passShort: 'Parol kamida 8 ta belgidan iborat bo‘lishi kerak.',
+          required: 'Barcha majburiy maydonlarni to‘ldiring.',
+          exists: 'Tizim allaqachon ishga tushirilgan.',
+          badLogin: 'Bu login allaqachon band.',
+        };
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/setup-status', { credentials: 'include' })
+      .then((r) => r.json())
+      .then((d) => {
+        if (!active) return;
+        setStep(d?.needsSetup ? 'setup' : 'login');
+      })
+      .catch(() => {
+        if (active) setStep('login');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    if (!name.trim() || !login.trim() || !password) {
+      setError(setupCopy.required);
+      return;
+    }
+    if (password.length < 8) {
+      setError(setupCopy.passShort);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch('/api/auth/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          ism: name.trim(),
+          login: login.trim(),
+          password,
+          telefon: phone.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.authenticated) {
+        if (data.error === 'ALREADY_INITIALIZED') {
+          setError(setupCopy.exists);
+          setStep('login');
+        } else if (data.error === 'PASSWORD_TOO_SHORT') {
+          setError(setupCopy.passShort);
+        } else if (data.error === 'LOGIN_TAKEN') {
+          setError(setupCopy.badLogin);
+        } else {
+          setError(t(data.error || 'errors.server'));
+        }
+        return;
+      }
+      hydrateAuth(data);
+      onSuccess();
+    } catch {
+      setError(t('errors.server'));
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,39 +137,19 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ login: login.trim(), password, skip2fa: false }),
+        body: JSON.stringify({ login: login.trim(), password }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(t(data.error || 'auth.invalid_credentials'));
         return;
       }
       hydrateAuth(data);
-      setStep('phone');
-    } catch {
-      setError(t('errors.server'));
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleDemoLogin = async (acc: (typeof DEMO_ACCOUNTS)[0]) => {
-    setError('');
-    setLoading(true);
-    try {
-      const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ login: acc.login, password: acc.pass, skip2fa: true }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.authenticated) {
-        setError(t(data.error || 'auth.invalid_credentials'));
+      if (data.authenticated) {
+        onSuccess();
         return;
       }
-      hydrateAuth(data);
-      onSuccess();
+      setStep('phone');
     } catch {
       setError(t('errors.server'));
     } finally {
@@ -78,20 +160,23 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
   const handleSendCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!phone.trim()) {
+      setError(t('auth.phone_mismatch'));
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch('/api/auth/2fa/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         credentials: 'include',
-        body: JSON.stringify({ phone }),
+        body: JSON.stringify({ phone: phone.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(t(data.error || 'auth.phone_mismatch'));
         return;
       }
-      setTestCode(data.testMode ? data.code : null);
       setStep('code');
     } catch {
       setError(t('errors.server'));
@@ -103,15 +188,19 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    if (!code.trim()) {
+      setError(t('auth.invalid_code'));
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch('/api/auth/2fa/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         credentials: 'include',
-        body: JSON.stringify({ code }),
+        body: JSON.stringify({ code: code.trim() }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(t(data.error || 'auth.invalid_code'));
         return;
@@ -127,7 +216,7 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
 
   return (
     <div className="min-h-screen flex flex-col relative overflow-x-hidden">
-      {/* Decorative subtle aurora glow behind auth container */}
+      {/* Subtle decorative glow behind auth container */}
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-0 z-0 opacity-70"
@@ -137,7 +226,7 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
         }}
       />
 
-      {/* Top strip: Real Logo + UZ|RU|EN + Kun|Tun|Fazo + Color & Background Upload */}
+      {/* Top strip: Brand Logo + UZ|RU|EN + Kun|Tun|Fazo + Color & Background */}
       <header className="relative z-20 h-16 px-4 sm:px-8 flex items-center justify-between gap-3 border-b border-[var(--border)] bg-[var(--surface)] gt-glass-bar">
         <div className="flex items-center gap-2.5 min-w-0">
           <BrandMark size={34} />
@@ -152,10 +241,10 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
         </div>
       </header>
 
-      {/* Main luxury split card */}
+      {/* Main split card */}
       <div className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-8">
         <div className="w-full max-w-5xl grid lg:grid-cols-12 gap-6 items-stretch">
-          {/* Left Luxury Brand Showcase Card */}
+          {/* Left Brand Showcase Card */}
           <div className="lg:col-span-6 relative overflow-hidden rounded-[var(--radius)] border border-white/15 bg-gradient-to-br from-[#003CC7] via-[#1b1a6e] to-[#2e1065] text-white p-7 sm:p-10 flex flex-col justify-between shadow-2xl min-h-[380px]">
             <div
               aria-hidden="true"
@@ -196,12 +285,12 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
                 <div className="rounded-xl bg-white/10 border border-white/15 backdrop-blur-md p-3.5">
                   <FileEdit size={16} className="text-sky-300" />
                   <div className="mt-2 text-xs font-semibold">{t('nav.pdf_editor')}</div>
-                  <div className="text-[11px] text-white/70 mt-0.5">Stamp · Merge · Rotate</div>
+                  <div className="text-[11px] text-white/70 mt-0.5">Edit · Sign · OCR</div>
                 </div>
                 <div className="rounded-xl bg-white/10 border border-white/15 backdrop-blur-md p-3.5">
                   <BookOpen size={16} className="text-emerald-300" />
                   <div className="mt-2 text-xs font-semibold">{t('nav.training')}</div>
-                  <div className="text-[11px] text-white/70 mt-0.5">11 interactive lessons</div>
+                  <div className="text-[11px] text-white/70 mt-0.5">11 lessons</div>
                 </div>
               </div>
             </div>
@@ -214,14 +303,22 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
             </div>
           </div>
 
-          {/* Right: Glassmorphic Sign-In Form + Quick Demo Accounts */}
-          <div className="lg:col-span-6 gt-card p-6 sm:p-8 flex flex-col justify-between shadow-xl">
+          {/* Right: Clean Production Sign-In or First-Run Owner Setup */}
+          <div className="lg:col-span-6 gt-card p-6 sm:p-9 flex flex-col justify-center shadow-xl">
             <div>
               <h1 className="text-xl font-bold text-[var(--text)] tracking-tight">
-                {step === 'login' ? t('auth.title') : t('auth.step2_title')}
+                {step === 'setup'
+                  ? setupCopy.title
+                  : step === 'login' || step === 'loading'
+                  ? t('auth.title')
+                  : t('auth.step2_title')}
               </h1>
-              <p className="mt-1 text-sm text-[var(--text-muted)]">
-                {step === 'login' ? t('auth.subtitle') : t('auth.step2_subtitle')}
+              <p className="mt-1.5 text-sm text-[var(--text-muted)]">
+                {step === 'setup'
+                  ? setupCopy.subtitle
+                  : step === 'login' || step === 'loading'
+                  ? t('auth.subtitle')
+                  : t('auth.step2_subtitle')}
               </p>
 
               {error && (
@@ -230,8 +327,93 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
                 </div>
               )}
 
+              {step === 'loading' && (
+                <div className="mt-8 py-6 text-center text-xs text-[var(--text-muted)]">{t('app.loading')}</div>
+              )}
+
+              {step === 'setup' && (
+                <form onSubmit={handleSetup} noValidate className="mt-6 space-y-3.5">
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5" htmlFor="gt-setup-name">
+                      {setupCopy.nameLabel}
+                    </label>
+                    <div className="relative">
+                      <UserPlus size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                      <input
+                        id="gt-setup-name"
+                        type="text"
+                        autoComplete="name"
+                        value={name}
+                        onChange={(e) => setName(e.target.value)}
+                        placeholder={setupCopy.namePlaceholder}
+                        className="gt-input w-full pl-9 pr-3 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5" htmlFor="gt-setup-login">
+                      {setupCopy.loginLabel}
+                    </label>
+                    <div className="relative">
+                      <User size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                      <input
+                        id="gt-setup-login"
+                        type="text"
+                        autoComplete="username"
+                        value={login}
+                        onChange={(e) => setLogin(e.target.value)}
+                        placeholder={t('auth.login')}
+                        className="gt-input w-full pl-9 pr-3 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5" htmlFor="gt-setup-phone">
+                      {setupCopy.phoneLabel}
+                    </label>
+                    <div className="relative">
+                      <Phone size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                      <input
+                        id="gt-setup-phone"
+                        type="tel"
+                        autoComplete="tel"
+                        value={phone}
+                        onChange={(e) => setPhone(e.target.value)}
+                        placeholder="+998"
+                        className="gt-input w-full pl-9 pr-3 py-2.5 text-sm font-mono-num"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5" htmlFor="gt-setup-pass">
+                      {setupCopy.passLabel}
+                    </label>
+                    <div className="relative">
+                      <Lock size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                      <input
+                        id="gt-setup-pass"
+                        type="password"
+                        autoComplete="new-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="••••••••"
+                        className="gt-input w-full pl-9 pr-3 py-2.5 text-sm"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="gt-btn-primary w-full py-2.5 text-sm inline-flex items-center justify-center gap-2 cursor-pointer mt-2"
+                  >
+                    <span>{loading ? t('app.loading') : setupCopy.submit}</span>
+                    {!loading && <ArrowRight size={15} />}
+                  </button>
+                </form>
+              )}
+
               {step === 'login' && (
-                <form onSubmit={handleLogin} noValidate className="mt-5 space-y-3.5">
+                <form onSubmit={handleLogin} noValidate className="mt-6 space-y-4">
                   <div>
                     <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5" htmlFor="gt-login">
                       {t('auth.login')}
@@ -261,7 +443,7 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
                         autoComplete="current-password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="••••••"
+                        placeholder="••••••••"
                         className="gt-input w-full pl-9 pr-3 py-2.5 text-sm"
                       />
                     </div>
@@ -278,7 +460,7 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
               )}
 
               {step === 'phone' && (
-                <form onSubmit={handleSendCode} className="mt-5 space-y-4">
+                <form onSubmit={handleSendCode} noValidate className="mt-6 space-y-4">
                   <div>
                     <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5" htmlFor="gt-phone">
                       {t('auth.phone_label')}
@@ -286,10 +468,9 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
                     <input
                       id="gt-phone"
                       type="tel"
-                      required
                       value={phone}
                       onChange={(e) => setPhone(e.target.value)}
-                      placeholder={t('auth.phone_placeholder')}
+                      placeholder="+998"
                       className="gt-input w-full px-3 py-2.5 text-sm font-mono-num"
                     />
                   </div>
@@ -310,13 +491,7 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
               )}
 
               {step === 'code' && (
-                <form onSubmit={handleVerify} className="mt-5 space-y-4">
-                  {testCode && (
-                    <div className="px-3.5 py-2.5 text-xs rounded-[var(--radius-sm)] bg-[var(--accent-weak)] border border-[var(--accent-border)] text-[var(--text)]">
-                      <span>{t('auth.test_mode_code')} </span>
-                      <span className="font-mono-num font-bold text-[var(--accent)]">{testCode}</span>
-                    </div>
-                  )}
+                <form onSubmit={handleVerify} noValidate className="mt-6 space-y-4">
                   <div>
                     <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5" htmlFor="gt-code">
                       {t('auth.code_label')}
@@ -324,11 +499,10 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
                     <input
                       id="gt-code"
                       type="text"
-                      required
                       maxLength={6}
                       value={code}
                       onChange={(e) => setCode(e.target.value)}
-                      placeholder="123456"
+                      placeholder="••••••"
                       className="gt-input w-full px-3 py-2.5 text-sm font-mono-num tracking-widest"
                     />
                   </div>
@@ -337,38 +511,6 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
                   </button>
                 </form>
               )}
-            </div>
-
-            {/* Quick demo accounts */}
-            <div className="mt-6 pt-5 border-t border-[var(--border)]">
-              <div className="flex items-center justify-between mb-2.5">
-                <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                  {t('auth.quick_demo')}
-                </h2>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                {DEMO_ACCOUNTS.map((acc) => (
-                  <button
-                    key={acc.login}
-                    type="button"
-                    disabled={loading}
-                    onClick={() => handleDemoLogin(acc)}
-                    className="group text-left px-3 py-2.5 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)] hover:border-[var(--accent)] transition-all flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <span className="w-8 h-8 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] text-[11px] font-bold flex items-center justify-center shrink-0">
-                      {acc.badge}
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold text-[var(--text)] truncate group-hover:text-[var(--accent)]">
-                        {acc.label}
-                      </div>
-                      <div className="text-[10px] text-[var(--text-muted)] font-mono-num truncate">
-                        {acc.login} / {acc.pass}
-                      </div>
-                    </div>
-                  </button>
-                ))}
-              </div>
             </div>
           </div>
         </div>

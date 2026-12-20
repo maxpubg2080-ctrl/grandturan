@@ -99,12 +99,12 @@ function parsePureNumber(line: string): { value: number; hasDollar: boolean; has
 /**
  * Deterministic 6-line Telegram accounting note parser (ZERO AI).
  * Example:
- * Tas ssh
- * 19.12
- * 9
- * 1800
- * 1890
- * @Fayzulloh0505azhariy
+ * Route
+ * DD.MM
+ * Pax count
+ * Net price
+ * Gross price
+ * @username / +998...
  */
 export function parseAccountingNote(text: string, refDate: Date = new Date()): ParsedDealNote | null {
   if (!text || typeof text !== 'string') return null;

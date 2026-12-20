@@ -195,15 +195,15 @@ export function ManualPage() {
       <div className="gt-card p-6 space-y-4">
         <h2 className="text-base font-semibold text-[var(--text)]">{t('manual.note_example_title')}</h2>
         <pre className="p-4 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)] text-xs font-mono-num text-[var(--text)]">
-{`Tas ssh
-19.12
-9
-1800
-1890
-@Fayzulloh0505azhariy`}
+{`Yo'nalish
+KK.OO
+Odam soni
+Netto
+Brutto
+@telegram / +998...`}
         </pre>
         <h3 className="text-sm font-semibold text-[var(--text)] pt-2">{t('manual.voice_example_title')}</h3>
-        <p className="text-xs text-[var(--text-secondary)]">“Tas ssh, 19 dekabr, 9 kishi, 1800, 1890, Fayzulloh”</p>
+        <p className="text-xs text-[var(--text-secondary)]">“Yo'nalish, sana, odam soni, netto, brutto, mijoz”</p>
         <h3 className="text-sm font-semibold text-[var(--text)] pt-2">{t('manual.pwa_title')}</h3>
         <p className="text-xs text-[var(--text-secondary)]">{t('manual.pwa_desc')}</p>
       </div>

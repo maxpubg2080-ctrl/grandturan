@@ -1279,14 +1279,14 @@ export function PdfEditorPage() {
               type="text"
               value={linkDraft.label}
               onChange={(e) => setLinkDraft({ ...linkDraft, label: e.target.value })}
-              placeholder="Grand Turan"
+              placeholder={t('common.name')}
               className="gt-input w-full px-3 py-2 text-xs"
             />
             <input
               type="url"
               value={linkDraft.url}
               onChange={(e) => setLinkDraft({ ...linkDraft, url: e.target.value })}
-              placeholder="https://grandturan.uz"
+              placeholder="https://"
               className="gt-input w-full px-3 py-2 text-xs"
             />
             <div className="flex justify-end gap-2 pt-1">

@@ -41,10 +41,6 @@ export async function buildSampleImportWorkbook(): Promise<Buffer> {
       { header: 'Sana', key: 'date', width: 14 },
       { header: 'Bosqich', key: 'stage', width: 14 },
     ],
-    rows: [
-      { name: 'Azizbek Qodirov', phone: '+998 90 123 11 22', route: 'Tashkent — Dubai', amount: 1450, date: '2026-12-20', stage: 'yopildi' },
-      { name: 'Madina Akbarova', phone: '+998 91 456 22 33', route: 'Tashkent — Istanbul', amount: 980, date: '2026-12-24', stage: 'taklif' },
-      { name: 'Rustam Usmonov', phone: '+998 93 789 33 44', route: 'Sharm El-Sheikh 7d', amount: 2200, date: '2027-01-05', stage: 'jarayonda' },
-    ],
+    rows: [],
   });
 }

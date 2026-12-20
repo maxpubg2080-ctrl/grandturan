@@ -357,9 +357,9 @@ export function SettingsPage() {
               </span>
             </div>
             <div className="gt-hero-card p-5 space-y-1.5">
-              <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold">Grand Turan</div>
-              <div className="font-mono-num text-3xl font-bold text-white">$1 890</div>
-              <div className="text-xs text-white/75">Tashkent — Sharm El-Sheikh · 9 pax</div>
+              <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold">{t('app.name')}</div>
+              <div className="font-mono-num text-2xl font-bold text-white">{design.accent}</div>
+              <div className="text-xs text-white/75">{t(`theme.${design.mode}`)} · {design.background.startsWith('/api/') ? 'Photo' : t(`design.bg.${design.background}`)}</div>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)]">
@@ -384,7 +384,7 @@ export function SettingsPage() {
         <div className="gt-card p-6 max-w-2xl space-y-4">
           <div>
             <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('settings.bot_token')}</label>
-            <input type="password" className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={firmForm.bot_token} onChange={(e) => setFirmForm({ ...firmForm, bot_token: e.target.value })} placeholder="123456:ABC-DEF..." />
+            <input type="password" className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={firmForm.bot_token} onChange={(e) => setFirmForm({ ...firmForm, bot_token: e.target.value })} placeholder={t('settings.bot_token')} />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>

@@ -31,7 +31,7 @@ export function MailPage() {
   const { t, apiFetch, showToast } = useApp();
   const [folder, setFolder] = useState<'inbox' | 'unread' | 'sent'>('inbox');
   const [q, setQ] = useState('');
-  const [account, setAccount] = useState('grandturanuz@gmail.com');
+  const [account, setAccount] = useState('');
   const [server, setServer] = useState('imap.gmail.com');
   const [counts, setCounts] = useState({ inbox: 0, unread: 0, sent: 0 });
   const [messages, setMessages] = useState<MailMsg[]>([]);

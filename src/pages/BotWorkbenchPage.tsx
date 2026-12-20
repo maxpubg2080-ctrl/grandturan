@@ -14,11 +14,11 @@ interface BotMessage {
   };
 }
 
-const SAMPLE_NOTE = `Tas ssh\n19.12\n9\n1800\n1890\n@Fayzulloh0505azhariy`;
+const NOTE_FORMAT_TEMPLATE = `Yo'nalish\nKK.OO\nOdam soni\nNetto\nBrutto\n@telegram / +998...`;
 
 export function BotWorkbenchPage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { t, apiFetch, showToast, readOnly, authHeaders } = useApp();
-  const [input, setInput] = useState(SAMPLE_NOTE);
+  const [input, setInput] = useState('');
   const [messages, setMessages] = useState<BotMessage[]>([
     { id: 1, from: 'bot', text: t('bot.subtitle') },
   ]);
@@ -125,9 +125,6 @@ export function BotWorkbenchPage({ onNavigate }: { onNavigate: (path: string) =>
             <h2 className="text-sm font-semibold text-[var(--text)]">{t('bot.title')}</h2>
             <p className="text-xs text-[var(--text-muted)]">{t('bot.subtitle')}</p>
           </div>
-          <button type="button" onClick={() => setInput(SAMPLE_NOTE)} className="gt-btn-secondary px-3 py-1.5 text-xs whitespace-nowrap cursor-pointer">
-            {t('bot.quick_example')}
-          </button>
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[380px]">
@@ -242,7 +239,7 @@ export function BotWorkbenchPage({ onNavigate }: { onNavigate: (path: string) =>
         <div className="pt-4 border-t border-[var(--border)] space-y-2">
           <div className="text-xs font-semibold text-[var(--text)]">{t('manual.note_example_title')}</div>
           <pre className="p-3 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)] text-xs font-mono-num text-[var(--text-secondary)]">
-            {SAMPLE_NOTE}
+            {NOTE_FORMAT_TEMPLATE}
           </pre>
         </div>
       </div>

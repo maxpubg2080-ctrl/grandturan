@@ -631,8 +631,49 @@ app.get('/api/auth/me', (req, res) => {
   });
 });
 
+app.get('/api/auth/setup-status', (_req, res) => {
+  const count = (db.prepare(`SELECT COUNT(*) as c FROM users`).get() as { c: number }).c;
+  res.json({ needsSetup: count === 0 });
+});
+
+app.post('/api/auth/setup', (req, res) => {
+  const count = (db.prepare(`SELECT COUNT(*) as c FROM users`).get() as { c: number }).c;
+  if (count > 0) return res.status(409).json({ error: 'ALREADY_INITIALIZED' });
+
+  const ism = String(req.body?.ism || '').trim();
+  const login = String(req.body?.login || '').trim();
+  const password = String(req.body?.password || '');
+  const telefon = String(req.body?.telefon || '').trim();
+
+  if (!ism || !login || !password) return res.status(400).json({ error: 'VALIDATION' });
+  if (password.length < 8) return res.status(400).json({ error: 'PASSWORD_TOO_SHORT' });
+
+  const exists = db.prepare(`SELECT id FROM users WHERE login = ?`).get(login);
+  if (exists) return res.status(409).json({ error: 'LOGIN_TAKEN' });
+
+  const hash = bcrypt.hashSync(password, 10);
+  const r = db
+    .prepare(
+      `INSERT INTO users (firma_id, ism, login, parol, rol, token, tg_chat, telefon, faol, yaratilgan, til, mavzu, rang, fon, oylik_maqsad, bonus_foiz)
+       VALUES (NULL, ?, ?, ?, 'ega', ?, '', ?, 1, ?, 'uz', 'fazo', '#0146D1', 'horizon', 0, 0)`
+    )
+    .run(ism, login, hash, randomToken(12), telefon, nowIso());
+  const uid = Number(r.lastInsertRowid);
+  logAudit({ firma_id: null, kim_id: uid, amal: 'owner_setup', jadval: 'users', jadval_id: uid, yangi: { login }, ip: clientIp(req) });
+
+  const sid = createSession(req, res, { uid });
+  const user = loadUserById(uid);
+  res.status(201).json({
+    authenticated: true,
+    sessionToken: sid,
+    user,
+    firm: null,
+    readOnly: false,
+  });
+});
+
 app.post('/api/auth/login', (req, res) => {
-  const { login, password, skip2fa } = req.body || {};
+  const { login, password } = req.body || {};
   const row = db.prepare(`SELECT * FROM users WHERE login = ?`).get(String(login || '').trim()) as
     | (AuthUser & { parol: string })
     | undefined;
@@ -643,11 +684,13 @@ app.post('/api/auth/login', (req, res) => {
     return res.status(403).json({ error: 'auth.user_inactive' });
   }
 
-  // Allow direct login on quick demo buttons; standard password login also offers 2FA step
-  if (skip2fa) {
+  const firm = loadFirm(row.firma_id);
+  const has2faChannel = Boolean(firm?.bot_token || (process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD));
+
+  // If no 2FA delivery provider (Telegram bot or Eskiz SMS) is configured yet, sign in directly after password verification.
+  if (!has2faChannel) {
     const sid = createSession(req, res, { uid: row.id });
     const user = loadUserById(row.id);
-    const firm = loadFirm(user?.firma_id ?? null);
     return res.json({
       authenticated: true,
       sessionToken: sid,
@@ -666,7 +709,7 @@ app.post('/api/auth/login', (req, res) => {
   });
 });
 
-app.post('/api/auth/2fa/send', (req, res) => {
+app.post('/api/auth/2fa/send', async (req, res) => {
   const sess = getSession(req);
   if (!sess?.data.pendingUid) return res.status(401).json({ error: 'UNAUTHORIZED' });
   const user = loadUserById(sess.data.pendingUid);
@@ -682,7 +725,6 @@ app.post('/api/auth/2fa/send', (req, res) => {
     return res.status(400).json({ error: 'auth.phone_mismatch' });
   }
 
-  // Check if phone belongs to another user
   const allUsers = db.prepare(`SELECT id, telefon FROM users WHERE id != ?`).all(user.id) as Array<{ id: number; telefon: string }>;
   const conflict = allUsers.find((u) => last9Digits(u.telefon) === inputLast9);
   if (conflict) {
@@ -693,12 +735,22 @@ app.post('/api/auth/2fa/send', (req, res) => {
     db.prepare(`UPDATE users SET telefon = ? WHERE id = ?`).run(String(req.body.phone), user.id);
   }
 
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const code = String(crypto.randomInt(100000, 999999));
   db.prepare(`UPDATE users SET kod = ?, kod_vaqt = ? WHERE id = ?`).run(code, nowIso(), user.id);
 
+  // Send OTP via configured Telegram bot channel if linked (never echo OTP back to client)
   const firm = loadFirm(user.firma_id);
-  const testMode = !firm?.bot_token;
-  res.json({ sent: true, testMode, code: testMode ? code : undefined });
+  if (firm?.bot_token && user.tg_chat) {
+    await fetch(`https://api.telegram.org/bot${firm.bot_token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: user.tg_chat,
+        text: `GrandTuran CRM verification code: ${code}`,
+      }),
+    }).catch(() => undefined);
+  }
+  res.json({ sent: true });
 });
 
 app.post('/api/auth/2fa/verify', (req, res) => {
@@ -2858,7 +2910,7 @@ app.get('/api/mail', requireAuth, (req, res) => {
   };
   const fRow = firm || (db.prepare(`SELECT pochta_email, pochta_server FROM firmalar WHERE id = ?`).get(fid) as Record<string, unknown> | undefined);
   res.json({
-    account: String((fRow as Record<string, unknown> | undefined)?.pochta_email || 'grandturanuz@gmail.com'),
+    account: String((fRow as Record<string, unknown> | undefined)?.pochta_email || ''),
     server: String((fRow as Record<string, unknown> | undefined)?.pochta_server || 'imap.gmail.com'),
     counts,
     messages: rows,
@@ -2870,7 +2922,7 @@ app.post('/api/mail/send', requireAuth, requireWriteAllowed, (req, res) => {
   const fid = effectiveFirmId(user, req.body?.firma_id) ?? 1;
   const { kimga, mavzu, matn } = req.body || {};
   if (!kimga || !mavzu) return res.status(400).json({ error: 'VALIDATION' });
-  const fromEmail = String((firm as unknown as Record<string, unknown> | null)?.pochta_email || 'grandturanuz@gmail.com');
+  const fromEmail = String((firm as unknown as Record<string, unknown> | null)?.pochta_email || '');
   const r = db.prepare(
     `INSERT INTO pochta_xatlari (firma_id, papka, kimdan, kimdan_ism, kimga, mavzu, matn, oqildi, biriktirma, vaqt)
      VALUES (?, 'sent', ?, ?, ?, ?, ?, 1, '', ?)`
