@@ -642,6 +642,8 @@
   "course.voice_no_uz": "В браузере нет узбекского голоса — искажённая озвучка отключена. Субтитры синхронно подсвечиваются; можно выбрать RU/EN голос.",
   "course.voice_mode": "Язык озвучки",
   "course.voice_off": "Без звука (субтитры)",
+  "course.tts_no_key": "Для озвучки на сервере не указан GEMINI_API_KEY — урок идёт с субтитрами.",
+  "course.tts_fallback": "Озвучка временно недоступна — урок продолжается с субтитрами.",
   "nav.archive": "Архив базы",
   "dash.all_months": "Все месяцы",
   "pdf.ocr_btn": "Анализ текста",
@@ -655,5 +657,16 @@
   "employees.needs_approval": "Для добавления сотрудника требуется разрешение владельца",
   "firms.allow_add_emp": "Разрешить найм",
   "firms.approve": "Одобрить",
-  "firms.reject": "Отклонить"
+  "firms.reject": "Отклонить",
+  "firms.manage_employees": "Управление сотрудниками",
+  "firms.employees_btn": "Сотрудники",
+  "firms.delete_company": "Удалить компанию",
+  "firms.delete_company_short": "Удалить",
+  "firms.delete_company_confirm": "Вы уверены, что хотите навсегда удалить компанию «{name}» и все её данные ({count} сотр., клиенты, сделки, файлы)? Это действие необратимо.",
+  "firms.delete_employee": "Удалить сотрудника",
+  "firms.delete_employee_confirm": "Вы уверены, что хотите навсегда удалить сотрудника «{name}» ({login})?",
+  "firms.no_employees": "В этой компании пока нет сотрудников.",
+  "firms.company_deleted": "Компания и все её данные удалены.",
+  "firms.employee_deleted": "Сотрудник успешно удалён.",
+  "common.loading": "Загрузка..."
 }

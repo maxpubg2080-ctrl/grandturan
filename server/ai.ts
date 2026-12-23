@@ -329,16 +329,18 @@ export async function synthesizeLessonSpeech(params: {
   lang: 'uz' | 'ru' | 'en';
   cacheKey: string;
 }): Promise<string> {
-  if (!audioAi) {
-    throw new Error('NO_GEMINI_KEY');
-  }
   fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
   const textHash = crypto.createHash('sha1').update(`${params.lang}|Charon|${params.text}`).digest('hex').slice(0, 10);
   const safeKey = params.cacheKey.replace(/[^a-zA-Z0-9_-]/g, '_');
   const wavPath = path.join(TTS_CACHE_DIR, `${safeKey}-${textHash}.wav`);
 
+  // Serve cached WAV immediately — works even when GEMINI_API_KEY is not configured
   if (fs.existsSync(wavPath) && fs.statSync(wavPath).size > 1000) {
     return wavPath;
+  }
+
+  if (!audioAi) {
+    throw new Error('NO_GEMINI_KEY');
   }
 
   const cfg = TTS_LANG_CONFIG[params.lang];

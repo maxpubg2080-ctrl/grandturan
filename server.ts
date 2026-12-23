@@ -2384,6 +2384,145 @@ app.post('/api/firms/:id/extend', requireAuth, (req, res) => {
   res.json({ ok: true, obuna_tugashi: nextExpiry });
 });
 
+function revokeUserSessions(userIds: number[]) {
+  if (userIds.length === 0) return;
+  const set = new Set(userIds);
+  for (const [sid, rec] of SESSIONS.entries()) {
+    if ((rec.uid && set.has(rec.uid)) || (rec.pendingUid && set.has(rec.pendingUid))) {
+      SESSIONS.delete(sid);
+    }
+  }
+}
+
+app.get('/api/firms/:id/users', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const firmId = Number(req.params.id);
+  if (!Number.isInteger(firmId) || firmId <= 0) return res.status(400).json({ error: 'INVALID_ID' });
+  const firm = db.prepare(`SELECT id, nom FROM firmalar WHERE id = ?`).get(firmId) as { id: number; nom: string } | undefined;
+  if (!firm) return res.status(404).json({ error: 'NOT_FOUND' });
+  const rows = db
+    .prepare(
+      `SELECT id, ism, login, rol, telefon, faol, yaratilgan, oylik_maqsad, bonus_foiz
+       FROM users
+       WHERE firma_id = ? AND rol != 'ega'
+       ORDER BY CASE WHEN rol = 'boshliq' THEN 0 ELSE 1 END, id ASC`
+    )
+    .all(firmId);
+  res.json({ firm, users: rows });
+});
+
+app.delete('/api/firms/:id/users/:userId', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const firmId = Number(req.params.id);
+  const targetUserId = Number(req.params.userId);
+  if (!Number.isInteger(firmId) || firmId <= 0 || !Number.isInteger(targetUserId) || targetUserId <= 0) {
+    return res.status(400).json({ error: 'INVALID_ID' });
+  }
+  const target = db
+    .prepare(`SELECT id, ism, login, rol, firma_id FROM users WHERE id = ? AND firma_id = ?`)
+    .get(targetUserId, firmId) as { id: number; ism: string; login: string; rol: string; firma_id: number } | undefined;
+  if (!target) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (target.rol === 'ega') return res.status(403).json({ error: 'CANNOT_DELETE_OWNER' });
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(`UPDATE mijozlar SET masul_id = NULL WHERE firma_id = ? AND masul_id = ?`).run(firmId, targetUserId);
+    db.prepare(`UPDATE savdolar SET masul_id = NULL WHERE firma_id = ? AND masul_id = ?`).run(firmId, targetUserId);
+    db.prepare(`UPDATE vazifalar SET masul_id = NULL WHERE firma_id = ? AND masul_id = ?`).run(firmId, targetUserId);
+    db.prepare(`UPDATE suhbatlar SET masul_id = NULL WHERE firma_id = ? AND masul_id = ?`).run(firmId, targetUserId);
+    db.prepare(`UPDATE aviabiletlar SET masul_id = NULL WHERE firma_id = ? AND masul_id = ?`).run(firmId, targetUserId);
+    db.prepare(`UPDATE arxiv_yozuvlar SET masul_id = NULL WHERE firma_id = ? AND masul_id = ?`).run(firmId, targetUserId);
+    db.prepare(`UPDATE xodim_sorovlari SET soragan_id = NULL WHERE firma_id = ? AND soragan_id = ?`).run(firmId, targetUserId);
+    db.prepare(`DELETE FROM users WHERE id = ? AND firma_id = ? AND rol != 'ega'`).run(targetUserId, firmId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  revokeUserSessions([targetUserId]);
+  logAudit({
+    firma_id: firmId,
+    kim_id: user.id,
+    amal: 'delete',
+    jadval: 'users',
+    jadval_id: targetUserId,
+    eski: { ism: target.ism, login: target.login, rol: target.rol },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, deletedId: targetUserId });
+});
+
+app.delete('/api/firms/:id', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const firmId = Number(req.params.id);
+  if (!Number.isInteger(firmId) || firmId <= 0) return res.status(400).json({ error: 'INVALID_ID' });
+  const firm = db.prepare(`SELECT id, nom, taklif_kod FROM firmalar WHERE id = ?`).get(firmId) as
+    | { id: number; nom: string; taklif_kod: string }
+    | undefined;
+  if (!firm) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const firmUsers = db
+    .prepare(`SELECT id FROM users WHERE firma_id = ? AND rol != 'ega'`)
+    .all(firmId) as Array<{ id: number }>;
+  const userIds = firmUsers.map((u) => u.id);
+
+  db.exec('BEGIN');
+  try {
+    const tables = [
+      'mijozlar',
+      'savdolar',
+      'tolovlar',
+      'kassa',
+      'vazifalar',
+      'suhbatlar',
+      'xabarlar',
+      'fayllar',
+      'eslatmalar',
+      'tranzaksiyalar',
+      'sozlamalar',
+      'ai_sarf',
+      'pochta_xatlari',
+      'aviabiletlar',
+      'bolimlar',
+      'arxiv_yozuvlar',
+      'xodim_sorovlari',
+    ];
+    for (const tbl of tables) {
+      db.prepare(`DELETE FROM ${tbl} WHERE firma_id = ?`).run(firmId);
+    }
+    db.prepare(`DELETE FROM users WHERE firma_id = ? AND rol != 'ega'`).run(firmId);
+    db.prepare(`UPDATE audit SET firma_id = NULL WHERE firma_id = ?`).run(firmId);
+    db.prepare(`DELETE FROM firmalar WHERE id = ?`).run(firmId);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  revokeUserSessions(userIds);
+
+  // Clean up firm-specific uploaded files folder safely
+  const firmUploadDir = path.resolve(UPLOAD_DIR, `f${firmId}`);
+  if (firmUploadDir.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(firmUploadDir)) {
+    fs.rmSync(firmUploadDir, { recursive: true, force: true });
+  }
+
+  logAudit({
+    firma_id: null,
+    kim_id: user.id,
+    amal: 'delete',
+    jadval: 'firmalar',
+    jadval_id: firmId,
+    eski: { nom: firm.nom, taklif_kod: firm.taklif_kod, deleted_users: userIds.length },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, deletedId: firmId, deletedUsers: userIds.length });
+});
+
 app.get('/api/tariffs', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
   if (!canAccessRoute(user.rol, 'tariflar')) return res.status(403).json({ error: 'FORBIDDEN' });

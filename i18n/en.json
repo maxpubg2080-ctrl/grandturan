@@ -642,6 +642,8 @@
   "course.voice_no_uz": "No native Uzbek voice found in this browser — garbled fallback speech is disabled. Subtitles highlight in sync; you can switch audio to RU/EN.",
   "course.voice_mode": "Voice language",
   "course.voice_off": "Silent (captions)",
+  "course.tts_no_key": "GEMINI_API_KEY is not configured on the server — playing lesson with subtitles.",
+  "course.tts_fallback": "Voice narration is temporarily unavailable — continuing with subtitles.",
   "nav.archive": "Archive DB",
   "dash.all_months": "All months",
   "pdf.ocr_btn": "Analyze text",
@@ -655,5 +657,16 @@
   "employees.needs_approval": "Owner approval is required to add employees",
   "firms.allow_add_emp": "Allow adding staff",
   "firms.approve": "Approve",
-  "firms.reject": "Reject"
+  "firms.reject": "Reject",
+  "firms.manage_employees": "Manage employees",
+  "firms.employees_btn": "Employees",
+  "firms.delete_company": "Delete company",
+  "firms.delete_company_short": "Delete",
+  "firms.delete_company_confirm": "Permanently delete «{name}» and all of its data ({count} employees, clients, deals, files)? This cannot be undone.",
+  "firms.delete_employee": "Delete employee",
+  "firms.delete_employee_confirm": "Permanently delete employee «{name}» ({login}) from this company?",
+  "firms.no_employees": "No employees in this company yet.",
+  "firms.company_deleted": "Company and all its data were deleted.",
+  "firms.employee_deleted": "Employee deleted successfully.",
+  "common.loading": "Loading..."
 }

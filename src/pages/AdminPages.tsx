@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Clock, Copy, FileSpreadsheet, Plus, RefreshCw, ShieldCheck, Upload, X } from 'lucide-react';
+import { Check, Clock, Copy, FileSpreadsheet, Plus, RefreshCw, ShieldCheck, Trash2, Upload, Users, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { Modal } from '../components/UI';
 import { fmtDate, fmtDateTime, fmtMoney } from '../shared/i18n-core';
@@ -150,12 +150,65 @@ export function FirmsPage() {
   const [requests, setRequests] = useState<Array<Record<string, unknown>>>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState({ nom: '', telefon: '', boss_name: '', boss_login: '', boss_password: '', tarif_id: '1' });
+  const [deleteFirm, setDeleteFirm] = useState<Record<string, unknown> | null>(null);
+  const [deletingFirm, setDeletingFirm] = useState(false);
+  const [empModalFirm, setEmpModalFirm] = useState<Record<string, unknown> | null>(null);
+  const [firmUsers, setFirmUsers] = useState<Array<Record<string, unknown>>>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [confirmDelUser, setConfirmDelUser] = useState<Record<string, unknown> | null>(null);
+  const [deletingUser, setDeletingUser] = useState(false);
 
   const load = useCallback(() => {
     apiFetch<Array<Record<string, unknown>>>('/api/firms').then(setFirms).catch(() => undefined);
     apiFetch<Array<Record<string, unknown>>>('/api/employee-requests').then(setRequests).catch(() => undefined);
   }, [apiFetch]);
   useEffect(() => { load(); }, [load]);
+
+  const openFirmEmployees = async (firm: Record<string, unknown>) => {
+    setEmpModalFirm(firm);
+    setConfirmDelUser(null);
+    setLoadingUsers(true);
+    try {
+      const res = await apiFetch<{ firm: Record<string, unknown>; users: Array<Record<string, unknown>> }>(`/api/firms/${firm.id}/users`);
+      setFirmUsers(res.users || []);
+    } catch {
+      setFirmUsers([]);
+      showToast(t('errors.server'));
+    } finally {
+      setLoadingUsers(false);
+    }
+  };
+
+  const handleDeleteEmployee = async (targetUser: Record<string, unknown>) => {
+    if (!empModalFirm) return;
+    setDeletingUser(true);
+    try {
+      await apiFetch(`/api/firms/${empModalFirm.id}/users/${targetUser.id}`, { method: 'DELETE' });
+      setFirmUsers((prev) => prev.filter((u) => u.id !== targetUser.id));
+      setConfirmDelUser(null);
+      showToast(t('firms.employee_deleted'));
+      load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setDeletingUser(false);
+    }
+  };
+
+  const handleDeleteCompany = async () => {
+    if (!deleteFirm) return;
+    setDeletingFirm(true);
+    try {
+      await apiFetch(`/api/firms/${deleteFirm.id}`, { method: 'DELETE' });
+      setDeleteFirm(null);
+      showToast(t('firms.company_deleted'));
+      load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setDeletingFirm(false);
+    }
+  };
 
   const create = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -322,14 +375,34 @@ export function FirmsPage() {
                         {allowed ? t('employees.direct_allowed') : t('employees.needs_approval')}
                       </button>
                     </td>
-                    <td className="text-right">
-                      <button
-                        type="button"
-                        onClick={async () => { await apiFetch(`/api/firms/${f.id}/extend`, { method: 'POST' }); showToast(t('common.updated')); load(); }}
-                        className="gt-btn-secondary px-2.5 py-1 text-xs cursor-pointer"
-                      >
-                        {t('firms.extend_30')}
-                      </button>
+                    <td className="text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={async () => { await apiFetch(`/api/firms/${f.id}/extend`, { method: 'POST' }); showToast(t('common.updated')); load(); }}
+                          className="gt-btn-secondary px-2.5 py-1 text-xs cursor-pointer"
+                        >
+                          {t('firms.extend_30')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openFirmEmployees(f)}
+                          title={t('firms.manage_employees')}
+                          className="gt-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs cursor-pointer hover:border-[var(--accent)] hover:text-[var(--accent)]"
+                        >
+                          <Users size={13} />
+                          <span>{t('firms.employees_btn')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteFirm(f)}
+                          title={t('firms.delete_company')}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-[var(--radius-sm)] border border-red-500/35 bg-red-500/10 text-red-400 hover:bg-red-600 hover:text-white hover:border-red-600 transition-colors cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                          <span>{t('firms.delete_company_short')}</span>
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -338,6 +411,8 @@ export function FirmsPage() {
           </table>
         </div>
       </div>
+
+      {/* Create Firm Modal */}
       <Modal open={modalOpen} title={t('firms.new')} onClose={() => setModalOpen(false)}>
         <form onSubmit={create} className="space-y-3">
           <input required className="gt-input w-full px-3 py-2 text-sm" placeholder={t('firms.name')} value={form.nom} onChange={(e) => setForm({ ...form, nom: e.target.value })} />
@@ -352,6 +427,118 @@ export function FirmsPage() {
             <button type="submit" className="gt-btn-primary px-4 py-2 text-xs cursor-pointer">{t('common.create')}</button>
           </div>
         </form>
+      </Modal>
+
+      {/* Separate Manage & Delete Employees Modal (Owner-only) */}
+      <Modal
+        open={Boolean(empModalFirm)}
+        title={empModalFirm ? `${t('firms.manage_employees')} — ${String(empModalFirm.nom)}` : t('firms.manage_employees')}
+        onClose={() => { setEmpModalFirm(null); setConfirmDelUser(null); }}
+      >
+        {loadingUsers ? (
+          <div className="py-8 text-center text-xs text-[var(--text-muted)]">{t('common.loading')}</div>
+        ) : firmUsers.length === 0 ? (
+          <div className="py-8 text-center text-xs text-[var(--text-muted)]">{t('firms.no_employees')}</div>
+        ) : (
+          <div className="space-y-2.5">
+            {firmUsers.map((u) => {
+              const isConfirming = confirmDelUser?.id === u.id;
+              return (
+                <div
+                  key={String(u.id)}
+                  className="p-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[var(--text)] truncate">
+                        {String(u.ism)}
+                        <span className="ml-2 px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-[var(--accent-weak)] text-[var(--accent)]">
+                          {t(`role.${String(u.rol)}`)}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono-num text-[var(--text-muted)] truncate">
+                        {String(u.login)}{u.telefon ? ` · ${String(u.telefon)}` : ''}
+                      </div>
+                    </div>
+                    {!isConfirming && (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDelUser(u)}
+                        className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded-[var(--radius-sm)] border border-red-500/35 bg-red-500/10 text-red-400 hover:bg-red-600 hover:text-white hover:border-red-600 transition-colors cursor-pointer"
+                      >
+                        <Trash2 size={12} />
+                        <span>{t('firms.delete_employee')}</span>
+                      </button>
+                    )}
+                  </div>
+                  {isConfirming && (
+                    <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-red-300">
+                        {t('firms.delete_employee_confirm')
+                          .replace('{name}', String(u.ism))
+                          .replace('{login}', String(u.login))}
+                      </span>
+                      <div className="inline-flex items-center gap-1.5 ml-auto">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelUser(null)}
+                          disabled={deletingUser}
+                          className="gt-btn-secondary px-2.5 py-1 text-[11px] cursor-pointer"
+                        >
+                          {t('common.cancel')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteEmployee(u)}
+                          disabled={deletingUser}
+                          className="px-2.5 py-1 text-[11px] font-semibold rounded-[var(--radius-sm)] bg-red-600 hover:bg-red-500 text-white cursor-pointer disabled:opacity-60"
+                        >
+                          {t('firms.delete_company_short')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Modal>
+
+      {/* Separate Delete Company Confirmation Modal (Owner-only) */}
+      <Modal
+        open={Boolean(deleteFirm)}
+        title={t('firms.delete_company')}
+        onClose={() => { if (!deletingFirm) setDeleteFirm(null); }}
+      >
+        {deleteFirm && (
+          <div className="space-y-4">
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+              {t('firms.delete_company_confirm')
+                .replace('{name}', String(deleteFirm.nom))
+                .replace('{count}', String(deleteFirm.users_count || 0))}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteFirm(null)}
+                disabled={deletingFirm}
+                className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer"
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={handleDeleteCompany}
+                disabled={deletingFirm}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-[var(--radius-sm)] bg-red-600 hover:bg-red-500 text-white cursor-pointer disabled:opacity-60"
+              >
+                <Trash2 size={13} />
+                <span>{t('firms.delete_company')}</span>
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

@@ -204,7 +204,7 @@ const LESSONS: LessonDef[] = [
     checklist: {
       uz: ['Telegram bot ish stolini oching', '6 qatorli namunani sinab yuboring', 'Tasdiqlash va bekor qilish tugmalarini tekshiring'],
       ru: ['Откройте рабочий стол бота', 'Отправьте 6-строчный пример', 'Проверьте подтверждение и отмену'],
-      en: ['Open the Bot Workbench', 'Submit the 6-line sample note', 'Test confirm and undo actions'],
+      en: ['Open the Bot Workbench', 'Submit a 6-line deal note', 'Test confirm and undo actions'],
     },
     slides: [
       {
@@ -509,8 +509,26 @@ const VOICE_LABELS: Record<'uz' | 'ru' | 'en', string> = {
   en: 'EN · Male voice',
 };
 
+const AUDIO_DURATIONS: Record<number, Record<'uz' | 'ru' | 'en', number>> = {
+  1: { uz: 30.7, ru: 33.1, en: 28.6 },
+  2: { uz: 27.7, ru: 27.8, en: 23.7 },
+  3: { uz: 21.0, ru: 20.9, en: 15.7 },
+  4: { uz: 18.3, ru: 19.9, en: 16.1 },
+  5: { uz: 20.3, ru: 19.5, en: 18.0 },
+  6: { uz: 20.1, ru: 19.8, en: 18.6 },
+  7: { uz: 17.9, ru: 18.3, en: 14.1 },
+  8: { uz: 15.0, ru: 15.7, en: 13.6 },
+  9: { uz: 19.3, ru: 18.9, en: 18.5 },
+  10: { uz: 20.3, ru: 20.3, en: 17.7 },
+  11: { uz: 20.0, ru: 20.5, en: 17.2 },
+};
+
+function courseAudioUrl(lessonId: number, lang: 'uz' | 'ru' | 'en'): string {
+  return `/audio/course/lesson-${lessonId}-${lang}.mp3`;
+}
+
 export function TrainingCoursePage() {
-  const { t, locale, showToast, authHeaders } = useApp();
+  const { t, locale, showToast } = useApp();
   const [activeId, setActiveId] = useState(1);
   const [doneIds, setDoneIds] = useState<number[]>(() => {
     try {
@@ -528,36 +546,29 @@ export function TrainingCoursePage() {
   const [voiceMode, setVoiceMode] = useState<'off' | 'uz' | 'ru' | 'en'>(locale);
   const playerRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const blobCacheRef = useRef<Map<string, string>>(new Map());
   const requestGenRef = useRef(0);
 
   const lesson = useMemo(() => LESSONS.find((l) => l.id === activeId) || LESSONS[0], [activeId]);
-  const effectiveDuration = audioDuration && audioDuration > 1 ? audioDuration : lesson.durationSec;
+  const captionLang: Locale = voiceMode === 'off' ? locale : voiceMode;
+  const knownDuration = AUDIO_DURATIONS[lesson.id]?.[captionLang] || lesson.durationSec;
+  const effectiveDuration = audioDuration && audioDuration > 1 ? audioDuration : knownDuration;
   const slideIndex = Math.min(
     lesson.slides.length - 1,
     Math.floor((elapsed / Math.max(1, effectiveDuration)) * lesson.slides.length)
   );
   const slide = lesson.slides[slideIndex];
-  const captionLang: Locale = voiceMode === 'off' ? locale : voiceMode;
 
-  // Build clean full narration script for the active lesson in the selected language
-  const buildScript = (lang: 'uz' | 'ru' | 'en') => {
-    const slideParts = lesson.slides.map((s) => s.caption[lang]).join(' ');
-    return `${lesson.title[lang]}. ${lesson.intro[lang]} ${slideParts}`.trim();
-  };
-
-  // Cleanup cached blob URLs on unmount
-  useEffect(() => {
-    const cache = blobCacheRef.current;
-    return () => {
-      cache.forEach((url) => URL.revokeObjectURL(url));
-      cache.clear();
-    };
-  }, []);
-
-  // Follow UI locale when user switches UZ/RU/EN (unless muted)
+  // Follow UI locale when user switches UZ/RU/EN (unless muted); swap static audio track seamlessly
   useEffect(() => {
     setVoiceMode((cur) => (cur === 'off' ? 'off' : locale));
+    setAudioDuration(null);
+    setElapsed(0);
+    setPlaying(false);
+    const audio = audioRef.current;
+    if (audio) {
+      audio.pause();
+      audio.currentTime = 0;
+    }
   }, [locale]);
 
   // Stop audio when changing lesson
@@ -581,80 +592,54 @@ export function TrainingCoursePage() {
     }
   }, [speed]);
 
-  // Fallback timer ONLY when muted (voiceMode === 'off')
+  // Timer ONLY when muted (voiceMode === 'off')
   useEffect(() => {
     if (!playing || voiceMode !== 'off') return;
     const id = window.setInterval(() => {
       setElapsed((prev) => {
         const next = prev + 0.5 * speed;
-        if (next >= lesson.durationSec) {
+        if (next >= effectiveDuration) {
           setPlaying(false);
-          return lesson.durationSec;
+          return effectiveDuration;
         }
         return next;
       });
     }, 500);
     return () => window.clearInterval(id);
-  }, [playing, voiceMode, speed, lesson.durationSec]);
+  }, [playing, voiceMode, speed, effectiveDuration]);
 
+  // Play pre-recorded static studio MP3 directly (ZERO AI / ZERO API key required)
   const loadAndPlayAudio = async (lang: 'uz' | 'ru' | 'en', restartFromZero = false) => {
     const gen = ++requestGenRef.current;
     const audio = audioRef.current;
     if (!audio) return;
 
-    const cacheKey = `${lesson.id}-${lang}`;
-    let url = blobCacheRef.current.get(cacheKey);
-
-    if (!url) {
+    const url = courseAudioUrl(lesson.id, lang);
+    const sameSrc = audio.getAttribute('src') === url;
+    if (!sameSrc) {
       setLoadingAudio(true);
-      try {
-        const res = await fetch('/api/course/tts', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json', ...authHeaders() },
-          body: JSON.stringify({
-            lessonId: lesson.id,
-            lang,
-            text: buildScript(lang),
-          }),
-        });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData?.error || `HTTP_${res.status}`);
-        }
-        const blob = await res.blob();
-        if (gen !== requestGenRef.current) return;
-        url = URL.createObjectURL(blob);
-        blobCacheRef.current.set(cacheKey, url);
-      } catch {
-        if (gen === requestGenRef.current) {
-          setLoadingAudio(false);
-          setPlaying(false);
-          showToast(t('errors.server'));
-        }
-        return;
-      } finally {
-        if (gen === requestGenRef.current) {
-          setLoadingAudio(false);
-        }
-      }
-    }
-
-    if (gen !== requestGenRef.current) return;
-    if (audio.src !== url) {
-      audio.src = url;
+      audio.setAttribute('src', url);
       audio.load();
     }
     if (restartFromZero) {
-      audio.currentTime = 0;
+      try { audio.currentTime = 0; } catch { /* ignore before metadata */ }
       setElapsed(0);
     }
     audio.playbackRate = speed;
     try {
       await audio.play();
-      setPlaying(true);
+      if (gen === requestGenRef.current) {
+        setLoadingAudio(false);
+        setPlaying(true);
+      }
     } catch {
-      setPlaying(false);
+      if (gen === requestGenRef.current) {
+        setLoadingAudio(false);
+        setVoiceMode('off');
+        if (restartFromZero) setElapsed(0);
+        setPlaying(true);
+        showToast(t('course.tts_fallback'));
+      }
     }
   };
 
@@ -817,7 +802,7 @@ export function TrainingCoursePage() {
                   <span className="w-7 h-7 rounded-md bg-white/15 border border-white/20 text-xs font-bold font-mono-num flex items-center justify-center">
                     {lesson.day}
                   </span>
-                  <span className="text-sm font-semibold">{lesson.title[locale]}</span>
+                  <span className="text-sm font-semibold">{lesson.title[captionLang]}</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <BrandMark size={24} />
@@ -871,10 +856,11 @@ export function TrainingCoursePage() {
               </div>
             </div>
 
-            {/* Hidden HTML5 Audio element for real Gemini male voice WAV playback */}
+            {/* Hidden HTML5 Audio element for 100% offline static studio MP3 playback (zero AI needed) */}
             <audio
               ref={audioRef}
-              preload="auto"
+              src={voiceMode === 'off' ? undefined : courseAudioUrl(lesson.id, voiceMode)}
+              preload="metadata"
               onLoadedMetadata={(e) => {
                 const dur = e.currentTarget.duration;
                 if (Number.isFinite(dur) && dur > 0) setAudioDuration(dur);
@@ -965,10 +951,10 @@ export function TrainingCoursePage() {
             <div className="text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
               {t('course.transcript')}
             </div>
-            <p className={`text-sm leading-relaxed transition-colors ${playing && elapsed < 12 ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text)]'}`}>
+            <p className={`text-sm leading-relaxed transition-colors ${playing && elapsed < effectiveDuration * 0.48 ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text)]'}`}>
               {lesson.intro[captionLang]}
             </p>
-            <p className={`text-sm leading-relaxed transition-colors ${playing && elapsed >= 12 ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-secondary)]'}`}>
+            <p className={`text-sm leading-relaxed transition-colors ${playing && elapsed >= effectiveDuration * 0.48 ? 'text-[var(--accent)] font-semibold' : 'text-[var(--text-secondary)]'}`}>
               {slide.caption[captionLang]}
             </p>
           </div>

@@ -642,6 +642,8 @@
   "course.voice_no_uz": "Brauzeringizda o‘zbek ovozi yo‘q — tushunarsiz robot ovoz o‘chirildi. Matn ekranda sinxron yoritiladi; xohlasangiz RU/EN ovozini tanlashingiz mumkin.",
   "course.voice_mode": "Ovoz tili",
   "course.voice_off": "Ovozsiz (subtitr)",
+  "course.tts_no_key": "Ovoz uchun serverda GEMINI_API_KEY kiritilmagan — dars subtitr bilan ijro etilmoqda.",
+  "course.tts_fallback": "Ovozli tushuntirish vaqtincha mavjud emas — dars subtitr bilan davom etmoqda.",
   "nav.archive": "Arxiv baza",
   "dash.all_months": "Barcha oylar",
   "pdf.ocr_btn": "Matn tahlili",
@@ -655,5 +657,16 @@
   "employees.needs_approval": "Xodim qo‘shish uchun ega ruxsati talab qilinadi",
   "firms.allow_add_emp": "Xodim qo‘shishga ruxsat",
   "firms.approve": "Tasdiqlash",
-  "firms.reject": "Rad etish"
+  "firms.reject": "Rad etish",
+  "firms.manage_employees": "Xodimlarni boshqarish",
+  "firms.employees_btn": "Xodimlar",
+  "firms.delete_company": "Kompaniyani o‘chirish",
+  "firms.delete_company_short": "O‘chirish",
+  "firms.delete_company_confirm": "«{name}» kompaniyasini va unga tegishli barcha ma’lumotlarni ({count} xodim, mijozlar, savdolar, fayllar) butunlay o‘chirishni tasdiqlaysizmi? Bu amalni ortga qaytarib bo‘lmaydi.",
+  "firms.delete_employee": "Xodimni o‘chirish",
+  "firms.delete_employee_confirm": "«{name}» ({login}) xodimini tizimdan butunlay o‘chirishni tasdiqlaysizmi?",
+  "firms.no_employees": "Bu kompaniyada hozircha xodim yo‘q.",
+  "firms.company_deleted": "Kompaniya va uning barcha ma’lumotlari o‘chirildi.",
+  "firms.employee_deleted": "Xodim muvaffaqiyatli o‘chirildi.",
+  "common.loading": "Yuklanmoqda..."
 }
