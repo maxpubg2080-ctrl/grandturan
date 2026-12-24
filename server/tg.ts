@@ -1,6 +1,8 @@
 import express from 'express';
 import { db, nowIso } from './db';
 import { handleBotCallback, handleBotTextMessage } from './bot';
+import { chatWithAssistant } from './ai';
+import { parseAccountingNote } from '../src/shared/parser';
 
 async function tgApi(token: string, method: string, body: Record<string, unknown>) {
   try {
@@ -80,7 +82,54 @@ export async function tgHandleUpdate(firmaId: number, update: any): Promise<void
     return;
   }
 
+  if (text === '/stop' || text === '/ai off') {
+    db.prepare('INSERT OR REPLACE INTO sozlamalar (firma_id, kalit, qiymat) VALUES (?, ?, ?)').run(firmaId, `ai_off_${user.id}`, '1');
+    await tgSend(token, chatId, "⏸ <b>Grand Turan CRM AI to'xtatildi.</b>\nQayta yoqish: /ai on");
+    return;
+  }
+
+  if (text === '/ai' || text === '/ai on') {
+    db.prepare('DELETE FROM sozlamalar WHERE firma_id = ? AND kalit = ?').run(firmaId, `ai_off_${user.id}`);
+    await tgSend(token, chatId, '▶️ <b>AI yoqildi.</b> Erkin savollaringizga javob beraman.\nTo\'xtatish: /stop');
+    return;
+  }
+
   saveInbox(firmaId, user.id, chatId, tgName, text, 'mijoz');
+
+  const isCommand = text.startsWith('/');
+  const isNote = !isCommand && Boolean(parseAccountingNote(text));
+  if (!isCommand && !isNote) {
+    const off = db.prepare('SELECT 1 FROM sozlamalar WHERE firma_id = ? AND kalit = ?').get(firmaId, `ai_off_${user.id}`);
+    if (off) {
+      await tgSend(token, chatId, "⏸ AI to'xtatilgan. Yoqish: /ai on");
+      return;
+    }
+    try {
+      const conv = db.prepare("SELECT id FROM suhbatlar WHERE firma_id = ? AND tashqi_id = ? AND kanal = 'tg'").get(firmaId, chatId) as any;
+      const hist = conv
+        ? (db.prepare('SELECT kim, matn FROM xabarlar WHERE firma_id = ? AND suhbat_id = ? ORDER BY id DESC LIMIT 8').all(firmaId, conv.id) as any[])
+        : [];
+      const messages = hist.reverse().map((m) => ({
+        role: (m.kim === 'bot' ? 'assistant' : 'user') as 'user' | 'assistant',
+        text: String(m.matn || ''),
+      }));
+      const ai = await chatWithAssistant({
+        firmaId,
+        userRole: user.rol,
+        userName: user.ism,
+        locale: (user.til || 'uz') as any,
+        messages,
+        mode: 'auto',
+      } as any);
+      const out = ai && ai.ok ? '🤖 <i>Grand Turan CRM AI</i>\n\n' + ai.text + "\n\n<i>/stop — AI to'xtatish</i>" : '⚠️ AI javob bera olmadi: ' + String((ai && ai.error) || '');
+      saveInbox(firmaId, user.id, chatId, tgName, out, 'bot');
+      await tgSend(token, chatId, out);
+    } catch (e) {
+      await tgSend(token, chatId, '⚠️ ' + String((e as Error).message || e).slice(0, 150));
+    }
+    return;
+  }
+
   try {
     const res = await handleBotTextMessage({
       firmaId,
