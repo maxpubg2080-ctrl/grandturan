@@ -1,31 +1,44 @@
 #!/usr/bin/env python3
-"""Grand Turan CRM yordamchi skript.
+"""Grand Turan CRM tahlilchisi.
 
-  tozala   - bot / kanal / o'z-o'ziga chatlarni bazadan o'chiradi
-  hisobot  - kunlik hisobotni Telegram'ga yuboradi (AI token: 0)
+  tahlil.py tozala        - bot/kanal chatlarini o'chiradi
+  tahlil.py hisobot       - AI tahlil + kunlik hisobotni Telegram'ga yuboradi
+  tahlil.py hisobot --dry - faqat ekranga chiqaradi
 """
 import json
+import re
 import sqlite3
 import sys
 import urllib.request
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
+ZONE = ZoneInfo('Asia/Tashkent')
+DRY = '--dry' in sys.argv
+MODEL = 'deepseek/deepseek-v3.2'
+MAX_CHAT = 20
+MAX_XABAR = 6
 
 
-def env(k, d=''):
+def envs():
+    d = {}
     for p in [HERE / '.env', HERE.parent / '.env']:
         try:
             if not p.exists():
                 continue
             for line in p.read_text(encoding='utf-8', errors='ignore').splitlines():
                 line = line.strip()
-                if line.startswith(k + '='):
-                    return line.split('=', 1)[1].strip().strip('"').strip("'")
+                if '=' in line and not line.startswith('#'):
+                    k, v = line.split('=', 1)
+                    d[k.strip()] = v.strip().strip('"').strip("'")
         except Exception:
             pass
     return d
+
+
+ENV = envs()
 
 
 def dbp():
@@ -35,140 +48,177 @@ def dbp():
     raise SystemExit('XATO: gtcrm.db topilmadi')
 
 
-FIRMA = int(env('UB_FIRMA', '1') or 1)
-
-
 def con():
     c = sqlite3.connect(dbp(), timeout=20)
     c.row_factory = sqlite3.Row
     return c
 
 
+def or_key():
+    for k, v in ENV.items():
+        if v and (('OPENROUTER' in k or k in ('OR_KEY', 'OR_API_KEY')) and 'KEY' in k):
+            return v
+    return ''
+
+
+def or_model():
+    return ENV.get('OR_MODEL_SMART') or ENV.get('OR_MODEL') or MODEL
+
+
+def ai(prompt):
+    key = or_key()
+    if not key:
+        return None
+    body = json.dumps({
+        'model': or_model(),
+        'temperature': 0.2,
+        'max_tokens': 900,
+        'messages': [
+            {'role': 'system', 'content': 'Sen Grand Turan sayyohlik agentligi CRM tahlilchisisan. '
+                                         'Faqat JSON qaytar, boshqa matn yozma.'},
+            {'role': 'user', 'content': prompt},
+        ],
+    }).encode()
+    req = urllib.request.Request('https://openrouter.ai/api/v1/chat/completions',
+                                data=body,
+                                headers={'Authorization': 'Bearer ' + key,
+                                         'Content-Type': 'application/json'})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            d = json.loads(r.read().decode())
+        return d['choices'][0]['message']['content']
+    except Exception as e:
+        print('AI xato:', e)
+        return None
+
+
 def tg_send(token, chat, text):
-    data = json.dumps({'chat_id': chat, 'text': text,
+    body = json.dumps({'chat_id': chat, 'text': text[:4000],
                        'disable_web_page_preview': True}).encode()
     req = urllib.request.Request(f'https://api.telegram.org/bot{token}/sendMessage',
-                                data=data,
-                                headers={'Content-Type': 'application/json'})
+                                data=body, headers={'Content-Type': 'application/json'})
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=25) as r:
             return json.loads(r.read().decode()).get('ok', False)
     except Exception as e:
-        print('XATO yuborish:', e)
+        print('TG xato:', e)
         return False
 
 
 def cmd_tozala():
     c = con()
-    rows = c.execute(
-        "SELECT id, ism FROM suhbatlar WHERE firma_id=? AND ("
-        "lower(ism) LIKE '%bot%' OR ism IN ('BotFather','Men','Telegram','GrandTuran'))",
-        (FIRMA,)).fetchall()
-    if not rows:
-        print('Tozalanadigan chat yoq.')
-        return
+    rows = c.execute("SELECT id, ism FROM suhbatlar WHERE lower(ism) LIKE '%bot%' "
+                     "OR ism IN ('BotFather','Men','Telegram','GrandTuran')").fetchall()
     for r in rows:
         c.execute('DELETE FROM xabarlar WHERE suhbat_id=?', (r['id'],))
         c.execute('DELETE FROM suhbatlar WHERE id=?', (r['id'],))
         print('OCHIRILDI:', r['id'], '|', r['ism'])
     c.commit()
-    n = c.execute('SELECT COUNT(*) n FROM suhbatlar WHERE firma_id=?', (FIRMA,)).fetchone()['n']
+    n = c.execute('SELECT COUNT(*) n FROM suhbatlar').fetchone()['n']
     c.close()
-    print(f'TAYYOR. Qoldi: {n} ta suhbat.')
+    print('TAYYOR. Qoldi:', n)
 
 
-def sana_ustuni(c):
-    try:
-        cols = [r['name'] for r in c.execute('PRAGMA table_info(aviabiletlar)').fetchall()]
-    except Exception:
-        return None
-    for want in ('sana', 'uchish_sana', 'reys_sana', 'date', 'departure'):
-        if want in cols:
-            return want
-    for col in cols:
-        if 'sana' in col or 'date' in col:
-            return col
-    return None
+def shortlist(c, firma):
+    """Oxirgi 7 kunda faol, javob kutilayotgan chatlar."""
+    rows = c.execute(
+        "SELECT id, ism, oxirgi_vaqt, oqilmagan FROM suhbatlar "
+        "WHERE firma_id=? AND oxirgi_vaqt > datetime('now','-7 days') "
+        "AND lower(COALESCE(ism,'')) NOT LIKE '%bot%' "
+        "ORDER BY oqilmagan DESC, oxirgi_vaqt DESC LIMIT ?", (firma, MAX_CHAT)).fetchall()
+    out = []
+    for r in rows:
+        ms = c.execute("SELECT kim, matn FROM xabarlar WHERE suhbat_id=? "
+                       "AND TRIM(COALESCE(matn,''))<>'' ORDER BY id DESC LIMIT ?",
+                       (r['id'], MAX_XABAR)).fetchall()
+        if not ms:
+            continue
+        ms = list(reversed(ms))
+        last = ms[-1]['kim']
+        if last != 'mijoz':
+            continue
+        txt = ' / '.join(f"{'MIJOZ' if m['kim'] == 'mijoz' else 'MEN'}: {(m['matn'] or '').strip()[:90]}"
+                         for m in ms)
+        out.append({'id': r['id'], 'ism': r['ism'] or '', 'vaqt': (r['oxirgi_vaqt'] or '')[:16],
+                    'txt': txt})
+    return out
+
+
+def prompt(tor):
+    lines = []
+    for i, t in enumerate(tor, 1):
+        lines.append(f"{i}. {t['ism']} | {t['vaqt']}\n   {t['txt']}")
+    return (
+        "Quyida mijozlar bilan Telegram suhbatlar bor. Har birini tahlil qil.\n\n"
+        + "\n".join(lines) +
+        "\n\nQuyidagi JSON sxemada javob ber (boshqa matn yoq):\n"
+        '{"narx":[{"ism":"","izoh":"nima so\'radi, qancha narx"}],'
+        '"tayyor":[{"ism":"","izoh":"qachon, qayerga uchmoqchi"}],'
+        '"rad":[{"ism":"","izoh":"sababi"}],'
+        '"jim":[{"ism":"","izoh":"necha kun javob yoq, nima kerak"}],'
+        '"tavsiya":"bugun eng muhim 2-3 ish, qisqa"}\n'
+        "Faqat haqiqiy mijoz niyatini yoz. 'rahmat', 'salom', emoji kabi bo'sh xabarlarni jim ro'yxatiga qo'sh."
+    )
+
+
+def format_ai(d):
+    L = [f"🤖 AI tahlil — {datetime.now(ZONE).strftime('%d.%m %H:%M')}", '']
+    bolim = [('narx', '💰 Narx / taklif kutmoqda'),
+             ('tayyor', '✈️ Uchishga tayyor'),
+             ('rad', '⛔ Rad etdi'),
+             ('jim', '😴 Jim qoldi')]
+    bor = False
+    for key, nom in bolim:
+        items = d.get(key) or []
+        if not items:
+            continue
+        bor = True
+        L.append(f'{nom} ({len(items)})')
+        for it in items[:6]:
+            ism = (it.get('ism') or '')[:28]
+            izoh = (it.get('izoh') or '')[:70]
+            L.append(f' · {ism} — {izoh}')
+        L.append('')
+    if not bor:
+        L.append("Bugun e'tibor talab qiladigan chat topilmadi.")
+    tav = (d.get('tavsiya') or '').strip()
+    if tav:
+        L.append('📌 ' + tav[:400])
+    return '\n'.join(L)
 
 
 def cmd_hisobot():
     c = con()
-
-    def q(s, p=()):
-        return c.execute(s, p).fetchall()
-
-    kutil = q("SELECT ism, oxirgi_matn, oxirgi_vaqt FROM suhbatlar "
-              "WHERE firma_id=? AND oxirgi_vaqt < datetime('now','-2 hours') "
-              "AND (SELECT kim FROM xabarlar WHERE suhbat_id=suhbatlar.id "
-              "ORDER BY id DESC LIMIT 1)='mijoz' "
-              "ORDER BY oxirgi_vaqt LIMIT 12", (FIRMA,))
-
-    jim = q("SELECT ism, oqilmagan FROM suhbatlar WHERE firma_id=? AND oqilmagan>0 "
-            "ORDER BY oqilmagan DESC LIMIT 10", (FIRMA,))
-
-    rad = q("SELECT s.ism, x.matn FROM xabarlar x JOIN suhbatlar s ON s.id=x.suhbat_id "
-            "WHERE x.firma_id=? AND x.kim='mijoz' "
-            "AND (lower(x.matn) LIKE '%kerak emas%' OR lower(x.matn) LIKE '%qimmat%' "
-            "OR lower(x.matn) LIKE '%rad et%' OR lower(x.matn) LIKE '%kerakmas%') "
-            "ORDER BY x.id DESC LIMIT 8", (FIRMA,))
-
-    bugun = q("SELECT COUNT(*) n FROM suhbatlar WHERE firma_id=? "
-              "AND date(oxirgi_vaqt)=date('now')", (FIRMA,))[0]['n']
-    jami = q("SELECT COUNT(*) n FROM suhbatlar WHERE firma_id=?", (FIRMA,))[0]['n']
-    yangi = q("SELECT COUNT(*) n FROM xabarlar WHERE firma_id=? AND kim='mijoz' "
-              "AND date(vaqt)=date('now')", (FIRMA,))[0]['n']
-
-    reys = []
-    col = sana_ustuni(c)
-    if col:
-        try:
-            reys = q(f"SELECT * FROM aviabiletlar WHERE firma_id=? "
-                     f"AND date({col}) BETWEEN date('now') AND date('now','+7 days') "
-                     f"LIMIT 10", (FIRMA,))
-        except Exception as e:
-            print('reys xato:', e)
-
-    L = [f'📊 Grand Turan CRM — {datetime.now().strftime("%d.%m.%Y %H:%M")}', '']
-    L.append(f'Suhbatlar: {jami} | Bugun faol: {bugun} | Bugun mijozdan: {yangi} xabar')
-    L.append('')
-    L.append(f"🔴 Javob kutilmoqda (2 soatdan ko'p): {len(kutil)}")
-    for r in kutil[:8]:
-        L.append(f"  · {r['ism']} — {(r['oxirgi_matn'] or '')[:45]}")
-    if jim:
-        L.append('')
-        L.append(f"🟡 O'qilmagan xabar: {len(jim)} chat")
-        for r in jim[:6]:
-            L.append(f"  · {r['ism']} — {r['oqilmagan']} ta")
-    if rad:
-        L.append('')
-        L.append(f"🚫 Rad etishga o'xshash: {len(rad)}")
-        for r in rad[:5]:
-            L.append(f"  · {r['ism']}: {(r['matn'] or '')[:40]}")
-    if reys:
-        L.append('')
-        L.append(f'✈️ Reysga yaqin (7 kun): {len(reys)}')
-        for r in reys[:8]:
-            d = dict(r)
-            nom = d.get('ism') or d.get('mijoz') or d.get('fio') or ''
-            L.append(f"  · {nom} — {d.get(col) or ''}")
-    L.append('')
-    L.append('Batafsil: grandturancrm.com/suhbatlar')
-    text = '\n'.join(L)
-
-    f = q("SELECT bot_token FROM firmalar WHERE id=?", (FIRMA,))
-    token = (f[0]['bot_token'] if f else '') or env('BOT_TOKEN', '')
-    staff = q("SELECT tg_chat FROM users WHERE firma_id=? AND tg_chat IS NOT NULL "
-              "AND tg_chat<>''", (FIRMA,))
-    if not token or not staff:
-        print('DIQQAT: token yoki xodim tg_chat yoq. Hisobot:\n')
-        print(text)
-        c.close()
-        return
-    ok = 0
-    for s in staff:
-        if tg_send(token, s['tg_chat'], text):
-            ok += 1
-    print(f'HISOBOT yuborildi: {ok}/{len(staff)} xodimga')
+    firmalar = c.execute('SELECT id, nom, bot_token FROM firmalar').fetchall()
+    for f in firmalar:
+        firma = f['id']
+        tor = shortlist(c, firma)
+        if not tor:
+            print('firma', firma, 'uchun chat yoq')
+            continue
+        raw = ai(prompt(tor))
+        if raw:
+            raw = re.sub(r'^```[a-z]*|```$', '', raw.strip()).strip()
+            try:
+                text = format_ai(json.loads(raw))
+            except Exception as e:
+                print('JSON xato:', e)
+                text = None
+        else:
+            text = None
+        if not text:
+            L = [f"📊 Hisobot — {datetime.now(ZONE).strftime('%d.%m %H:%M')} (AI yoq)", '']
+            for t in tor[:12]:
+                L.append(f"· {t['ism']} — {(t['txt'].split(' / ')[-1])[:60]}")
+            text = '\n'.join(L)
+        if DRY:
+            print(text)
+            continue
+        staff = c.execute("SELECT tg_chat FROM users WHERE firma_id=? AND tg_chat IS NOT NULL "
+                          "AND tg_chat<>''", (firma,)).fetchall()
+        for s in staff:
+            tg_send(f['bot_token'], s['tg_chat'], text)
+        print('hisobot yuborildi: firma', firma, 'xodim', len(staff))
     c.close()
 
 
