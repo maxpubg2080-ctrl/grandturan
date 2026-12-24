@@ -5,9 +5,10 @@
   eslat.py --dry   - faqat ko'rsatish (hech narsa yuborilmaydi)
 """
 import asyncio
+import re
 import sqlite3
 import sys
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -44,31 +45,64 @@ def con():
     return c
 
 
+def norm(s):
+    """Faqat harf va raqam qoldiradi, kichik harfga o'giradi."""
+    return re.sub(r'[^0-9a-z]', '', (s or '').lower())
+
+
+def digits(s):
+    return re.sub(r'[^0-9]', '', s or '')
+
+
 def matn(r):
-    sev = (r['qayderdan'] or '').strip()
-    dst = (r['qayerga'] or '').strip()
-    yo = f'{sev} - {dst}' if sev or dst else (r['reys'] or '')
-    sana = (r['uchish_vaqt'] or '')[:16]
-    return (f"Assalomu alaykum, {r['yolovchi']}!\n\n"
+    d = dict(r)
+    sev = (d.get('qayerdan') or '').strip()
+    dst = (d.get('qayerga') or '').strip()
+    yo = f'{sev} - {dst}' if (sev or dst) else (d.get('reys') or '')
+    sana = (d.get('uchish_vaqt') or '')[:16]
+    return (f"Assalomu alaykum, {d.get('yulovchi')}!\n\n"
             f"✈️ Eslatma: sizning {yo} reysingiz ertaga — {sana}.\n"
-            f"Reys: {r['reys'] or ''}\n\n"
+            f"Reys: {d.get('reys') or ''}\n\n"
             f"Yaxshi yo'l tilaymiz! 🌍\nGrand Turan")
 
 
-def peer_top(c, firma, yolovchi):
-    """Reys egasini chat bilan bog'lash: avval mijozlar.telegram, keyin suhbatlar.ism."""
-    ism = (yolovchi or '').strip()
-    if not ism:
+def chatlar(c, firma):
+    rows = c.execute("SELECT id, ism, tashqi_id FROM suhbatlar WHERE firma_id=? "
+                     "AND tashqi_id IS NOT NULL AND tashqi_id<>''", (firma,)).fetchall()
+    return [{'id': r['id'], 'ism': r['ism'] or '', 'peer': r['tashqi_id'],
+             'n': norm(r['ism'])} for r in rows]
+
+
+def mijozlar(c, firma):
+    rows = c.execute("SELECT ism, telefon, telegram FROM mijozlar WHERE firma_id=?",
+                     (firma,)).fetchall()
+    return [{'ism': r['ism'] or '', 'tel': digits(r['telefon']),
+             'tg': (r['telegram'] or '').strip(), 'n': norm(r['ism'])} for r in rows]
+
+
+def peer_top(chat_list, mijoz_list, yulovchi, telefon=''):
+    """1) aniq mos  2) qism mos  3) telefon mos."""
+    n = norm(yulovchi)
+    tel = digits(telefon)
+    if not n and not tel:
         return None
-    m = c.execute("SELECT telegram FROM mijozlar WHERE firma_id=? AND telegram IS NOT NULL "
-                  "AND telegram<>'' AND lower(ism)=lower(?) LIMIT 1", (firma, ism)).fetchone()
-    if m and m['telegram']:
-        t = m['telegram'].strip()
-        return ('tg', t if t.startswith('@') else '@' + t.lstrip('@'))
-    s = c.execute("SELECT tashqi_id FROM suhbatlar WHERE firma_id=? AND lower(trim(ism))=lower(?) "
-                  "ORDER BY id DESC LIMIT 1", (firma, ism)).fetchone()
-    if s and s['tashqi_id']:
-        return ('id', s['tashqi_id'])
+    if n:
+        for ch in chat_list:
+            if ch['n'] == n:
+                return ('id', ch['peer'])
+    for m in mijoz_list:
+        if m['tg'] and ((n and m['n'] == n) or (tel and m['tel'] and m['tel'][-9:] == tel[-9:])):
+            t = m['tg']
+            return ('tg', t if t.startswith('@') else '@' + t.lstrip('@'))
+    if n and len(n) >= 4:
+        for ch in chat_list:
+            if n in ch['n'] or (len(ch['n']) >= 4 and ch['n'] in n):
+                return ('id', ch['peer'])
+    if tel and len(tel) >= 9:
+        for m in mijoz_list:
+            if m['tel'] and m['tel'][-9:] == tel[-9:] and m['tg']:
+                t = m['tg']
+                return ('tg', t if t.startswith('@') else '@' + t.lstrip('@'))
     return None
 
 
@@ -81,35 +115,39 @@ async def main():
         raise SystemExit('XATO: .env da TG_API_ID / TG_API_HASH yoq')
 
     c = con()
-    bugun = datetime.now(ZONE).strftime('%Y-%m-%d')
-    print(f'ESLAT (dry={DRY}) {bugun}', flush=True)
+    ertasiga = (datetime.now(ZONE) + timedelta(days=1)).strftime('%Y-%m-%d')
+    print(f'ESLAT (dry={DRY}) ertaga={ertasiga}', flush=True)
 
     reyslar = c.execute(
-        "SELECT * FROM aviabiletlar WHERE date(uchish_vaqt)=date('now','+1 day') "
-        "AND lower(COALESCE(holat,'')) NOT LIKE '%bekor%'").fetchall()
+        "SELECT * FROM aviabiletlar WHERE substr(uchish_vaqt,1,10)=? "
+        "AND lower(COALESCE(holat,'')) NOT LIKE '%bekor%'", (ertasiga,)).fetchall()
     print('ertangi reyslar:', len(reyslar), flush=True)
 
+    cache = {}
     clientlar = {}
 
     async def cl(user):
-        key = user
-        if key in clientlar:
-            return clientlar[key]
+        if user in clientlar:
+            return clientlar[user]
         p = SESS / f"{env('UB_FIRMA', '1') or 1}_{user}"
-        cl_ = TelegramClient(str(p), api_id, api_hash)
-        await cl_.connect()
-        clientlar[key] = cl_ if await cl_.is_user_authorized() else None
-        return clientlar[key]
+        k = TelegramClient(str(p), api_id, api_hash)
+        await k.connect()
+        clientlar[user] = k if await k.is_user_authorized() else None
+        return clientlar[user]
 
     ok = 0
     for r in reyslar:
         key = f"uchish:{r['id']}"
-        bor = c.execute('SELECT 1 FROM eslatmalar WHERE dedupe_key=?', (key,)).fetchone()
-        if bor:
+        if c.execute('SELECT 1 FROM eslatmalar WHERE dedupe_key=?', (key,)).fetchone():
             continue
-        p = peer_top(c, r['firma_id'], r['yolovchi'])
+        firma = r['firma_id']
+        if firma not in cache:
+            cache[firma] = (chatlar(c, firma), mijozlar(c, firma))
+        chat_list, mijoz_list = cache[firma]
+        d = dict(r)
+        p = peer_top(chat_list, mijoz_list, d.get('yulovchi'), d.get('pasport') and '')
         if not p:
-            print('chat topilmadi:', r['yolovchi'], flush=True)
+            print('chat topilmadi:', d.get('yulovchi'), flush=True)
             continue
         user = r['masul_id'] or int(env('UB_USER', '1') or 1)
         k = await cl(user)
@@ -118,21 +156,21 @@ async def main():
             continue
         text = matn(r)
         if DRY:
-            print('---', r['yolovchi'], p, '\n', text, flush=True)
+            print('---', d.get('yulovchi'), '->', p, '\n', text, flush=True)
             continue
         try:
             await k.send_message(int(p[1]) if p[0] == 'id' else p[1], text)
             c.execute("INSERT INTO eslatmalar (firma_id, savdo_id, mijoz_id, tur, yuborilish, "
                       "kanal, holat, matn, dedupe_key, yuborilgan_vaqt) "
                       "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                      (r['firma_id'], None, None, 'uchish', bugun, 'telegram', 'yuborildi',
+                      (firma, None, None, 'uchish', ertasiga, 'telegram', 'yuborildi',
                        text, key, datetime.now(ZONE).strftime('%Y-%m-%d %H:%M:%S')))
             c.commit()
             ok += 1
-            print('YUBORILDI:', r['yolovchi'], flush=True)
+            print('YUBORILDI:', d.get('yulovchi'), flush=True)
             await asyncio.sleep(2)
         except Exception as e:
-            print('XATO:', r['yolovchi'], e, flush=True)
+            print('XATO:', d.get('yulovchi'), e, flush=True)
 
     for k in clientlar.values():
         if k:
