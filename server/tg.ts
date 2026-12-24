@@ -21,6 +21,20 @@ export function tgSend(token: string, chatId: string, text: string, extra: Recor
   return tgApi(token, 'sendMessage', { chat_id: chatId, text, parse_mode: 'HTML', ...extra });
 }
 
+export function tgSendPlain(token: string, chatId: string, text: string) {
+  return tgApi(token, 'sendMessage', { chat_id: chatId, text });
+}
+
+async function ensurePin(token: string, firmaId: number, chatId: string) {
+  const key = `pin_${chatId}`;
+  const row = db.prepare('SELECT qiymat FROM sozlamalar WHERE firma_id = ? AND kalit = ?').get(firmaId, key) as any;
+  if (row) return;
+  const r = (await tgSend(token, chatId, "🤖 <b>Grand Turan CRM AI</b> bu suhbatda faol.\nTo'xtatish: /stop")) as any;
+  const mid = r && r.result && r.result.message_id;
+  if (mid) await tgApi(token, 'pinChatMessage', { chat_id: chatId, message_id: mid, disable_notification: true });
+  db.prepare('INSERT OR REPLACE INTO sozlamalar (firma_id, kalit, qiymat) VALUES (?, ?, ?)').run(firmaId, key, String(mid || '1'));
+}
+
 function findUser(firmaId: number, chatId: string) {
   return db.prepare('SELECT id, ism, rol, til FROM users WHERE tg_chat = ? AND firma_id = ?').get(chatId, firmaId) as any;
 }
@@ -84,6 +98,8 @@ export async function tgHandleUpdate(firmaId: number, update: any): Promise<void
 
   if (text === '/stop' || text === '/ai off') {
     db.prepare('INSERT OR REPLACE INTO sozlamalar (firma_id, kalit, qiymat) VALUES (?, ?, ?)').run(firmaId, `ai_off_${user.id}`, '1');
+    db.prepare('DELETE FROM sozlamalar WHERE firma_id = ? AND kalit = ?').run(firmaId, `pin_${chatId}`);
+    await tgApi(token, 'unpinChatMessage', { chat_id: chatId });
     await tgSend(token, chatId, "⏸ <b>Grand Turan CRM AI to'xtatildi.</b>\nQayta yoqish: /ai on");
     return;
   }
@@ -121,9 +137,10 @@ export async function tgHandleUpdate(firmaId: number, update: any): Promise<void
         messages,
         mode: 'auto',
       } as any);
-      const out = ai && ai.ok ? '🤖 <i>Grand Turan CRM AI</i>\n\n' + ai.text + "\n\n<i>/stop — AI to'xtatish</i>" : '⚠️ AI javob bera olmadi: ' + String((ai && ai.error) || '');
+      const out = ai && ai.ok ? '🤖 Grand Turan CRM AI:\n\n' + String(ai.text || '').trim() : '⚠️ AI javob bera olmadi: ' + String((ai && ai.error) || '');
       saveInbox(firmaId, user.id, chatId, tgName, out, 'bot');
-      await tgSend(token, chatId, out);
+      await ensurePin(token, firmaId, chatId);
+      await tgSendPlain(token, chatId, out);
     } catch (e) {
       await tgSend(token, chatId, '⚠️ ' + String((e as Error).message || e).slice(0, 150));
     }
