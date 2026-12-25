@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Send, Sparkles, Star, UserPlus } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Bot, Lock, Send, Sparkles, Star, UserPlus, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { SegmentedTabs } from '../components/UI';
 import { fmtDateTime } from '../shared/i18n-core';
@@ -13,6 +13,7 @@ interface ChatRow {
   oqilmagan: number;
   mijoz_id: number | null;
   masul_nom: string;
+  tg_phone?: string;
 }
 
 interface MessageRow {
@@ -28,42 +29,87 @@ interface MessageRow {
 const CHANNEL_LABEL: Record<string, string> = { tg: 'TG', ig: 'IG', wa: 'WA' };
 
 export function InboxPage() {
-  const { t, apiFetch, showToast, readOnly } = useApp();
+  const { t, user, apiFetch, showToast, readOnly, refreshAuth } = useApp();
   const [channel, setChannel] = useState('all');
   const [chats, setChats] = useState<ChatRow[]>([]);
+  const [loadingChats, setLoadingChats] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [reply, setReply] = useState('');
   const [aiSuggestions, setAiSuggestions] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
+  const [reportBusy, setReportBusy] = useState(false);
+  const [aiReport, setAiReport] = useState<{ text: string; sentToBot: boolean; chatCount: number } | null>(null);
+  const [phoneInput, setPhoneInput] = useState('');
+  const [linkingPhone, setLinkingPhone] = useState(false);
 
-  const loadChats = useCallback(async () => {
+  const chatSeqRef = useRef(0);
+  const msgSeqRef = useRef(0);
+  const myTgPhone = String(user?.telegram_raqam || '').trim();
+
+  const loadChats = useCallback(async (opts?: { keepSelection?: boolean }) => {
+    const seq = ++chatSeqRef.current;
+    setLoadingChats(true);
     try {
       const rows = await apiFetch<ChatRow[]>(`/api/chats?kanal=${channel}`);
+      if (seq !== chatSeqRef.current) return;
       setChats(rows);
-      if (rows.length > 0 && !selectedId) setSelectedId(rows[0].id);
+      setSelectedId((prev) => {
+        if (opts?.keepSelection && prev && rows.some((r) => r.id === prev)) return prev;
+        return rows.length > 0 ? rows[0].id : null;
+      });
     } catch {
       // ignore
+    } finally {
+      if (seq === chatSeqRef.current) setLoadingChats(false);
     }
-  }, [apiFetch, channel, selectedId]);
+  }, [apiFetch, channel]);
 
   const loadMessages = useCallback(async (id: number) => {
+    const seq = ++msgSeqRef.current;
     try {
       const data = await apiFetch<{ chat: ChatRow; messages: MessageRow[] }>(`/api/chats/${id}/messages`);
+      if (seq !== msgSeqRef.current) return;
       setMessages(data.messages);
       setChats((prev) => prev.map((c) => (c.id === id ? { ...c, oqilmagan: 0 } : c)));
     } catch {
-      // ignore
+      if (seq === msgSeqRef.current) setMessages([]);
     }
   }, [apiFetch]);
 
   useEffect(() => {
-    loadChats();
+    setAiSuggestions('');
+    setMessages([]);
+    loadChats({ keepSelection: false });
   }, [loadChats]);
 
   useEffect(() => {
-    if (selectedId) loadMessages(selectedId);
+    if (selectedId) {
+      loadMessages(selectedId);
+    } else {
+      setMessages([]);
+    }
   }, [selectedId, loadMessages]);
+
+  const linkPersonalPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!phoneInput.trim()) return;
+    setLinkingPhone(true);
+    try {
+      await apiFetch('/api/integrations/my-telegram', {
+        method: 'POST',
+        body: JSON.stringify({ phone: phoneInput.trim() }),
+      });
+      setPhoneInput('');
+      await refreshAuth();
+      showToast(t('inbox.phone_linked_ok'));
+      loadChats({ keepSelection: true });
+    } catch (err) {
+      showToast(err instanceof Error ? t(err.message) : t('errors.server'));
+    } finally {
+      setLinkingPhone(false);
+    }
+  };
 
   const activeChat = chats.find((c) => c.id === selectedId) || null;
 
@@ -78,7 +124,7 @@ export function InboxPage() {
       setReply('');
       setAiSuggestions('');
       loadMessages(selectedId);
-      loadChats();
+      loadChats({ keepSelection: true });
     } catch (err) {
       showToast(err instanceof Error ? t(err.message) : t('errors.server'));
     }
@@ -116,12 +162,33 @@ export function InboxPage() {
     }
   };
 
+  const runAiReport = async () => {
+    setReportBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; text: string; chatCount: number; sentToBot: boolean }>('/api/ai/tahrir-hisobot', {
+        method: 'POST',
+      });
+      setAiReport({ text: res.text, sentToBot: res.sentToBot, chatCount: res.chatCount });
+      if (res.chatCount === 0) {
+        showToast(t('inbox.ai_report_empty'));
+      } else if (res.sentToBot) {
+        showToast(t('inbox.ai_report_sent'));
+      } else {
+        showToast(t('inbox.ai_report_preview'));
+      }
+    } catch {
+      showToast(t('settings.ai_unavailable'));
+    } finally {
+      setReportBusy(false);
+    }
+  };
+
   const convertToClient = async () => {
     if (!selectedId) return;
     try {
       await apiFetch(`/api/chats/${selectedId}/convert`, { method: 'POST' });
       showToast(t('common.saved'));
-      loadChats();
+      loadChats({ keepSelection: true });
     } catch {
       showToast(t('errors.server'));
     }
@@ -140,12 +207,82 @@ export function InboxPage() {
             { value: 'wa', label: t('inbox.channel_wa') },
           ]}
         />
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={reportBusy}
+            onClick={runAiReport}
+            className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-60"
+          >
+            <Bot size={13} className="text-[var(--accent)]" />
+            <span>{reportBusy ? t('common.loading') : t('inbox.ai_report_btn')}</span>
+          </button>
+          <div className="inline-flex items-center gap-1.5 text-xs text-[var(--text-muted)] px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)]">
+            <Lock size={12} className="text-[var(--accent)]" />
+            <span>
+              {t('inbox.private_scope_label')}: <strong className="text-[var(--text)]">{user?.login}</strong>
+              {myTgPhone ? <span className="font-mono-num ml-1.5 text-[var(--text-secondary)]">· {myTgPhone}</span> : null}
+            </span>
+          </div>
+        </div>
       </div>
+
+      {aiReport && (
+        <div className="gt-card p-4 border-[var(--accent-border)] space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
+              <Bot size={14} className="text-[var(--accent)]" />
+              <span>
+                {aiReport.chatCount === 0
+                  ? t('inbox.ai_report_empty')
+                  : aiReport.sentToBot
+                  ? t('inbox.ai_report_sent')
+                  : t('inbox.ai_report_preview')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAiReport(null)}
+              aria-label={t('common.close')}
+              className="p-1 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <div className="text-xs leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap max-h-60 overflow-y-auto bg-[var(--surface-subtle)] border border-[var(--border)] rounded-[var(--radius-sm)] p-3">
+            {aiReport.text}
+          </div>
+        </div>
+      )}
+
+      {!myTgPhone && (channel === 'tg' || channel === 'all') && (
+        <div className="gt-card p-4 border-[var(--accent-border)] flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="text-xs font-bold text-[var(--text)]">{t('inbox.no_tg_linked_title')}</div>
+            <div className="text-[11px] text-[var(--text-muted)] max-w-2xl">{t('inbox.no_tg_linked_desc')}</div>
+          </div>
+          <form onSubmit={linkPersonalPhone} className="flex items-center gap-2 shrink-0">
+            <input
+              type="tel"
+              value={phoneInput}
+              onChange={(e) => setPhoneInput(e.target.value)}
+              placeholder={t('inbox.link_phone_placeholder')}
+              aria-label={t('integ.my_phone_label')}
+              className="gt-input px-3 py-1.5 text-xs font-mono-num w-44"
+            />
+            <button type="submit" disabled={linkingPhone || !phoneInput.trim()} className="gt-btn-primary px-3.5 py-1.5 text-xs cursor-pointer">
+              {t('inbox.link_phone_btn')}
+            </button>
+          </form>
+        </div>
+      )}
 
       <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[540px]">
         {/* Left pane: thread list */}
         <div className="border-r border-[var(--border)] flex flex-col max-h-[600px] overflow-y-auto">
-          {chats.length === 0 ? (
+          {loadingChats && chats.length === 0 ? (
+            <div className="p-6 text-xs text-[var(--text-muted)] text-center">{t('common.loading')}</div>
+          ) : chats.length === 0 ? (
             <div className="p-6 text-xs text-[var(--text-muted)] text-center">{t('common.empty')}</div>
           ) : (
             chats.map((c) => {

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Grand Turan CRM <-> Telegram bridge (ko'p akkauntli userbot).
+"""Grand Turan CRM <-> Telegram bridge (ko'p akkauntli, qat'iy izolyatsiyali userbot).
 
   sessions/ ichidagi HAR BIR {firma}_{user}.session uchun alohida klient:
-    - CRM da yozilgan xabar -> o'sha xodimning nomidan mijozga ketadi
-    - Mijoz javobi -> darhol CRM bazasiga tushadi
+    - firma = 0 -> Platform Owner (ega, users.firma_id IS NULL)
+    - CRM da yozilgan xabar -> FAQAT o'sha xodimning o'z akkauntidan mijozga ketadi
+    - Mijoz javobi -> FAQAT o'sha xodimning o'z suhbatlariga (masul_id + tg_phone) tushadi
+    - Telegram xizmat xabarlari (777000 login kod), botlar va o'z-o'ziga yozilgan chatlar saqlanmaydi
 Token sarfi: 0.
 """
 import asyncio
@@ -16,6 +18,7 @@ from zoneinfo import ZoneInfo
 HERE = Path(__file__).resolve().parent
 SESS = HERE / 'sessions'
 ZONE = ZoneInfo('Asia/Tashkent')
+SERVICE_PEERS = {777000, 42777}
 
 
 def env(k, d=''):
@@ -43,10 +46,27 @@ def now():
     return datetime.now(ZONE).strftime('%Y-%m-%d %H:%M:%S')
 
 
+def norm_phone(raw):
+    digits = re.sub(r'\D', '', str(raw or ''))
+    if not digits:
+        return ''
+    return '+' + digits
+
+
 def con():
     c = sqlite3.connect(dbp(), timeout=20)
     c.row_factory = sqlite3.Row
     return c
+
+
+def ensure_tg_phone_col():
+    c = con()
+    try:
+        c.execute("ALTER TABLE suhbatlar ADD COLUMN tg_phone TEXT DEFAULT ''")
+        c.commit()
+    except Exception:
+        pass
+    c.close()
 
 
 def sessions():
@@ -60,80 +80,134 @@ def sessions():
     return out
 
 
-def base_fayl(firma):
-    return HERE / f'outbox_base_{firma}.txt'
+def base_fayl(firma, user):
+    return HERE / f'outbox_base_{firma}_{user}.txt'
 
 
-def baseline(firma):
-    f = base_fayl(firma)
+def baseline(firma, user):
+    f = base_fayl(firma, user)
     if f.exists():
         try:
             return int(f.read_text().strip() or 0)
         except Exception:
             pass
     c = con()
-    m = int(c.execute('SELECT COALESCE(MAX(id),0) m FROM xabarlar WHERE firma_id=?',
-                      (firma,)).fetchone()['m'])
+    if firma == 0:
+        m = int(c.execute(
+            'SELECT COALESCE(MAX(x.id),0) m FROM xabarlar x '
+            'JOIN suhbatlar s ON s.id = x.suhbat_id WHERE s.masul_id=?',
+            (user,)
+        ).fetchone()['m'])
+    else:
+        m = int(c.execute(
+            'SELECT COALESCE(MAX(x.id),0) m FROM xabarlar x '
+            'JOIN suhbatlar s ON s.id = x.suhbat_id WHERE s.firma_id=? AND s.masul_id=?',
+            (firma, user)
+        ).fetchone()['m'])
     c.close()
     f.write_text(str(m))
     return m
 
 
-def save_in(firma, user, peer, name, text, dt):
+def save_in(firma, user, tg_phone, peer, name, text, dt):
+    if int(peer) in SERVICE_PEERS:
+        return
     c = con()
-    s = c.execute('SELECT id FROM suhbatlar WHERE firma_id=? AND tashqi_id=?',
-                  (firma, str(peer))).fetchone()
+    # Strict per-user isolation: match BOTH (firma_id, masul_id, tashqi_id)
+    if firma == 0:
+        s = c.execute(
+            "SELECT id FROM suhbatlar WHERE masul_id=? AND tashqi_id=? AND kanal='tg'",
+            (user, str(peer))
+        ).fetchone()
+    else:
+        s = c.execute(
+            "SELECT id FROM suhbatlar WHERE firma_id=? AND masul_id=? AND tashqi_id=? AND kanal='tg'",
+            (firma, user, str(peer))
+        ).fetchone()
     if s:
         sid = s['id']
-        c.execute('UPDATE suhbatlar SET oxirgi_matn=?, oxirgi_vaqt=?, '
-                  'oqilmagan=COALESCE(oqilmagan,0)+1 WHERE id=?', (text[:300], dt, sid))
+        c.execute(
+            "UPDATE suhbatlar SET oxirgi_matn=?, oxirgi_vaqt=?, tg_phone=?, "
+            "oqilmagan=COALESCE(oqilmagan,0)+1 WHERE id=? AND masul_id=?",
+            (text[:300], dt, tg_phone, sid, user)
+        )
     else:
-        cur = c.execute('INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, '
-                        'oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, yaratilgan) '
-                        'VALUES (?,?,?,?,?,?,?,?,1,?)',
-                        (firma, user, 'tg', str(peer), name, text[:300], dt, dt, dt))
+        store_firma = firma
+        if firma == 0:
+            row = c.execute('SELECT COALESCE(firma_id, 0) fid FROM users WHERE id=?', (user,)).fetchone()
+            store_firma = int(row['fid']) if row else 0
+        cur = c.execute(
+            "INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, "
+            "oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, tg_phone, yaratilgan) "
+            "VALUES (?,?,?,?,?,?,?,?,1,?,?)",
+            (store_firma, user, 'tg', str(peer), name, text[:300], dt, dt, tg_phone, dt)
+        )
         sid = cur.lastrowid
-    c.execute('INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) '
-              'VALUES (?,?,?,?,1,?,?)', (firma, sid, 'mijoz', text[:2000], dt, 'tg'))
+    c.execute(
+        "INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) "
+        "VALUES (?,?,?,?,1,?,?)",
+        (firma, sid, 'mijoz', text[:2000], dt, 'tg')
+    )
     c.commit()
     c.close()
 
 
-async def sender(firma, clients, bases):
+async def sender(firma, user, cl, bases):
+    key = (firma, user)
     while True:
         try:
             c = con()
-            rows = c.execute(
-                "SELECT x.id, x.matn, s.tashqi_id, s.masul_id FROM xabarlar x "
-                "JOIN suhbatlar s ON s.id = x.suhbat_id "
-                "WHERE x.firma_id=? AND x.id>? AND x.kim IN ('bot','xodim') "
-                "AND COALESCE(x.yuborilgan,0)<>2 AND TRIM(COALESCE(x.matn,''))<>'' "
-                "ORDER BY x.id LIMIT 20", (firma, bases[firma])).fetchall()
+            if firma == 0:
+                rows = c.execute(
+                    "SELECT x.id, x.matn, s.tashqi_id, s.masul_id FROM xabarlar x "
+                    "JOIN suhbatlar s ON s.id = x.suhbat_id "
+                    "WHERE s.masul_id=? AND s.kanal='tg' AND x.id>? "
+                    "AND x.kim IN ('bot','xodim') "
+                    "AND COALESCE(x.yuborilgan,0)<>2 AND TRIM(COALESCE(x.matn,''))<>'' "
+                    "ORDER BY x.id LIMIT 20",
+                    (user, bases[key])
+                ).fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT x.id, x.matn, s.tashqi_id, s.masul_id FROM xabarlar x "
+                    "JOIN suhbatlar s ON s.id = x.suhbat_id "
+                    "WHERE s.firma_id=? AND s.masul_id=? AND s.kanal='tg' AND x.id>? "
+                    "AND x.kim IN ('bot','xodim') "
+                    "AND COALESCE(x.yuborilgan,0)<>2 AND TRIM(COALESCE(x.matn,''))<>'' "
+                    "ORDER BY x.id LIMIT 20",
+                    (firma, user, bases[key])
+                ).fetchall()
             for r in rows:
-                k = clients.get((firma, r['masul_id']))
-                if k is None:
-                    k = next((v for (f, _), v in clients.items() if f == firma), None)
+                peer_raw = str(r['tashqi_id'] or '').strip()
+                # Skip non-numeric external IDs (e.g. bot workbench messages)
+                if not re.match(r'^-?\d+$', peer_raw):
+                    c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                    bases[key] = int(r['id'])
+                    base_fayl(firma, user).write_text(str(bases[key]))
+                    c.commit()
+                    continue
                 try:
-                    if k is not None:
-                        await k.send_message(int(r['tashqi_id']), r['matn'])
-                        print(f'[{firma}] YUBORILDI ->', r['tashqi_id'], r['matn'][:40], flush=True)
-                        await asyncio.sleep(1.2)
+                    # Strictly send ONLY from this exact user's own session (no cross-user fallback!)
+                    await cl.send_message(int(peer_raw), r['matn'])
+                    print(f'[{firma}/{user}] YUBORILDI ->', peer_raw, r['matn'][:40], flush=True)
                     c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                    await asyncio.sleep(1.2)
                 except Exception as e:
-                    print(f'[{firma}] XATO yuborish', r['id'], e, flush=True)
+                    print(f'[{firma}/{user}] XATO yuborish', r['id'], e, flush=True)
                     c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
-                bases[firma] = int(r['id'])
-                base_fayl(firma).write_text(str(bases[firma]))
+                bases[key] = int(r['id'])
+                base_fayl(firma, user).write_text(str(bases[key]))
                 c.commit()
             c.close()
         except Exception as e:
-            print('XATO outbox:', e, flush=True)
+            print(f'[{firma}/{user}] XATO outbox:', e, flush=True)
         await asyncio.sleep(3)
 
 
 async def main():
     from telethon import TelegramClient, events
 
+    ensure_tg_phone_col()
     api_id = int(env('TG_API_ID', '0') or 0)
     api_hash = env('TG_API_HASH', '')
     if not api_id or not api_hash:
@@ -153,13 +227,36 @@ async def main():
             print(f'[{firma}/{user}] sessiya yaroqsiz — otkazib yuborildi', flush=True)
             continue
         me = await cl.get_me()
+        my_phone = norm_phone(getattr(me, 'phone', ''))
         clients[(firma, user)] = cl
-        print(f'[{firma}/{user}] ulandi: {me.first_name} (@{me.username})', flush=True)
 
-        def make_handler(f, u):
+        # Keep user's telegram_raqam aligned with the real authenticated Telegram session phone
+        if my_phone:
+            try:
+                c = con()
+                p9 = re.sub(r'\D', '', my_phone)[-9:]
+                other = c.execute(
+                    "SELECT id, telegram_raqam FROM users WHERE id != ?", (user,)
+                ).fetchall()
+                conflict = any(re.sub(r'\D', '', str(o['telegram_raqam'] or ''))[-9:] == p9 for o in other if p9)
+                if not conflict:
+                    c.execute(
+                        "UPDATE users SET telegram_raqam=? WHERE id=?",
+                        (my_phone, user)
+                    )
+                    c.commit()
+                c.close()
+            except Exception:
+                pass
+
+        print(f'[{firma}/{user}] ulandi: {me.first_name} (@{me.username}) tel:{my_phone}', flush=True)
+
+        def make_handler(f, u, ph):
             async def _h(event):
                 try:
                     if not event.is_private:
+                        return
+                    if int(event.chat_id) in SERVICE_PEERS:
                         return
                     snd = await event.get_sender()
                     if getattr(snd, 'bot', False) or getattr(snd, 'is_self', False):
@@ -171,20 +268,20 @@ async def main():
                                                   getattr(snd, 'last_name', None)]))
                     if not name:
                         name = getattr(snd, 'username', '') or str(event.chat_id)
-                    save_in(f, u, event.chat_id, name, txt, now())
+                    save_in(f, u, ph, event.chat_id, name, txt, now())
                     print(f'[{f}/{u}] KELDI <-', name, txt[:40], flush=True)
                 except Exception as e:
-                    print('XATO kirish:', e, flush=True)
+                    print(f'[{f}/{u}] XATO kirish:', e, flush=True)
             return _h
 
-        cl.add_event_handler(make_handler(firma, user), events.NewMessage(incoming=True))
+        cl.add_event_handler(make_handler(firma, user, my_phone), events.NewMessage(incoming=True))
 
     if not clients:
         raise SystemExit('XATO: hech bir sessiya ishlamadi')
 
-    for firma in {f for f, _ in clients}:
-        bases[firma] = baseline(firma)
-        tasks.append(asyncio.create_task(sender(firma, clients, bases)))
+    for (firma, user), cl in clients.items():
+        bases[(firma, user)] = baseline(firma, user)
+        tasks.append(asyncio.create_task(sender(firma, user, cl, bases)))
 
     print('BRIDGE tayyor. akkauntlar:', len(clients), flush=True)
     await asyncio.gather(*tasks, *(c.run_until_disconnected() for c in clients.values()))

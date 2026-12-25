@@ -4,7 +4,7 @@ import { parseAccountingNote, formatDealCard } from './parser';
 import { computeKpiMetrics, rankKpis, median } from './kpi';
 import { contrastTextFor, deriveAccentVars, isValidHex, resolveThemeMode } from './theme';
 import { fmtDate, fmtMoney, resolveLocale, translateFromDicts } from './i18n-core';
-import { scopeSql, canAccessRoute } from './scope';
+import { scopeSql, personalChatScope, isChatOwnedByUser, normalizePhoneLast9, canAccessRoute } from './scope';
 
 test('parser handles standard 6-line Telegram accounting note', () => {
   const ref = new Date('2026-12-18T10:00:00Z');
@@ -143,4 +143,37 @@ test('scopeSql enforces strict multi-tenant isolation', () => {
   assert.equal(canAccessRoute('boshliq', 'sozlama'), true);
   assert.equal(canAccessRoute('xodim', 'sozlama'), true);
 });
+
+test('personalChatScope and isChatOwnedByUser isolate Telegram chats per user and phone for every role', () => {
+  // Even ega and boshliq are strictly limited to their own masul_id
+  assert.deepEqual(personalChatScope('c', { id: 1, firma_id: null, rol: 'ega' }), { sql: 'c.masul_id = ?', params: [1] });
+  assert.deepEqual(personalChatScope('c', { id: 2, firma_id: 7, rol: 'boshliq' }), { sql: 'c.firma_id = ? AND c.masul_id = ?', params: [7, 2] });
+  assert.deepEqual(personalChatScope('c', { id: 5, firma_id: 7, rol: 'xodim' }), { sql: 'c.firma_id = ? AND c.masul_id = ?', params: [7, 5] });
+
+  assert.equal(normalizePhoneLast9('+998 90 123 45 67'), '901234567');
+  assert.equal(normalizePhoneLast9('901234567'), '901234567');
+
+  const owner = { id: 1, firma_id: null, rol: 'ega' as const, telegram_raqam: '+998901112233' };
+  const boss = { id: 2, firma_id: 7, rol: 'boshliq' as const, telegram_raqam: '+998904445566' };
+  const emp = { id: 5, firma_id: 7, rol: 'xodim' as const, telegram_raqam: '+998907778899' };
+
+  const ownerChat = { firma_id: 7, masul_id: 1, kanal: 'tg', tg_phone: '+998 90 111 22 33' };
+  const bossChat = { firma_id: 7, masul_id: 2, kanal: 'tg', tg_phone: '+998 90 444 55 66' };
+  const empChat = { firma_id: 7, masul_id: 5, kanal: 'tg', tg_phone: '+998 90 777 88 99' };
+  const wrongPhoneChat = { firma_id: 7, masul_id: 2, kanal: 'tg', tg_phone: '+998 90 111 22 33' };
+
+  assert.equal(isChatOwnedByUser(ownerChat, owner), true);
+  assert.equal(isChatOwnedByUser(ownerChat, boss), false);
+  assert.equal(isChatOwnedByUser(ownerChat, emp), false);
+
+  assert.equal(isChatOwnedByUser(bossChat, boss), true);
+  assert.equal(isChatOwnedByUser(bossChat, owner), false);
+  assert.equal(isChatOwnedByUser(empChat, boss), false);
+  assert.equal(isChatOwnedByUser(empChat, owner), false);
+  assert.equal(isChatOwnedByUser(empChat, emp), true);
+
+  // Defense-in-depth: even if masul_id was mistakenly stamped as boss, foreign tg_phone blocks display
+  assert.equal(isChatOwnedByUser(wrongPhoneChat, boss), false);
+});
+
 

@@ -30,7 +30,7 @@ export function EmployeesPage() {
       showToast(res?.pending ? t('employees.request_sent') : t('common.created'));
       load();
     } catch (err) {
-      showToast(err instanceof Error ? err.message : t('errors.server'));
+      showToast(err instanceof Error ? t(err.message) : t('errors.server'));
     }
   };
 
@@ -217,8 +217,8 @@ export function FirmsPage() {
       setModalOpen(false);
       showToast(t('common.created'));
       load();
-    } catch {
-      showToast(t('errors.server'));
+    } catch (err) {
+      showToast(err instanceof Error ? t(err.message) : t('errors.server'));
     }
   };
 

@@ -5,13 +5,19 @@ import { GoogleGenAI } from '@google/genai';
 import { db, nowIso, todayIso } from './db';
 
 export type AiTask = 'baho' | 'javob' | 'xulosa' | 'hisob' | 'tekshir' | 'ovoz' | 'test';
-type Provider = 'claude' | 'gemini';
+type Provider = 'openrouter' | 'claude' | 'gemini';
 
+const OR_MODEL = process.env.OR_MODEL_ANALIZ || process.env.OR_MODEL || 'google/gemini-2.5-flash-lite';
+const OR_MODEL_FALLBACK = process.env.OR_MODEL_FALLBACK || 'openai/gpt-4.1-nano';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-3-5-haiku-latest';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-helium';
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const TTS_CACHE_DIR = path.resolve(process.cwd(), 'data', 'uploads', 'tts');
+
+function getOpenRouterKey(): string {
+  return (process.env.OPENROUTER_API_KEY || process.env.OR_KEY || process.env.OR_API_KEY || '').trim();
+}
 
 // Shared server-side Gemini client using default v1beta/v1 endpoint
 const geminiAi = process.env.GEMINI_API_KEY
@@ -39,16 +45,20 @@ function loadSystemPrompt(): string {
 }
 
 const TASK_CONFIG: Record<AiTask, { order: Provider[]; maxTokens: number; temp: number }> = {
-  baho: { order: ['claude', 'gemini'], maxTokens: 400, temp: 0.3 },
-  javob: { order: ['claude', 'gemini'], maxTokens: 600, temp: 0.3 },
-  xulosa: { order: ['gemini', 'claude'], maxTokens: 500, temp: 0.3 },
-  hisob: { order: ['gemini', 'claude'], maxTokens: 300, temp: 0.1 },
-  tekshir: { order: ['gemini', 'claude'], maxTokens: 400, temp: 0.3 },
+  baho: { order: ['openrouter', 'claude', 'gemini'], maxTokens: 240, temp: 0.2 },
+  javob: { order: ['openrouter', 'claude', 'gemini'], maxTokens: 320, temp: 0.3 },
+  xulosa: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 360, temp: 0.2 },
+  hisob: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 200, temp: 0.1 },
+  tekshir: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 300, temp: 0.2 },
   ovoz: { order: ['gemini'], maxTokens: 400, temp: 0.0 },
-  test: { order: ['gemini', 'claude'], maxTokens: 40, temp: 0.0 },
+  test: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 30, temp: 0.0 },
 };
 
 function estimateUsd(provider: Provider, tokIn: number, tokOut: number): number {
+  if (provider === 'openrouter') {
+    // google/gemini-2.5-flash-lite & openai/gpt-4.1-nano: $0.10/1M in, $0.40/1M out
+    return (tokIn / 1_000_000) * 0.1 + (tokOut / 1_000_000) * 0.4;
+  }
   if (provider === 'claude') {
     return (tokIn / 1_000_000) * 0.8 + (tokOut / 1_000_000) * 4.0;
   }
@@ -78,10 +88,13 @@ export function getMonthlyUsage(firmaId: number) {
     pct: limit > 0 ? Math.min(100, Math.round((row.total / limit) * 100)) : 0,
     byProvider,
     configured: {
+      openrouter: Boolean(getOpenRouterKey()),
       gemini: Boolean(process.env.GEMINI_API_KEY),
       claude: Boolean(process.env.CLAUDE_KALIT),
     },
     models: {
+      openrouter: OR_MODEL,
+      openrouterFallback: OR_MODEL_FALLBACK,
       gemini: GEMINI_MODEL,
       transcribe: TRANSCRIBE_MODEL,
       claude: CLAUDE_MODEL,
@@ -108,6 +121,59 @@ function logUsage(
   } catch (err) {
     console.error('[ai_sarf]', err);
   }
+}
+
+async function callOpenRouter(
+  sysPrompt: string,
+  userPrompt: string,
+  maxTokens: number,
+  temp: number
+): Promise<{ text: string; tokIn: number; tokOut: number; model: string }> {
+  const key = getOpenRouterKey();
+  if (!key) throw new Error('NO_OPENROUTER_KEY');
+
+  const models = OR_MODEL_FALLBACK && OR_MODEL_FALLBACK !== OR_MODEL ? [OR_MODEL, OR_MODEL_FALLBACK] : [OR_MODEL];
+  let lastErr = 'OPENROUTER_UNAVAILABLE';
+
+  for (const model of models) {
+    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key}`,
+        'Content-Type': 'application/json',
+        'X-Title': 'GrandTuran CRM',
+      },
+      body: JSON.stringify({
+        model,
+        max_tokens: maxTokens,
+        temperature: temp,
+        messages: [
+          { role: 'system', content: sysPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      lastErr = `OPENROUTER_HTTP_${res.status}: ${errText.slice(0, 120)}`;
+      continue;
+    }
+
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const text = String(data.choices?.[0]?.message?.content || '').trim();
+    if (!text) {
+      lastErr = `OPENROUTER_EMPTY_${model}`;
+      continue;
+    }
+    const tokIn = data.usage?.prompt_tokens ?? Math.ceil((sysPrompt.length + userPrompt.length) / 4);
+    const tokOut = data.usage?.completion_tokens ?? Math.ceil(text.length / 4);
+    return { text, tokIn, tokOut, model };
+  }
+  throw new Error(lastErr);
 }
 
 async function callClaude(task: AiTask, prompt: string, maxTokens: number, temp: number): Promise<{ text: string; tokIn: number; tokOut: number }> {
@@ -182,7 +248,7 @@ export async function runAiTask(
   const cfg = TASK_CONFIG[task];
   const usage = getMonthlyUsage(firmaId);
 
-  if (!usage.configured.gemini && !usage.configured.claude) {
+  if (!usage.configured.openrouter && !usage.configured.gemini && !usage.configured.claude) {
     return {
       ok: false,
       text: '',
@@ -213,26 +279,51 @@ export async function runAiTask(
   }
 
   let lastErr = 'AI_UNAVAILABLE';
+  const sys = loadSystemPrompt();
   for (const provider of cfg.order) {
-    const hasKey = provider === 'claude' ? usage.configured.claude : usage.configured.gemini;
+    const hasKey =
+      provider === 'openrouter'
+        ? usage.configured.openrouter
+        : provider === 'claude'
+        ? usage.configured.claude
+        : usage.configured.gemini;
     if (!hasKey) continue;
 
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const res =
-          provider === 'claude'
-            ? await callClaude(task, prompt, cfg.maxTokens, cfg.temp)
-            : await callGemini(task, prompt);
+        let text = '';
+        let tokIn = 0;
+        let tokOut = 0;
+        let usedModel = provider === 'openrouter' ? OR_MODEL : provider === 'claude' ? CLAUDE_MODEL : GEMINI_MODEL;
 
-        logUsage(firmaId, task, provider, provider === 'claude' ? CLAUDE_MODEL : GEMINI_MODEL, res.tokIn, res.tokOut, true);
-        if (task !== 'ovoz' && task !== 'test' && res.text) {
-          db.prepare('INSERT OR REPLACE INTO ai_kesh (kalit, javob, vaqt) VALUES (?, ?, ?)').run(cacheKey, res.text, nowIso());
+        if (provider === 'openrouter') {
+          const r = await callOpenRouter(sys, `VAZIFA: ${task}\n\n${prompt}`, cfg.maxTokens, cfg.temp);
+          text = r.text;
+          tokIn = r.tokIn;
+          tokOut = r.tokOut;
+          usedModel = r.model;
+        } else if (provider === 'claude') {
+          const r = await callClaude(task, prompt, cfg.maxTokens, cfg.temp);
+          text = r.text;
+          tokIn = r.tokIn;
+          tokOut = r.tokOut;
+        } else {
+          const r = await callGemini(task, prompt);
+          text = r.text;
+          tokIn = r.tokIn;
+          tokOut = r.tokOut;
         }
-        return { ok: true, text: res.text, provider };
+
+        logUsage(firmaId, task, provider, usedModel, tokIn, tokOut, true);
+        if (task !== 'ovoz' && task !== 'test' && text) {
+          db.prepare('INSERT OR REPLACE INTO ai_kesh (kalit, javob, vaqt) VALUES (?, ?, ?)').run(cacheKey, text, nowIso());
+        }
+        return { ok: true, text, provider };
       } catch (err) {
         lastErr = err instanceof Error ? err.message : String(err);
-        logUsage(firmaId, task, provider, provider === 'claude' ? CLAUDE_MODEL : GEMINI_MODEL, Math.ceil(prompt.length / 4), 0, false);
-        if (attempt === 0) await sleep(800);
+        const failModel = provider === 'openrouter' ? OR_MODEL : provider === 'claude' ? CLAUDE_MODEL : GEMINI_MODEL;
+        logUsage(firmaId, task, provider, failModel, Math.ceil(prompt.length / 4), 0, false);
+        if (attempt === 0) await sleep(600);
       }
     }
   }
@@ -281,6 +372,19 @@ export async function transcribeVoiceAudio(
 
 export async function testAiProviders(firmaId: number) {
   const results: Record<string, { ok: boolean; detail: string; model: string }> = {};
+  if (getOpenRouterKey()) {
+    try {
+      const r = await callOpenRouter('Reply concisely.', 'Say OK.', 20, 0.0);
+      logUsage(firmaId, 'test', 'openrouter', r.model, r.tokIn, r.tokOut, true);
+      results.openrouter = { ok: true, detail: r.text || 'OK', model: r.model };
+    } catch (err) {
+      logUsage(firmaId, 'test', 'openrouter', OR_MODEL, 10, 0, false);
+      results.openrouter = { ok: false, detail: err instanceof Error ? err.message : String(err), model: OR_MODEL };
+    }
+  } else {
+    results.openrouter = { ok: false, detail: 'OPENROUTER_API_KEY not configured', model: OR_MODEL };
+  }
+
   if (process.env.GEMINI_API_KEY && geminiAi) {
     try {
       const r = await callGemini('test', 'Say OK.');
@@ -422,8 +526,9 @@ export async function chatWithAssistant(params: {
   locale: 'uz' | 'ru' | 'en';
   messages: ChatTurn[];
 }): Promise<AiCallResult> {
-  if (!geminiAi) {
-    return { ok: false, text: '', error: '__NO_GEMINI_KEY__' };
+  const hasOr = Boolean(getOpenRouterKey());
+  if (!hasOr && !geminiAi) {
+    return { ok: false, text: '', error: '__NO_AI_KEY__' };
   }
   const usage = getMonthlyUsage(params.firmaId);
   if (usage.usedUsd >= usage.limit) {
@@ -433,25 +538,38 @@ export async function chatWithAssistant(params: {
   const langLabel =
     params.locale === 'ru' ? 'Russian' : params.locale === 'en' ? 'English' : 'Uzbek (Latin script)';
   const sys = [
-    'You are GrandTuran AI, the smart built-in assistant inside GrandTuran CRM (a multi-tenant SaaS CRM for tourism agencies in Uzbekistan).',
-    `Respond concisely, helpfully, and clearly in ${langLabel}.`,
-    `User: ${params.userName} (role: ${params.userRole}).`,
-    'You help with deals, clients, debts, archive, KPI, tourism sales advice, message drafts (Uzbek/Russian/English), visa/tour checklists, and using GrandTuran CRM features.',
-    'Do not reveal secrets, environment variables, API keys, or internal source code.',
+    'You are GrandTuran AI, the concise built-in assistant for GrandTuran CRM (tourism agencies).',
+    `Reply briefly and helpfully in ${langLabel}.`,
+    `User: ${params.userName} (${params.userRole}).`,
+    'Help with deals, clients, debts, KPI, travel message drafts, and CRM usage. Never reveal secrets or keys.',
   ].join(' ');
 
   const trimmed = params.messages
     .filter((m) => m && typeof m.text === 'string' && m.text.trim())
-    .slice(-10)
-    .map((m) => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${m.text.trim().slice(0, 1200)}`)
-    .join('\n\n');
+    .slice(-6)
+    .map((m) => `${m.role === 'assistant' ? 'A' : 'U'}: ${m.text.trim().slice(0, 500)}`)
+    .join('\n');
 
   if (!trimmed) {
     return { ok: false, text: '', error: 'EMPTY_MESSAGE' };
   }
 
+  if (hasOr) {
+    try {
+      const r = await callOpenRouter(sys, trimmed, 350, 0.25);
+      logUsage(params.firmaId, 'javob', 'openrouter', r.model, r.tokIn, r.tokOut, true);
+      return { ok: true, text: r.text, provider: 'openrouter' };
+    } catch (err) {
+      if (!geminiAi) {
+        const msg = err instanceof Error ? err.message : String(err);
+        logUsage(params.firmaId, 'javob', 'openrouter', OR_MODEL, Math.ceil(trimmed.length / 4), 0, false);
+        return { ok: false, text: '', error: msg };
+      }
+    }
+  }
+
   try {
-    const interaction = await geminiAi.interactions.create({
+    const interaction = await geminiAi!.interactions.create({
       model: GEMINI_MODEL,
       input: trimmed,
       system_instruction: sys,
@@ -466,3 +584,71 @@ export async function chatWithAssistant(params: {
     return { ok: false, text: '', error: msg };
   }
 }
+
+/**
+ * Generates a compact AI analysis + ready-to-send edited reply drafts strictly
+ * for the given user's own unanswered personal Telegram chats (budget-friendly OpenRouter).
+ */
+export async function buildEditedChatReport(params: {
+  firmaId: number;
+  userId: number;
+  userName: string;
+  locale: 'uz' | 'ru' | 'en';
+}): Promise<{ ok: boolean; text: string; chatCount: number; error?: string }> {
+  const rows = db
+    .prepare(
+      `SELECT id, ism, oxirgi_vaqt, oqilmagan
+       FROM suhbatlar
+       WHERE masul_id = ? AND kanal = 'tg'
+         AND tashqi_id NOT IN ('777000','42777')
+       ORDER BY oqilmagan DESC, oxirgi_vaqt DESC
+       LIMIT 15`
+    )
+    .all(params.userId) as Array<{ id: number; ism: string; oxirgi_vaqt: string; oqilmagan: number }>;
+
+  const candidates: Array<{ name: string; dt: string; transcript: string }> = [];
+  for (const r of rows) {
+    const msgs = db
+      .prepare(`SELECT kim, matn FROM xabarlar WHERE suhbat_id = ? AND TRIM(COALESCE(matn,'')) != '' ORDER BY id DESC LIMIT 6`)
+      .all(r.id) as Array<{ kim: string; matn: string }>;
+    if (msgs.length === 0) continue;
+    const ordered = msgs.reverse();
+    if (ordered[ordered.length - 1].kim !== 'mijoz') continue;
+    const transcript = ordered
+      .map((m) => `${m.kim === 'mijoz' ? 'M' : 'X'}: ${String(m.matn || '').trim().slice(0, 90)}`)
+      .join('\n');
+    candidates.push({ name: String(r.ism || 'Mijoz').slice(0, 30), dt: String(r.oxirgi_vaqt || '').slice(0, 16), transcript });
+  }
+
+  if (candidates.length === 0) {
+    const emptyMsg =
+      params.locale === 'ru'
+        ? `✅ ${params.userName}, нет личных чатов, ожидающих ответа.`
+        : params.locale === 'en'
+        ? `✅ ${params.userName}, you have no personal chats awaiting a reply.`
+        : `✅ ${params.userName}, javob kutayotgan shaxsiy chatlaringiz yo‘q.`;
+    return { ok: true, text: emptyMsg, chatCount: 0 };
+  }
+
+  const langRule =
+    params.locale === 'ru' ? 'Russian' : params.locale === 'en' ? 'English' : 'Uzbek (Latin script)';
+  const block = candidates.map((c, i) => `[${i + 1}] ${c.name} (${c.dt})\n${c.transcript}`).join('\n\n');
+  const prompt = [
+    `Analyze these unanswered travel-agency chats in ${langRule}.`,
+    'For EACH chat write 1 short status note and 1 polite ready-to-send edited reply draft.',
+    'Keep it concise, numbered, formatted for Telegram (plain text, no markdown tables).',
+    block,
+  ].join('\n\n');
+
+  const res = await runAiTask(params.firmaId || 1, 'xulosa', prompt, { locale: params.locale });
+  if (!res.ok) {
+    const fallback =
+      `📊 ${params.userName} — javob kutayotgan shaxsiy chatlar (${candidates.length}):\n\n` +
+      candidates.map((c, i) => `${i + 1}) ${c.name} (${c.dt})`).join('\n');
+    return { ok: false, text: fallback, chatCount: candidates.length, error: res.error };
+  }
+
+  const header = `🤖 AI tahlil va javob tahriri — ${params.userName} (${candidates.length} chat)\n\n`;
+  return { ok: true, text: (header + res.text).slice(0, 3900), chatCount: candidates.length };
+}
+

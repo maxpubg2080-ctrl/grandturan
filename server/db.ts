@@ -236,6 +236,7 @@ export function initDb() {
       kelgan_vaqt TEXT DEFAULT '',
       birinchi_javob_vaqt TEXT DEFAULT '',
       oqilmagan INTEGER DEFAULT 0,
+      tg_phone TEXT DEFAULT '',
       yaratilgan TEXT DEFAULT ''
     );
 
@@ -434,14 +435,39 @@ function runMigrations() {
     `ALTER TABLE firmalar ADD COLUMN pochta_server TEXT DEFAULT 'imap.gmail.com'`,
     `ALTER TABLE firmalar ADD COLUMN xodim_qoshish_ruxsat INTEGER DEFAULT 0`,
     `ALTER TABLE suhbatlar ADD COLUMN kelgan_vaqt TEXT DEFAULT ''`,
+    `ALTER TABLE suhbatlar ADD COLUMN tg_phone TEXT DEFAULT ''`,
+    `ALTER TABLE users ADD COLUMN telegram_raqam TEXT DEFAULT ''`,
     `ALTER TABLE fayllar ADD COLUMN holat TEXT DEFAULT 'yuklangan'`,
     `ALTER TABLE fayllar ADD COLUMN orphaned_at TEXT DEFAULT ''`,
+    `CREATE INDEX IF NOT EXISTS idx_suhbatlar_owner ON suhbatlar(masul_id, kanal, oxirgi_vaqt)`,
+    `CREATE INDEX IF NOT EXISTS idx_suhbatlar_firma_ext ON suhbatlar(firma_id, tashqi_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat_id ON xabarlar(suhbat_id, id)`,
   ];
   for (const sql of safeAlters) {
     try {
       db.exec(sql);
     } catch {
-      // column already exists
+      // column or index already exists
+    }
+  }
+
+  // Safely backfill users.telegram_raqam from telefon where empty and unique (no duplicate phone across accounts)
+  const usersWithoutTgPhone = db
+    .prepare(`SELECT id, telefon FROM users WHERE (telegram_raqam IS NULL OR telegram_raqam = '') AND telefon IS NOT NULL AND telefon != ''`)
+    .all() as Array<{ id: number; telefon: string }>;
+  if (usersWithoutTgPhone.length > 0) {
+    const takenPhones = new Set(
+      (db.prepare(`SELECT telegram_raqam FROM users WHERE telegram_raqam IS NOT NULL AND telegram_raqam != ''`).all() as Array<{ telegram_raqam: string }>)
+        .map((r) => last9Digits(r.telegram_raqam))
+        .filter((p) => p.length >= 9)
+    );
+    const updTg = db.prepare(`UPDATE users SET telegram_raqam = ? WHERE id = ?`);
+    for (const u of usersWithoutTgPhone) {
+      const p9 = last9Digits(u.telefon);
+      if (p9.length >= 9 && !takenPhones.has(p9)) {
+        updTg.run(u.telefon.trim(), u.id);
+        takenPhones.add(p9);
+      }
     }
   }
 

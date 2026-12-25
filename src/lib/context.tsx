@@ -13,6 +13,7 @@ export interface UserProfile {
   rol: Role;
   token: string;
   tg_chat: string;
+  telegram_raqam?: string;
   telefon: string;
   faol: number;
   til: Locale;

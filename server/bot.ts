@@ -506,12 +506,16 @@ export async function handleBotTextMessage(params: {
 
   // Otherwise route to unified client inbox (no AI!)
   const now = nowIso();
+  const senderUser = db
+    .prepare(`SELECT telegram_raqam, telefon FROM users WHERE id = ?`)
+    .get(userId) as { telegram_raqam?: string; telefon?: string } | undefined;
+  const senderPhone = String(senderUser?.telegram_raqam || senderUser?.telefon || '').trim();
   const chatRes = db
     .prepare(
-      `INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, yaratilgan)
-       VALUES (?, ?, 'tg', ?, ?, ?, ?, ?, 1, ?)`
+      `INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, tg_phone, yaratilgan)
+       VALUES (?, ?, 'tg', ?, ?, ?, ?, ?, 1, ?, ?)`
     )
-    .run(firmaId, userId, `tg:bot:${Date.now()}`, userName, trimmed.slice(0, 120), now, now, now);
+    .run(firmaId, userId, `tg:bot:${userId}:${Date.now()}`, userName, trimmed.slice(0, 120), now, now, senderPhone, now);
   const chatId = Number(chatRes.lastInsertRowid);
   db.prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'mijoz', ?, 1, ?, 'tg')`).run(
     firmaId,

@@ -21,11 +21,13 @@ import {
   todayIso,
   UPLOAD_DIR,
 } from './server/db';
-import { analyzeImageText, chatWithAssistant, getMonthlyUsage, runAiTask, synthesizeLessonSpeech, testAiProviders, transcribeVoiceAudio } from './server/ai';
+import { analyzeImageText, buildEditedChatReport, chatWithAssistant, getMonthlyUsage, runAiTask, synthesizeLessonSpeech, testAiProviders, transcribeVoiceAudio } from './server/ai';
 import { generateProposalPdf } from './server/pdf';
 import { buildSampleImportWorkbook, buildStyledWorkbook } from './server/excel';
 import { buildUserKpiSummary, handleBotCallback, handleBotTextMessage, verifyTelegramInitData } from './server/bot';
-import { canAccessRoute, Role, scopeSql } from './src/shared/scope';
+import { tgRouter, tgSendPlain } from './server/tg';
+import { startWatchers } from './server/watch';
+import { canAccessRoute, isChatOwnedByUser, personalChatScope, Role, scopeSql } from './src/shared/scope';
 import { Locale, normalizeLocale } from './src/shared/i18n-core';
 import { rankKpis } from './src/shared/kpi';
 import { isValidHex } from './src/shared/theme';
@@ -62,6 +64,7 @@ interface AuthUser {
   rol: Role;
   token: string;
   tg_chat: string;
+  telegram_raqam: string;
   telefon: string;
   faol: number;
   til: Locale;
@@ -163,12 +166,23 @@ function createSession(req: Request, res: Response, payload: { uid?: number; pen
 function loadUserById(id: number): AuthUser | null {
   const row = db
     .prepare(
-      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telefon, faol, til, mavzu, rang, fon, oylik_maqsad, bonus_foiz
+      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telegram_raqam, telefon, faol, til, mavzu, rang, fon, oylik_maqsad, bonus_foiz
        FROM users WHERE id = ?`
     )
     .get(id) as AuthUser | undefined;
   if (!row || !row.faol) return null;
-  return { ...row, til: normalizeLocale(row.til) };
+  return { ...row, telegram_raqam: String(row.telegram_raqam || ''), til: normalizeLocale(row.til) };
+}
+
+function findTelegramPhoneConflict(phone: string, excludeUserId?: number): { id: number; login: string } | undefined {
+  const p9 = last9Digits(phone);
+  if (p9.length < 9) return undefined;
+  const rows = (
+    excludeUserId
+      ? db.prepare(`SELECT id, login, telegram_raqam, telefon FROM users WHERE id != ?`).all(excludeUserId)
+      : db.prepare(`SELECT id, login, telegram_raqam, telefon FROM users`).all()
+  ) as Array<{ id: number; login: string; telegram_raqam: string; telefon: string }>;
+  return rows.find((u) => last9Digits(u.telegram_raqam) === p9 || last9Digits(u.telefon) === p9);
 }
 
 function loadFirm(firmaId: number | null): FirmRow | null {
@@ -422,6 +436,8 @@ app.get('/api/portal/:token/file/:fileId', (req, res) => {
   if (!abs.startsWith(UPLOAD_DIR) || !fs.existsSync(abs)) return res.status(404).send('Missing file');
   res.download(abs, file.nom);
 });
+
+app.use('/api/tg', tgRouter);
 
 // Instagram & WhatsApp webhooks (§13)
 app.get('/api/instagram/webhook', (req, res) => {
@@ -685,9 +701,11 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   const firm = loadFirm(row.firma_id);
-  const has2faChannel = Boolean(firm?.bot_token || (process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD));
+  const hasEskiz = Boolean(process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD && row.telefon);
+  const hasTgBot = Boolean(firm?.bot_token && row.tg_chat);
+  // Only require 2FA when THIS specific user actually has a working delivery channel
+  const has2faChannel = hasTgBot || hasEskiz;
 
-  // If no 2FA delivery provider (Telegram bot or Eskiz SMS) is configured yet, sign in directly after password verification.
   if (!has2faChannel) {
     const sid = createSession(req, res, { uid: row.id });
     const user = loadUserById(row.id);
@@ -708,6 +726,47 @@ app.post('/api/auth/login', (req, res) => {
     maskedPhone: row.telefon ? `***${row.telefon.slice(-4)}` : '',
   });
 });
+
+let eskizTokenCache: { token: string; exp: number } | null = null;
+async function sendEskizSms(phone: string, message: string): Promise<boolean> {
+  const email = (process.env.ESKIZ_EMAIL || '').trim();
+  const password = (process.env.ESKIZ_PASSWORD || '').trim();
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!email || !password || digits.length < 9) return false;
+  const mobile = digits.length === 9 ? `998${digits}` : digits;
+
+  try {
+    let token = eskizTokenCache && eskizTokenCache.exp > Date.now() ? eskizTokenCache.token : '';
+    if (!token) {
+      const fd = new FormData();
+      fd.append('email', email);
+      fd.append('password', password);
+      const authRes = await fetch('https://notify.eskiz.uz/api/auth/login', { method: 'POST', body: fd });
+      const authData = (await authRes.json().catch(() => null)) as { data?: { token?: string } } | null;
+      token = String(authData?.data?.token || '');
+      if (!token) return false;
+      eskizTokenCache = { token, exp: Date.now() + 20 * 24 * 60 * 60 * 1000 };
+    }
+
+    const smsFd = new FormData();
+    smsFd.append('mobile_phone', mobile);
+    smsFd.append('message', message);
+    smsFd.append('from', process.env.ESKIZ_FROM || '4546');
+    const smsRes = await fetch('https://notify.eskiz.uz/api/message/sms/send', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: smsFd,
+    });
+    if (smsRes.status === 401) {
+      eskizTokenCache = null;
+      return false;
+    }
+    return smsRes.ok;
+  } catch (err) {
+    console.error('[eskiz sms]', err instanceof Error ? err.message : String(err));
+    return false;
+  }
+}
 
 app.post('/api/auth/2fa/send', async (req, res) => {
   const sess = getSession(req);
@@ -731,26 +790,37 @@ app.post('/api/auth/2fa/send', async (req, res) => {
     return res.status(400).json({ error: 'auth.phone_taken' });
   }
 
+  const targetPhone = userLast9 ? user.telefon : String(req.body.phone).trim();
   if (!userLast9) {
-    db.prepare(`UPDATE users SET telefon = ? WHERE id = ?`).run(String(req.body.phone), user.id);
+    db.prepare(`UPDATE users SET telefon = ? WHERE id = ?`).run(targetPhone, user.id);
   }
 
   const code = String(crypto.randomInt(100000, 999999));
   db.prepare(`UPDATE users SET kod = ?, kod_vaqt = ? WHERE id = ?`).run(code, nowIso(), user.id);
 
-  // Send OTP via configured Telegram bot channel if linked (never echo OTP back to client)
+  let tgOk = false;
+  let smsOk = false;
   const firm = loadFirm(user.firma_id);
   if (firm?.bot_token && user.tg_chat) {
-    await fetch(`https://api.telegram.org/bot${firm.bot_token}/sendMessage`, {
+    const r = await fetch(`https://api.telegram.org/bot${firm.bot_token}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         chat_id: user.tg_chat,
-        text: `GrandTuran CRM verification code: ${code}`,
+        text: `GrandTuran CRM tasdiqlash kodi: ${code}`,
       }),
-    }).catch(() => undefined);
+    }).catch(() => null);
+    tgOk = Boolean(r && r.ok);
   }
-  res.json({ sent: true });
+
+  if (!tgOk && process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD) {
+    smsOk = await sendEskizSms(targetPhone, `GrandTuran CRM kodi: ${code}`);
+  }
+
+  if (!tgOk && !smsOk) {
+    return res.status(503).json({ error: 'auth.code_delivery_failed' });
+  }
+  res.json({ sent: true, channel: tgOk ? 'telegram' : 'sms' });
 });
 
 app.post('/api/auth/2fa/verify', (req, res) => {
@@ -843,7 +913,7 @@ app.get('/api/dashboard', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
   const today = todayIso();
   const sScope = scopeSql('s', user);
-  const cScope = scopeSql('c', user);
+  const cScope = personalChatScope('c', user);
   const tScope = scopeSql('t', user);
 
   if (user.rol === 'ega') {
@@ -898,9 +968,10 @@ app.get('/api/dashboard', requireAuth, (req, res) => {
       .get(...sScope.params) as { c: number }
   ).c;
 
-  const unreadChats = (
-    db.prepare(`SELECT COALESCE(SUM(c.oqilmagan), 0) as c FROM suhbatlar c WHERE ${cScope.sql}`).get(...cScope.params) as { c: number }
-  ).c;
+  const unreadChatRows = db
+    .prepare(`SELECT c.id, c.firma_id, c.masul_id, c.kanal, c.tg_phone, c.oqilmagan FROM suhbatlar c WHERE ${cScope.sql} AND c.oqilmagan > 0`)
+    .all(...cScope.params) as Array<{ id: number; firma_id: number; masul_id: number; kanal: string; tg_phone: string; oqilmagan: number }>;
+  const unreadChats = unreadChatRows.filter((c) => isChatOwnedByUser(c, user)).reduce((sum, c) => sum + Number(c.oqilmagan || 0), 0);
 
   const overdueTasks = (
     db
@@ -1069,7 +1140,7 @@ app.get('/api/notifications', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
   const today = todayIso();
   const tScope = scopeSql('t', user);
-  const cScope = scopeSql('c', user);
+  const cScope = personalChatScope('c', user);
   const sScope = scopeSql('s', user);
 
   const overdueTasks = db
@@ -1080,13 +1151,17 @@ app.get('/api/notifications', requireAuth, (req, res) => {
     )
     .all(...tScope.params, today) as Array<{ id: number; matn: string; muddat: string }>;
 
-  const unreadChats = db
-    .prepare(
-      `SELECT c.id, c.ism, c.oxirgi_matn, c.oqilmagan, c.kanal FROM suhbatlar c
-       WHERE ${cScope.sql} AND c.oqilmagan > 0
-       ORDER BY c.oxirgi_vaqt DESC LIMIT 5`
-    )
-    .all(...cScope.params) as Array<{ id: number; ism: string; oxirgi_matn: string; oqilmagan: number; kanal: string }>;
+  const unreadChats = (
+    db
+      .prepare(
+        `SELECT c.id, c.firma_id, c.masul_id, c.tg_phone, c.ism, c.oxirgi_matn, c.oqilmagan, c.kanal FROM suhbatlar c
+         WHERE ${cScope.sql} AND c.oqilmagan > 0
+         ORDER BY c.oxirgi_vaqt DESC LIMIT 20`
+      )
+      .all(...cScope.params) as Array<{ id: number; firma_id: number; masul_id: number; tg_phone: string; ism: string; oxirgi_matn: string; oqilmagan: number; kanal: string }>
+  )
+    .filter((c) => isChatOwnedByUser(c, user))
+    .slice(0, 5);
 
   const debtDeals = db
     .prepare(
@@ -1387,21 +1462,23 @@ app.post('/api/deals/:id/portal/send', requireAuth, requireWriteAllowed, (req, r
 
   const origin = `${req.protocol}://${req.get('host')}`;
   const link = `${origin}/portal/${deal.portal_token}`;
+  const cScope = personalChatScope('', user);
   const chat = db
-    .prepare(`SELECT id FROM suhbatlar WHERE firma_id = ? AND mijoz_id = ? ORDER BY id DESC LIMIT 1`)
-    .get(Number(deal.firma_id), Number(deal.mijoz_id)) as { id: number } | undefined;
+    .prepare(`SELECT id, firma_id, masul_id, kanal, tg_phone FROM suhbatlar WHERE ${cScope.sql} AND mijoz_id = ? ORDER BY id DESC LIMIT 1`)
+    .get(...cScope.params, Number(deal.mijoz_id)) as { id: number; firma_id: number; masul_id: number; kanal: string; tg_phone: string } | undefined;
+  const ownChat = chat && isChatOwnedByUser(chat, user) ? chat : undefined;
 
-  if (chat) {
+  if (ownChat) {
     const now = nowIso();
     db.prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'xodim', ?, 0, ?, 'tg')`).run(
       Number(deal.firma_id),
-      chat.id,
+      ownChat.id,
       `Portal: ${link}`,
       now
     );
-    db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ? WHERE id = ?`).run(`Portal: ${link}`, now, chat.id);
+    db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ? WHERE id = ?`).run(`Portal: ${link}`, now, ownChat.id);
   }
-  res.json({ ok: true, link, sentToChat: Boolean(chat) });
+  res.json({ ok: true, link, sentToChat: Boolean(ownChat) });
 });
 
 // ---------------------------------------------------------------------------
@@ -1451,7 +1528,12 @@ app.get('/api/clients/:id', requireAuth, (req, res) => {
     .all(id, fid);
   const tasks = db.prepare(`SELECT * FROM vazifalar WHERE mijoz_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, fid);
   const files = db.prepare(`SELECT * FROM fayllar WHERE mijoz_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, fid);
-  const chats = db.prepare(`SELECT * FROM suhbatlar WHERE mijoz_id = ? AND firma_id = ? ORDER BY id DESC`).all(id, fid);
+  const chatSc = personalChatScope('', user);
+  const chats = (
+    db
+      .prepare(`SELECT * FROM suhbatlar WHERE mijoz_id = ? AND ${chatSc.sql} ORDER BY id DESC`)
+      .all(id, ...chatSc.params) as Array<{ firma_id: number; masul_id: number; kanal: string; tg_phone: string }>
+  ).filter((c) => isChatOwnedByUser(c, user));
   const checklist = (firm?.hujjat_checklist || "Pasport,Viza,Sug'urta,Shartnoma").split(',').map((s) => s.trim()).filter(Boolean);
 
   res.json({ client, deals, payments, tasks, files, chats, checklist });
@@ -1697,26 +1779,53 @@ app.put('/api/tasks/:id/toggle', requireAuth, requireWriteAllowed, (req, res) =>
 
 app.get('/api/chats', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
-  const sc = scopeSql('c', user);
+  const sc = personalChatScope('c', user);
   const channel = String(req.query.kanal || 'all');
-  let sql = `SELECT c.*, u.ism as masul_nom FROM suhbatlar c LEFT JOIN users u ON u.id = c.masul_id WHERE ${sc.sql}`;
+  const limit = Math.min(200, Math.max(20, Number(req.query.limit) || 120));
+  let sql = `SELECT c.*, u.ism as masul_nom FROM suhbatlar c LEFT JOIN users u ON u.id = c.masul_id WHERE ${sc.sql} AND COALESCE(c.tashqi_id,'') NOT IN ('777000','42777')`;
   const params: Array<string | number> = [...sc.params];
   if (channel !== 'all' && ['tg', 'ig', 'wa'].includes(channel)) {
     sql += ` AND c.kanal = ?`;
     params.push(channel);
   }
-  sql += ` ORDER BY c.oxirgi_vaqt DESC, c.id DESC`;
-  const rows = db.prepare(sql).all(...params);
+  sql += ` ORDER BY c.oxirgi_vaqt DESC, c.id DESC LIMIT ?`;
+  params.push(limit);
+  const rows = (db.prepare(sql).all(...params) as Array<Record<string, unknown>>).filter((c) =>
+    isChatOwnedByUser(
+      {
+        firma_id: c.firma_id as number | null,
+        masul_id: c.masul_id as number | null,
+        kanal: c.kanal as string | null,
+        tg_phone: c.tg_phone as string | null,
+      },
+      user
+    )
+  );
   res.json(rows);
 });
 
 app.get('/api/chats/:id/messages', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
   const id = Number(req.params.id);
-  const sc = scopeSql('c', user);
+  const sc = personalChatScope('c', user);
   const chat = db.prepare(`SELECT c.* FROM suhbatlar c WHERE c.id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
-  if (!chat) return res.status(404).json({ error: 'NOT_FOUND' });
-  db.prepare(`UPDATE suhbatlar SET oqilmagan = 0 WHERE id = ?`).run(id);
+  if (
+    !chat ||
+    !isChatOwnedByUser(
+      {
+        firma_id: chat.firma_id as number | null,
+        masul_id: chat.masul_id as number | null,
+        kanal: chat.kanal as string | null,
+        tg_phone: chat.tg_phone as string | null,
+      },
+      user
+    )
+  ) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+  if (Number(chat.oqilmagan || 0) > 0) {
+    db.prepare(`UPDATE suhbatlar SET oqilmagan = 0 WHERE id = ? AND masul_id = ?`).run(id, user.id);
+  }
   const messages = db.prepare(`SELECT * FROM xabarlar WHERE suhbat_id = ? ORDER BY id ASC`).all(id);
   res.json({ chat: { ...chat, oqilmagan: 0 }, messages });
 });
@@ -1724,9 +1833,22 @@ app.get('/api/chats/:id/messages', requireAuth, (req, res) => {
 app.post('/api/chats/:id/reply', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const id = Number(req.params.id);
-  const sc = scopeSql('', user);
+  const sc = personalChatScope('', user);
   const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
-  if (!chat) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (
+    !chat ||
+    !isChatOwnedByUser(
+      {
+        firma_id: chat.firma_id as number | null,
+        masul_id: chat.masul_id as number | null,
+        kanal: chat.kanal as string | null,
+        tg_phone: chat.tg_phone as string | null,
+      },
+      user
+    )
+  ) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
   const text = String(req.body?.matn || '').trim();
   if (!text) return res.status(400).json({ error: 'EMPTY_MESSAGE' });
 
@@ -1735,7 +1857,13 @@ app.post('/api/chats/:id/reply', requireAuth, requireWriteAllowed, (req, res) =>
     .prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'xodim', ?, 0, ?, ?)`)
     .run(Number(chat.firma_id), id, text, now, String(chat.kanal || 'tg'));
   const firstReply = chat.birinchi_javob_vaqt ? String(chat.birinchi_javob_vaqt) : now;
-  db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, birinchi_javob_vaqt = ?, oqilmagan = 0 WHERE id = ?`).run(text.slice(0, 120), now, firstReply, id);
+  db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, birinchi_javob_vaqt = ?, oqilmagan = 0 WHERE id = ? AND masul_id = ?`).run(
+    text.slice(0, 120),
+    now,
+    firstReply,
+    id,
+    user.id
+  );
   res.status(201).json({ id: Number(r.lastInsertRowid) });
 });
 
@@ -1743,24 +1871,61 @@ app.post('/api/chats/:id/assign', requireAuth, requireWriteAllowed, (req, res) =
   const { user } = getReqUser(req);
   if (user.rol !== 'boshliq' && user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
   const id = Number(req.params.id);
+  const sc = personalChatScope('', user);
+  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (
+    !chat ||
+    !isChatOwnedByUser(
+      {
+        firma_id: chat.firma_id as number | null,
+        masul_id: chat.masul_id as number | null,
+        kanal: chat.kanal as string | null,
+        tg_phone: chat.tg_phone as string | null,
+      },
+      user
+    )
+  ) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+  // Personal Telegram chats are strictly bound to their phone owner and cannot be reassigned to another user.
+  if (chat.kanal === 'tg') {
+    return res.status(403).json({ error: 'PERSONAL_TELEGRAM_LOCKED' });
+  }
   const masulId = Number(req.body?.masul_id);
-  db.prepare(`UPDATE suhbatlar SET masul_id = ? WHERE id = ? AND firma_id = ?`).run(masulId, id, user.firma_id!);
+  const targetUser = db.prepare(`SELECT id, firma_id FROM users WHERE id = ? AND faol = 1`).get(masulId) as { id: number; firma_id: number | null } | undefined;
+  if (!targetUser || targetUser.firma_id !== chat.firma_id) {
+    return res.status(400).json({ error: 'INVALID_USER' });
+  }
+  db.prepare(`UPDATE suhbatlar SET masul_id = ? WHERE id = ? AND firma_id = ?`).run(masulId, id, Number(chat.firma_id));
   res.json({ ok: true });
 });
 
 app.post('/api/chats/:id/convert', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const id = Number(req.params.id);
-  const sc = scopeSql('', user);
+  const sc = personalChatScope('', user);
   const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
-  if (!chat) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (
+    !chat ||
+    !isChatOwnedByUser(
+      {
+        firma_id: chat.firma_id as number | null,
+        masul_id: chat.masul_id as number | null,
+        kanal: chat.kanal as string | null,
+        tg_phone: chat.tg_phone as string | null,
+      },
+      user
+    )
+  ) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
   if (chat.mijoz_id) return res.json({ clientId: chat.mijoz_id });
 
   const r = db
     .prepare(`INSERT INTO mijozlar (firma_id, masul_id, ism, telefon, telegram, manba, izoh, yaratilgan) VALUES (?, ?, ?, '', '', ?, '', ?)`)
     .run(Number(chat.firma_id), user.id, String(chat.ism || 'Client'), String(chat.kanal || 'tg').toUpperCase(), nowIso());
   const clientId = Number(r.lastInsertRowid);
-  db.prepare(`UPDATE suhbatlar SET mijoz_id = ? WHERE id = ?`).run(clientId, id);
+  db.prepare(`UPDATE suhbatlar SET mijoz_id = ? WHERE id = ? AND masul_id = ?`).run(clientId, id, user.id);
   res.status(201).json({ clientId });
 });
 
@@ -1768,11 +1933,17 @@ app.post('/api/chats/:id/convert', requireAuth, requireWriteAllowed, (req, res) 
 app.post('/api/ai/baho', requireAuth, async (req, res) => {
   const { user } = getReqUser(req);
   const messageId = Number(req.body?.messageId);
-  const msg = db.prepare(`SELECT x.*, s.firma_id FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id WHERE x.id = ?`).get(messageId) as
-    | { id: number; firma_id: number; matn: string; suhbat_id: number }
+  const sc = personalChatScope('s', user);
+  const msg = db
+    .prepare(
+      `SELECT x.*, s.firma_id, s.masul_id, s.kanal, s.tg_phone
+       FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id
+       WHERE x.id = ? AND ${sc.sql}`
+    )
+    .get(messageId, ...sc.params) as
+    | { id: number; firma_id: number; masul_id: number; kanal: string; tg_phone: string; matn: string; suhbat_id: number }
     | undefined;
-  if (!msg) return res.status(404).json({ error: 'NOT_FOUND' });
-  if (user.rol !== 'ega' && msg.firma_id !== user.firma_id) return res.status(403).json({ error: 'FORBIDDEN' });
+  if (!msg || !isChatOwnedByUser(msg, user)) return res.status(404).json({ error: 'NOT_FOUND' });
 
   const prev = db
     .prepare(`SELECT matn FROM xabarlar WHERE suhbat_id = ? AND id < ? AND kim = 'mijoz' ORDER BY id DESC LIMIT 1`)
@@ -1792,14 +1963,48 @@ app.post('/api/ai/baho', requireAuth, async (req, res) => {
 app.post('/api/ai/javob', requireAuth, async (req, res) => {
   const { user } = getReqUser(req);
   const chatId = Number(req.body?.chatId);
-  const sc = scopeSql('', user);
-  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(chatId, ...sc.params) as { id: number; firma_id: number } | undefined;
-  if (!chat) return res.status(404).json({ error: 'NOT_FOUND' });
+  const sc = personalChatScope('', user);
+  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(chatId, ...sc.params) as
+    | { id: number; firma_id: number; masul_id: number; kanal: string; tg_phone: string }
+    | undefined;
+  if (!chat || !isChatOwnedByUser(chat, user)) return res.status(404).json({ error: 'NOT_FOUND' });
   const recent = db.prepare(`SELECT kim, matn FROM xabarlar WHERE suhbat_id = ? ORDER BY id DESC LIMIT 6`).all(chat.id) as Array<{ kim: string; matn: string }>;
   const transcript = recent.reverse().map((m) => `${m.kim}: ${m.matn}`).join('\n');
   const result = await runAiTask(chat.firma_id, 'javob', `Suggest 3 short reply options in Uzbek:\n${transcript}`);
   if (!result.ok) return res.status(503).json({ error: result.error || 'AI_UNAVAILABLE' });
   res.json({ ok: true, text: result.text, provider: result.provider, cached: result.cached });
+});
+
+app.post('/api/ai/tahrir-hisobot', requireAuth, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const fid = effectiveFirmId(user) ?? 1;
+  const report = await buildEditedChatReport({
+    firmaId: fid,
+    userId: user.id,
+    userName: user.ism,
+    locale: (user.til || firm?.til || 'uz') as 'uz' | 'ru' | 'en',
+  });
+
+  // Send strictly to THIS user's own Telegram bot chat when linked
+  let sentToBot = false;
+  const botToken =
+    firm?.bot_token ||
+    ((db.prepare("SELECT bot_token FROM firmalar WHERE bot_token != '' ORDER BY id ASC LIMIT 1").get() as { bot_token: string } | undefined)
+      ?.bot_token ||
+      process.env.BOT_TOKEN ||
+      '');
+  if (botToken && user.tg_chat && report.chatCount > 0) {
+    const resp = await tgSendPlain(botToken, user.tg_chat, report.text);
+    sentToBot = Boolean(resp?.ok);
+  }
+
+  res.json({
+    ok: report.ok,
+    text: report.text,
+    chatCount: report.chatCount,
+    sentToBot,
+    error: report.error || '',
+  });
 });
 
 app.post('/api/ai/xulosa', requireAuth, async (req, res) => {
@@ -2076,7 +2281,7 @@ app.get('/api/health', requireAuth, (req, res) => {
   const scD = scopeSql('s', user);
   const scC = scopeSql('m', user);
   const scT = scopeSql('t', user);
-  const scCh = scopeSql('c', user);
+  const scCh = personalChatScope('c', user);
   const fiveDaysAgo = addDaysIso(-5);
   const thirtyDaysAgo = addDaysIso(-30);
   const yesterday = `${addDaysIso(-1)} 23:59:59`;
@@ -2093,9 +2298,11 @@ app.get('/api/health', requireAuth, (req, res) => {
   const noPhone = db
     .prepare(`SELECT m.id, m.ism FROM mijozlar m WHERE ${scC.sql} AND (m.telefon IS NULL OR m.telefon = '')`)
     .all(...scC.params);
-  const unread24h = db
-    .prepare(`SELECT c.id, c.ism, c.oxirgi_vaqt FROM suhbatlar c WHERE ${scCh.sql} AND c.oqilmagan > 0 AND c.oxirgi_vaqt < ?`)
-    .all(...scCh.params, yesterday);
+  const unread24h = (
+    db
+      .prepare(`SELECT c.id, c.firma_id, c.masul_id, c.kanal, c.tg_phone, c.ism, c.oxirgi_vaqt FROM suhbatlar c WHERE ${scCh.sql} AND c.oqilmagan > 0 AND c.oxirgi_vaqt < ?`)
+      .all(...scCh.params, yesterday) as Array<{ id: number; firma_id: number; masul_id: number; kanal: string; tg_phone: string; ism: string; oxirgi_vaqt: string }>
+  ).filter((c) => isChatOwnedByUser(c, user));
   const debtors30d = db
     .prepare(
       `SELECT s.id, s.yonalish, s.summa, s.muddat, COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid
@@ -2164,7 +2371,7 @@ app.get('/api/employees', requireAuth, (req, res) => {
   if (!canAccessRoute(user.rol, 'xodimlar')) return res.status(403).json({ error: 'FORBIDDEN' });
   const rows = db
     .prepare(
-      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz
+      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telegram_raqam, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz
        FROM users WHERE firma_id = ? ORDER BY id ASC`
     )
     .all(user.firma_id!);
@@ -2177,8 +2384,12 @@ app.post('/api/employees', requireAuth, requireWriteAllowed, (req, res) => {
   const b = req.body || {};
   if (!b.ism || !b.login || !b.parol) return res.status(400).json({ error: 'common.required' });
   const cleanLogin = String(b.login).trim();
+  const cleanPhone = String(b.telefon || '').trim();
   const exists = db.prepare(`SELECT id FROM users WHERE login = ?`).get(cleanLogin);
   if (exists) return res.status(400).json({ error: 'LOGIN_EXISTS' });
+  if (cleanPhone && last9Digits(cleanPhone).length >= 9 && findTelegramPhoneConflict(cleanPhone)) {
+    return res.status(409).json({ error: 'integ.phone_taken' });
+  }
 
   const allowDirect = Number((firm as unknown as Record<string, unknown> | null)?.xodim_qoshish_ruxsat || 0) === 1;
   const parolHash = bcrypt.hashSync(String(b.parol), 8);
@@ -2210,8 +2421,8 @@ app.post('/api/employees', requireAuth, requireWriteAllowed, (req, res) => {
   const token = randomToken(12);
   const r = db
     .prepare(
-      `INSERT INTO users (firma_id, ism, login, parol, rol, token, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
+      `INSERT INTO users (firma_id, ism, login, parol, rol, token, telegram_raqam, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`
     )
     .run(
       user.firma_id!,
@@ -2220,7 +2431,8 @@ app.post('/api/employees', requireAuth, requireWriteAllowed, (req, res) => {
       parolHash,
       b.rol === 'boshliq' ? 'boshliq' : 'xodim',
       token,
-      String(b.telefon || ''),
+      cleanPhone,
+      cleanPhone,
       nowIso(),
       normalizeLocale(b.til || user.til),
       Number(b.oylik_maqsad || 1500),
@@ -2272,10 +2484,11 @@ app.post('/api/employee-requests/:id/approve', requireAuth, (req, res) => {
   }
 
   const token = randomToken(12);
+  const rqPhone = String(rq.telefon || '').trim();
   const ur = db
     .prepare(
-      `INSERT INTO users (firma_id, ism, login, parol, rol, token, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'uz', ?, ?)`
+      `INSERT INTO users (firma_id, ism, login, parol, rol, token, telegram_raqam, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'uz', ?, ?)`
     )
     .run(
       Number(rq.firma_id),
@@ -2284,7 +2497,8 @@ app.post('/api/employee-requests/:id/approve', requireAuth, (req, res) => {
       String(rq.parol_hash),
       rq.rol === 'boshliq' ? 'boshliq' : 'xodim',
       token,
-      String(rq.telefon || ''),
+      rqPhone,
+      rqPhone,
       nowIso(),
       Number(rq.oylik_maqsad || 1500),
       Number(rq.bonus_foiz || 10)
@@ -2353,20 +2567,24 @@ app.post('/api/firms', requireAuth, (req, res) => {
   if (!canAccessRoute(user.rol, 'firmalar')) return res.status(403).json({ error: 'FORBIDDEN' });
   const b = req.body || {};
   if (!b.nom || !b.boss_login || !b.boss_password) return res.status(400).json({ error: 'common.required' });
+  const bossPhone = String(b.telefon || '').trim();
+  if (bossPhone && last9Digits(bossPhone).length >= 9 && findTelegramPhoneConflict(bossPhone)) {
+    return res.status(409).json({ error: 'integ.phone_taken' });
+  }
   const invite = randomToken(10).toUpperCase();
   const fr = db
     .prepare(
       `INSERT INTO firmalar (nom, telefon, holat, yaratilgan, taklif_kod, tarif_id, obuna_holati, obuna_tugashi)
        VALUES (?, ?, 'faol', ?, ?, ?, 'trial', ?)`
     )
-    .run(String(b.nom).trim(), String(b.telefon || ''), nowIso(), invite, Number(b.tarif_id || 1), addDaysIso(14));
+    .run(String(b.nom).trim(), bossPhone, nowIso(), invite, Number(b.tarif_id || 1), addDaysIso(14));
   const firmId = Number(fr.lastInsertRowid);
 
   const bossToken = randomToken(12);
   db.prepare(
-    `INSERT INTO users (firma_id, ism, login, parol, rol, token, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
-     VALUES (?, ?, ?, ?, 'boshliq', ?, ?, 1, ?, 'uz', 3000, 10)`
-  ).run(firmId, String(b.boss_name || b.nom), String(b.boss_login).trim(), bcrypt.hashSync(String(b.boss_password), 8), bossToken, String(b.telefon || ''), nowIso());
+    `INSERT INTO users (firma_id, ism, login, parol, rol, token, telegram_raqam, telefon, faol, yaratilgan, til, oylik_maqsad, bonus_foiz)
+     VALUES (?, ?, ?, ?, 'boshliq', ?, ?, ?, 1, ?, 'uz', 3000, 10)`
+  ).run(firmId, String(b.boss_name || b.nom), String(b.boss_login).trim(), bcrypt.hashSync(String(b.boss_password), 8), bossToken, bossPhone, bossPhone, nowIso());
 
   logAudit({ firma_id: firmId, kim_id: user.id, amal: 'create', jadval: 'firmalar', jadval_id: firmId, yangi: { nom: b.nom, boss_login: b.boss_login }, ip: clientIp(req) });
   res.status(201).json({ id: firmId, invite, bossToken });
@@ -3177,11 +3395,18 @@ app.delete('/api/tickets/:id', requireAuth, requireWriteAllowed, (req, res) => {
 
 app.get('/api/integrations', requireAuth, (req, res) => {
   const { user, firm } = getReqUser(req);
-  const fid = effectiveFirmId(user) ?? 1;
-  const departments = db.prepare(`SELECT * FROM bolimlar WHERE firma_id = ? ORDER BY id ASC`).all(fid);
+  const fid = effectiveFirmId(user);
+  const departments = fid ? db.prepare(`SELECT * FROM bolimlar WHERE firma_id = ? ORDER BY id ASC`).all(fid) : [];
+  const myPhone = String(user.telegram_raqam || '').trim();
   res.json({
-    telegramConnected: Boolean(user.tg_chat || firm?.bot_token),
+    // Personal Telegram is strictly per-account (never marked connected merely because firm has a bot token)
+    telegramConnected: Boolean(myPhone || user.tg_chat),
     telegramId: user.tg_chat || '',
+    myTelegramPhone: myPhone,
+    myTelegramLinked: Boolean(myPhone),
+    myLogin: user.login,
+    myRole: user.rol,
+    firmBotConfigured: Boolean(firm?.bot_token),
     instagramConnected: Boolean(firm?.ig_account),
     instagramAccount: firm?.ig_account || '',
     whatsappConnected: Boolean(firm?.wa_raqam),
@@ -3190,6 +3415,50 @@ app.get('/api/integrations', requireAuth, (req, res) => {
     emailAddress: String((firm as unknown as Record<string, unknown> | null)?.pochta_email || ''),
     departments,
   });
+});
+
+app.post('/api/integrations/my-telegram', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const rawPhone = String(req.body?.phone || '').trim();
+  const p9 = last9Digits(rawPhone);
+  if (p9.length < 9) {
+    return res.status(400).json({ error: 'integ.invalid_phone' });
+  }
+  const conflict = findTelegramPhoneConflict(rawPhone, user.id);
+  if (conflict) {
+    return res.status(409).json({ error: 'integ.phone_taken' });
+  }
+  const digits = rawPhone.replace(/\D/g, '');
+  const formatted = rawPhone.startsWith('+') ? `+${digits}` : `+${digits.length === 9 ? `998${digits}` : digits}`;
+  if (!user.telefon) {
+    db.prepare(`UPDATE users SET telegram_raqam = ?, telefon = ? WHERE id = ?`).run(formatted, formatted, user.id);
+  } else {
+    db.prepare(`UPDATE users SET telegram_raqam = ? WHERE id = ?`).run(formatted, user.id);
+  }
+  logAudit({
+    firma_id: user.firma_id,
+    kim_id: user.id,
+    amal: 'link_telegram_phone',
+    jadval: 'users',
+    jadval_id: user.id,
+    yangi: { telegram_raqam: formatted },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, myTelegramPhone: formatted, user: loadUserById(user.id) });
+});
+
+app.delete('/api/integrations/my-telegram', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  db.prepare(`UPDATE users SET telegram_raqam = '' WHERE id = ?`).run(user.id);
+  logAudit({
+    firma_id: user.firma_id,
+    kim_id: user.id,
+    amal: 'unlink_telegram_phone',
+    jadval: 'users',
+    jadval_id: user.id,
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, myTelegramPhone: '', user: loadUserById(user.id) });
 });
 
 app.post('/api/integrations/department', requireAuth, requireWriteAllowed, (req, res) => {
@@ -3523,6 +3792,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`GrandTuran CRM server running on http://localhost:${PORT}`);
+    startWatchers();
   });
 }
 
