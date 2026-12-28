@@ -1218,6 +1218,8 @@ app.get('/api/deals', requireAuth, (req, res) => {
       (r) =>
         String(r.yonalish || '').toLowerCase().includes(q) ||
         String(r.mijoz_nom || '').toLowerCase().includes(q) ||
+        String(r.mijoz_tel || '').toLowerCase().includes(q) ||
+        String(r.masul_nom || '').toLowerCase().includes(q) ||
         String(r.mijoz_tg || '').toLowerCase().includes(q) ||
         String(r.id).includes(q)
     );
@@ -3767,6 +3769,243 @@ app.get('/api/owner/project-zip/download', requireAuth, (req, res) => {
       fs.unlink(tmpZip, () => undefined);
     });
   });
+});
+
+// ---------------------------------------------------------------------------
+// 12B. NAV BADGES (amoCRM-style live counts) & OWNER SUPPORT MODE CHAT
+// ---------------------------------------------------------------------------
+
+app.get('/api/nav/badges', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const chatScope = personalChatScope('c', user);
+  const taskScope = scopeSql('v', user);
+
+  const unreadChatsRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(CASE WHEN c.oqilmagan > 0 THEN c.oqilmagan ELSE 0 END), 0) as cnt
+       FROM suhbatlar c
+       WHERE ${chatScope.sql} AND COALESCE(c.tashqi_id,'') NOT IN ('777000','42777')`
+    )
+    .get(...chatScope.params) as { cnt: number } | undefined;
+
+  const openTasksRow = db
+    .prepare(`SELECT COUNT(*) as cnt FROM vazifalar v WHERE ${taskScope.sql} AND v.bajarildi = 0`)
+    .get(...taskScope.params) as { cnt: number } | undefined;
+
+  const unreadSupportRow =
+    user.rol === 'ega'
+      ? (db.prepare(`SELECT COALESCE(SUM(unread_owner), 0) as cnt FROM support_threads`).get() as { cnt: number } | undefined)
+      : (db
+          .prepare(`SELECT COALESCE(SUM(unread_user), 0) as cnt FROM support_threads WHERE user_id = ?`)
+          .get(user.id) as { cnt: number } | undefined);
+
+  res.json({
+    unreadChats: Number(unreadChatsRow?.cnt || 0),
+    openTasks: Number(openTasksRow?.cnt || 0),
+    unreadSupport: Number(unreadSupportRow?.cnt || 0),
+  });
+});
+
+function notifyOwnerSupportTelegram(senderName: string, firmName: string, subject: string, text: string) {
+  try {
+    const owner = db
+      .prepare(`SELECT tg_chat FROM users WHERE rol = 'ega' AND TRIM(COALESCE(tg_chat,'')) != '' ORDER BY id ASC LIMIT 1`)
+      .get() as { tg_chat: string } | undefined;
+    if (!owner?.tg_chat) return;
+    const botToken =
+      process.env.BOT_TOKEN ||
+      ((db.prepare(`SELECT bot_token FROM firmalar WHERE TRIM(COALESCE(bot_token,'')) != '' ORDER BY id ASC LIMIT 1`).get() as { bot_token: string } | undefined)
+        ?.bot_token ||
+        '');
+    if (!botToken) return;
+    const body = `🆘 Support: ${senderName}${firmName ? ` (${firmName})` : ''}\n📌 ${subject.slice(0, 120)}\n\n${text.slice(0, 600)}`;
+    void tgSendPlain(botToken, owner.tg_chat, body);
+  } catch {
+    // non-blocking notification
+  }
+}
+
+app.get('/api/support/threads', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const statusFilter = String(req.query.status || 'all').trim();
+  const q = String(req.query.q || '').trim().toLowerCase();
+
+  let sql = `SELECT t.*, u.ism as user_name, u.login as user_login, u.rol as user_role,
+                    COALESCE(f.nom, '') as firma_nom
+             FROM support_threads t
+             LEFT JOIN users u ON u.id = t.user_id
+             LEFT JOIN firmalar f ON f.id = t.firma_id
+             WHERE 1=1`;
+  const params: Array<string | number> = [];
+
+  if (user.rol !== 'ega') {
+    sql += ` AND t.user_id = ?`;
+    params.push(user.id);
+  }
+  if (statusFilter === 'open' || statusFilter === 'resolved') {
+    sql += ` AND t.status = ?`;
+    params.push(statusFilter);
+  }
+  sql += ` ORDER BY t.last_time DESC, t.id DESC`;
+
+  let rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  if (q) {
+    rows = rows.filter(
+      (r) =>
+        String(r.subject || '').toLowerCase().includes(q) ||
+        String(r.last_message || '').toLowerCase().includes(q) ||
+        String(r.user_name || '').toLowerCase().includes(q) ||
+        String(r.user_login || '').toLowerCase().includes(q) ||
+        String(r.firma_nom || '').toLowerCase().includes(q)
+    );
+  }
+  res.json(rows);
+});
+
+app.post('/api/support/threads', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const subject = String(req.body?.subject || '').trim().slice(0, 140);
+  const message = String(req.body?.message || '').trim().slice(0, 3000);
+  if (!subject || !message) return res.status(400).json({ error: 'INVALID_INPUT' });
+
+  const now = new Date().toISOString();
+  const unreadOwner = user.rol === 'ega' ? 0 : 1;
+  const info = db
+    .prepare(
+      `INSERT INTO support_threads (user_id, firma_id, subject, status, unread_user, unread_owner, last_message, last_time, created_at)
+       VALUES (?, ?, ?, 'open', 0, ?, ?, ?, ?)`
+    )
+    .run(user.id, user.firma_id, subject, unreadOwner, message.slice(0, 200), now, now);
+
+  const threadId = Number(info.lastInsertRowid);
+  db.prepare(
+    `INSERT INTO support_messages (thread_id, sender_id, sender_role, text, created_at)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(threadId, user.id, user.rol, message, now);
+
+  if (user.rol !== 'ega') {
+    notifyOwnerSupportTelegram(user.ism, firm?.nom || '', subject, message);
+  }
+  res.status(201).json({ id: threadId });
+});
+
+app.get('/api/support/threads/:id/messages', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'INVALID_INPUT' });
+
+  const thread = db
+    .prepare(
+      `SELECT t.*, u.ism as user_name, u.login as user_login, u.rol as user_role,
+              COALESCE(f.nom, '') as firma_nom
+       FROM support_threads t
+       LEFT JOIN users u ON u.id = t.user_id
+       LEFT JOIN firmalar f ON f.id = t.firma_id
+       WHERE t.id = ?`
+    )
+    .get(id) as Record<string, unknown> | undefined;
+
+  if (!thread) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && Number(thread.user_id) !== user.id) {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+
+  if (user.rol === 'ega') {
+    db.prepare(`UPDATE support_threads SET unread_owner = 0 WHERE id = ?`).run(id);
+    thread.unread_owner = 0;
+  } else {
+    db.prepare(`UPDATE support_threads SET unread_user = 0 WHERE id = ?`).run(id);
+    thread.unread_user = 0;
+  }
+
+  const messages = db
+    .prepare(
+      `SELECT m.*, u.ism as sender_name
+       FROM support_messages m
+       LEFT JOIN users u ON u.id = m.sender_id
+       WHERE m.thread_id = ?
+       ORDER BY m.id ASC`
+    )
+    .all(id);
+
+  res.json({ thread, messages });
+});
+
+app.post('/api/support/threads/:id/messages', requireAuth, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const id = Number(req.params.id);
+  const text = String(req.body?.text || '').trim().slice(0, 3000);
+  if (!Number.isFinite(id) || id <= 0 || !text) return res.status(400).json({ error: 'INVALID_INPUT' });
+
+  const thread = db.prepare(`SELECT * FROM support_threads WHERE id = ?`).get(id) as
+    | { id: number; user_id: number; subject: string }
+    | undefined;
+  if (!thread) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && Number(thread.user_id) !== user.id) {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+
+  const now = new Date().toISOString();
+  const info = db
+    .prepare(
+      `INSERT INTO support_messages (thread_id, sender_id, sender_role, text, created_at)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .run(id, user.id, user.rol, text, now);
+
+  if (user.rol === 'ega') {
+    db.prepare(
+      `UPDATE support_threads
+       SET last_message = ?, last_time = ?, unread_user = unread_user + 1
+       WHERE id = ?`
+    ).run(text.slice(0, 200), now, id);
+
+    // Optional instant Telegram bot delivery to the user if linked
+    const recipient = db
+      .prepare(`SELECT tg_chat, firma_id FROM users WHERE id = ?`)
+      .get(thread.user_id) as { tg_chat: string; firma_id: number | null } | undefined;
+    if (recipient?.tg_chat) {
+      const botToken =
+        (recipient.firma_id
+          ? (db.prepare(`SELECT bot_token FROM firmalar WHERE id = ?`).get(recipient.firma_id) as { bot_token: string } | undefined)
+              ?.bot_token
+          : '') ||
+        process.env.BOT_TOKEN ||
+        '';
+      if (botToken) {
+        void tgSendPlain(botToken, recipient.tg_chat, `📩 Dastur egasi (Support — ${thread.subject}):\n\n${text.slice(0, 700)}`);
+      }
+    }
+  } else {
+    db.prepare(
+      `UPDATE support_threads
+       SET last_message = ?, last_time = ?, unread_owner = unread_owner + 1, status = 'open'
+       WHERE id = ?`
+    ).run(text.slice(0, 200), now, id);
+    notifyOwnerSupportTelegram(user.ism, firm?.nom || '', thread.subject, text);
+  }
+
+  res.status(201).json({ id: Number(info.lastInsertRowid), created_at: now });
+});
+
+app.patch('/api/support/threads/:id/status', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const status = String(req.body?.status || '').trim();
+  if (!Number.isFinite(id) || id <= 0 || (status !== 'open' && status !== 'resolved')) {
+    return res.status(400).json({ error: 'INVALID_INPUT' });
+  }
+
+  const thread = db.prepare(`SELECT id, user_id FROM support_threads WHERE id = ?`).get(id) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!thread) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && Number(thread.user_id) !== user.id) {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+
+  db.prepare(`UPDATE support_threads SET status = ? WHERE id = ?`).run(status, id);
+  res.json({ ok: true, status });
 });
 
 // ---------------------------------------------------------------------------

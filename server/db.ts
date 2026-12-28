@@ -411,6 +411,28 @@ export function initDb() {
       javob_vaqt TEXT DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS support_threads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      firma_id INTEGER,
+      subject TEXT NOT NULL,
+      status TEXT DEFAULT 'open',
+      unread_user INTEGER DEFAULT 0,
+      unread_owner INTEGER DEFAULT 0,
+      last_message TEXT DEFAULT '',
+      last_time TEXT DEFAULT '',
+      created_at TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS support_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      thread_id INTEGER NOT NULL,
+      sender_id INTEGER NOT NULL,
+      sender_role TEXT NOT NULL,
+      text TEXT NOT NULL,
+      created_at TEXT DEFAULT ''
+    );
+
     CREATE INDEX IF NOT EXISTS idx_savdolar_scope ON savdolar(firma_id, masul_id);
     CREATE INDEX IF NOT EXISTS idx_tolovlar_savdo ON tolovlar(savdo_id);
     CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat ON xabarlar(suhbat_id);
@@ -421,6 +443,8 @@ export function initDb() {
     CREATE INDEX IF NOT EXISTS idx_avia_firma ON aviabiletlar(firma_id, holat);
     CREATE INDEX IF NOT EXISTS idx_arxiv_firma ON arxiv_yozuvlar(firma_id, oy);
     CREATE INDEX IF NOT EXISTS idx_sorov_holat ON xodim_sorovlari(firma_id, holat);
+    CREATE INDEX IF NOT EXISTS idx_support_threads_user ON support_threads(user_id, status);
+    CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id);
   `);
 
   runMigrations();

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -15,6 +15,7 @@ import {
   FileEdit,
   FileSpreadsheet,
   GraduationCap,
+  Headphones,
   History,
   LayoutDashboard,
   LogOut,
@@ -61,7 +62,8 @@ export type NavKey =
   | 'aviabilet'
   | 'pochta'
   | 'ulanishlar'
-  | 'arxiv';
+  | 'arxiv'
+  | 'support';
 
 interface NavItem {
   key: NavKey;
@@ -82,7 +84,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'pdf-tahrir', path: '/pdf-tahrir', labelKey: 'nav.pdf_editor', icon: FileEdit, scopeKey: 'pdf-tahrir' },
   { key: 'pochta', path: '/pochta', labelKey: 'nav.mail', icon: Mail, scopeKey: 'pochta' },
   { key: 'ulanishlar', path: '/ulanishlar', labelKey: 'nav.integrations', icon: PlugZap, scopeKey: 'ulanishlar' },
-  { key: 'bot', path: '/bot', labelKey: 'nav.bot_sim', icon: Bot, scopeKey: 'dashboard' },
+  { key: 'bot', path: '/bot', labelKey: 'nav.bot_sim', icon: Bot, scopeKey: 'bot' },
   { key: 'reyting', path: '/reyting', labelKey: 'nav.kpi', icon: Award, scopeKey: 'reyting' },
   { key: 'kassa', path: '/kassa', labelKey: 'nav.cash', icon: Wallet, scopeKey: 'kassa' },
   { key: 'qarzlar', path: '/qarzlar', labelKey: 'nav.debts', icon: AlertCircle, scopeKey: 'qarzlar' },
@@ -95,6 +97,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'audit', path: '/audit', labelKey: 'nav.audit', icon: History, scopeKey: 'audit' },
   { key: 'arxiv', path: '/arxiv', labelKey: 'nav.archive', icon: Archive, scopeKey: 'arxiv' },
   { key: 'import', path: '/import', labelKey: 'nav.import', icon: FileSpreadsheet, scopeKey: 'import' },
+  { key: 'support', path: '/support', labelKey: 'nav.support', icon: Headphones, scopeKey: 'support' },
   { key: 'sozlama', path: '/sozlama', labelKey: 'nav.settings', icon: Settings, scopeKey: 'sozlama' },
 ];
 
@@ -122,13 +125,40 @@ export function Layout({
     promptInstallPwa,
     sidebarCollapsed,
     toggleSidebar,
+    apiFetch,
   } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState('');
+  const [badges, setBadges] = useState({ unreadChats: 0, openTasks: 0, unreadSupport: 0 });
   const role = user?.rol || 'xodim';
   const visibleNav = NAV_ITEMS.filter((item) => canAccessRoute(role, item.scopeKey));
   const bottomNav = visibleNav.slice(0, 5);
+
+  useEffect(() => {
+    let active = true;
+    const loadBadges = async () => {
+      try {
+        const res = await apiFetch<{ unreadChats: number; openTasks: number; unreadSupport: number }>('/api/nav/badges');
+        if (active) setBadges(res);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    loadBadges();
+    const timer = window.setInterval(loadBadges, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [apiFetch, currentPath]);
+
+  const getBadgeCount = (key: NavKey): number => {
+    if (key === 'suhbatlar') return badges.unreadChats;
+    if (key === 'vazifalar') return badges.openTasks;
+    if (key === 'support') return badges.unreadSupport;
+    return 0;
+  };
 
   const isPathActive = (itemPath: string) => {
     if (itemPath === '/') return currentPath === '/';
@@ -137,8 +167,11 @@ export function Layout({
 
   const handleGlobalSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    if (quickSearch.trim()) {
-      onNavigate(`/savdolar`);
+    const trimmed = quickSearch.trim();
+    if (trimmed) {
+      onNavigate(`/savdolar?q=${encodeURIComponent(trimmed)}`);
+    } else {
+      onNavigate('/savdolar');
     }
   };
 
@@ -188,13 +221,14 @@ export function Layout({
             {visibleNav.map((item) => {
               const Icon = item.icon;
               const active = isPathActive(item.path);
+              const badgeCount = getBadgeCount(item.key);
               return (
                 <button
                   key={item.key}
                   type="button"
                   onClick={() => onNavigate(item.path)}
                   title={sidebarCollapsed ? t(item.labelKey) : undefined}
-                  className={`w-full flex items-center ${
+                  className={`relative w-full flex items-center ${
                     sidebarCollapsed ? 'justify-center px-2 py-2.5' : 'gap-2.5 px-3 py-2'
                   } text-[13.5px] rounded-[var(--radius-sm)] transition-all whitespace-nowrap cursor-pointer ${
                     active
@@ -203,7 +237,16 @@ export function Layout({
                   }`}
                 >
                   <Icon size={17} className="shrink-0" />
-                  {!sidebarCollapsed && <span className="truncate">{t(item.labelKey)}</span>}
+                  {!sidebarCollapsed && <span className="truncate flex-1 text-left">{t(item.labelKey)}</span>}
+                  {badgeCount > 0 && (
+                    <span
+                      className={`font-mono-num text-[10px] font-bold leading-none rounded-full bg-[var(--danger)] text-white ${
+                        sidebarCollapsed ? 'absolute top-1 right-1 px-1 py-0.5' : 'px-1.5 py-0.5 shrink-0'
+                      }`}
+                    >
+                      {badgeCount > 99 ? '99+' : badgeCount}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -337,12 +380,15 @@ export function Layout({
             >
               <div className="flex items-center gap-2.5 px-2 pb-3 mb-2 border-b border-[var(--border)]">
                 <BrandMark size={30} />
-                <span className="font-bold text-sm text-[var(--text)] truncate">{firm?.nom || t('app.name')}</span>
+                <span className="font-bold text-sm text-[var(--text)] truncate">
+                  {role === 'ega' ? t('app.name') : firm?.nom || t('app.name')}
+                </span>
               </div>
               <div className="flex-1 overflow-y-auto space-y-0.5">
                 {visibleNav.map((item) => {
                   const Icon = item.icon;
                   const active = isPathActive(item.path);
+                  const badgeCount = getBadgeCount(item.key);
                   return (
                     <button
                       key={item.key}
@@ -358,7 +404,12 @@ export function Layout({
                       }`}
                     >
                       <Icon size={17} />
-                      <span>{t(item.labelKey)}</span>
+                      <span className="flex-1 text-left truncate">{t(item.labelKey)}</span>
+                      {badgeCount > 0 && (
+                        <span className="font-mono-num text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--danger)] text-white leading-none">
+                          {badgeCount > 99 ? '99+' : badgeCount}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

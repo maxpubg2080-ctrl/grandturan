@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Copy, FileSpreadsheet, FileText, Pencil, Plus, Trash2 } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronLeft, ChevronRight, Columns3, Copy, FileSpreadsheet, FileText, List, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { EmptyState, Modal, SegmentedTabs, StageText } from '../components/UI';
 import { fmtDate, fmtMoney } from '../shared/i18n-core';
+import { adjacentStage, PIPELINE_STAGES, summarizePipeline } from '../shared/pipeline';
 
 interface DealRow {
   id: number;
@@ -29,18 +30,59 @@ interface ClientOpt {
   ism: string;
 }
 
-export function DealsPage({ onNavigate }: { onNavigate: (path: string) => void }) {
+const STAGE_BORDER: Record<string, string> = {
+  yangi: 'border-t-sky-500',
+  jarayonda: 'border-t-amber-500',
+  taklif: 'border-t-violet-500',
+  yopildi: 'border-t-emerald-500',
+  sotilmadi: 'border-t-rose-500',
+};
+
+function formatCurrencyTotals(totals: Record<string, number>): string {
+  const entries = Object.entries(totals).filter(([, v]) => v !== 0);
+  if (entries.length === 0) return '$0';
+  return entries.map(([cur, val]) => fmtMoney(val, cur)).join(' · ');
+}
+
+export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path: string) => void; initialQuery?: string }) {
   const { t, apiFetch, showToast, readOnly, locale } = useApp();
   const [deals, setDeals] = useState<DealRow[]>([]);
   const [clients, setClients] = useState<ClientOpt[]>([]);
   const [stage, setStage] = useState('all');
-  const [query, setQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'list' | 'kanban'>(() => {
+    try {
+      return localStorage.getItem('gt_deals_view') === 'kanban' ? 'kanban' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const [query, setQuery] = useState(initialQuery);
+  const [dragDealId, setDragDealId] = useState<number | null>(null);
+  const [dragOverStage, setDragOverStage] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DealRow | null>(null);
   const [proposalDeal, setProposalDeal] = useState<DealRow | null>(null);
   const [propLang, setPropLang] = useState(locale);
   const [propTerms, setPropTerms] = useState('');
+
+  useEffect(() => {
+    setQuery(initialQuery);
+  }, [initialQuery]);
+
+  const changeViewMode = (mode: 'list' | 'kanban') => {
+    setViewMode(mode);
+    try {
+      localStorage.setItem('gt_deals_view', mode);
+    } catch {
+      // ignore storage errors
+    }
+    if (mode === 'kanban' && stage !== 'all') {
+      setStage('all');
+    }
+  };
+
+  const pipelineSummary = useMemo(() => summarizePipeline(deals), [deals]);
 
   const [form, setForm] = useState({
     mijoz_id: '',
@@ -161,20 +203,53 @@ export function DealsPage({ onNavigate }: { onNavigate: (path: string) => void }
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <SegmentedTabs
-          value={stage}
-          onChange={setStage}
-          options={[
-            { value: 'all', label: t('common.all') },
-            { value: 'yangi', label: t('deals.stage.yangi') },
-            { value: 'jarayonda', label: t('deals.stage.jarayonda') },
-            { value: 'taklif', label: t('deals.stage.taklif') },
-            { value: 'yopildi', label: t('deals.stage.yopildi') },
-            { value: 'sotilmadi', label: t('deals.stage.sotilmadi') },
-          ]}
-        />
-        <div className="flex items-center gap-2">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => changeViewMode('list')}
+              title={t('deals.view_list')}
+              aria-label={t('deals.view_list')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-[calc(var(--radius-sm)-2px)] cursor-pointer transition-colors ${
+                viewMode === 'list' ? 'bg-[var(--surface)] text-[var(--text)] font-semibold shadow-xs' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              <List size={14} /> <span className="hidden sm:inline">{t('deals.view_list')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => changeViewMode('kanban')}
+              title={t('deals.view_kanban')}
+              aria-label={t('deals.view_kanban')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-[calc(var(--radius-sm)-2px)] cursor-pointer transition-colors ${
+                viewMode === 'kanban' ? 'bg-[var(--surface)] text-[var(--text)] font-semibold shadow-xs' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
+            >
+              <Columns3 size={14} /> <span className="hidden sm:inline">{t('deals.view_kanban')}</span>
+            </button>
+          </div>
+          {viewMode === 'list' ? (
+            <SegmentedTabs
+              value={stage}
+              onChange={setStage}
+              options={[
+                { value: 'all', label: t('common.all') },
+                { value: 'yangi', label: t('deals.stage.yangi') },
+                { value: 'jarayonda', label: t('deals.stage.jarayonda') },
+                { value: 'taklif', label: t('deals.stage.taklif') },
+                { value: 'yopildi', label: t('deals.stage.yopildi') },
+                { value: 'sotilmadi', label: t('deals.stage.sotilmadi') },
+              ]}
+            />
+          ) : (
+            <div className="text-xs text-[var(--text-muted)] font-mono-num px-2">
+              <strong className="text-[var(--text)]">{pipelineSummary.totalCount}</strong> {t('deals.pipeline_count')} ·{' '}
+              <span className="text-[var(--text-secondary)] font-semibold">{formatCurrencyTotals(pipelineSummary.totalsByCurrency)}</span>
+            </div>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
           <input
             type="search"
             value={query}
@@ -194,6 +269,116 @@ export function DealsPage({ onNavigate }: { onNavigate: (path: string) => void }
 
       {!loading && deals.length === 0 ? (
         <EmptyState title={t('dash.no_deals')} actionLabel={t('deals.new')} onAction={openCreate} />
+      ) : viewMode === 'kanban' ? (
+        <div className="overflow-x-auto pb-2">
+          <div className="grid grid-cols-5 gap-3 min-w-[980px]">
+            {PIPELINE_STAGES.map((st) => {
+              const summary = pipelineSummary.stages.find((s) => s.stage === st);
+              const colDeals = deals.filter((d) => d.bosqich === st);
+              const isDropTarget = dragOverStage === st;
+              return (
+                <div
+                  key={st}
+                  onDragOver={(e) => {
+                    if (readOnly) return;
+                    e.preventDefault();
+                    setDragOverStage(st);
+                  }}
+                  onDragLeave={() => setDragOverStage((prev) => (prev === st ? null : prev))}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragOverStage(null);
+                    if (readOnly || !dragDealId) return;
+                    const deal = deals.find((d) => d.id === dragDealId);
+                    if (deal && deal.bosqich !== st) {
+                      handleStageChange(deal, st);
+                    }
+                    setDragDealId(null);
+                  }}
+                  className={`gt-card border-t-[3px] ${STAGE_BORDER[st]} p-2.5 flex flex-col gap-2 min-h-[420px] transition-colors ${
+                    isDropTarget ? 'ring-2 ring-[var(--accent)] bg-[var(--accent-weak)]' : ''
+                  }`}
+                >
+                  <div className="px-1 pb-2 border-b border-[var(--border)]">
+                    <div className="text-xs font-bold uppercase tracking-wide text-[var(--text)] truncate">
+                      {t(`deals.stage.${st}`)}
+                    </div>
+                    <div className="mt-0.5 text-[11px] font-mono-num text-[var(--text-muted)]">
+                      {summary?.count || 0} {t('deals.pipeline_count')} · {formatCurrencyTotals(summary?.totalsByCurrency || {})}
+                    </div>
+                  </div>
+                  <div className="space-y-2 flex-1">
+                    {colDeals.length === 0 ? (
+                      <div className="py-8 text-center text-[11px] text-[var(--text-muted)]">{t('deals.empty_stage')}</div>
+                    ) : (
+                      colDeals.map((d) => {
+                        const prevStage = adjacentStage(d.bosqich, -1);
+                        const nextStage = adjacentStage(d.bosqich, 1);
+                        return (
+                          <div
+                            key={d.id}
+                            draggable={!readOnly}
+                            onDragStart={() => setDragDealId(d.id)}
+                            onDragEnd={() => {
+                              setDragDealId(null);
+                              setDragOverStage(null);
+                            }}
+                            className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] p-2.5 space-y-1.5 hover:border-[var(--accent-border)] transition-colors"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onNavigate(`/savdolar/${d.id}`)}
+                                className="text-xs font-semibold text-[var(--text)] hover:text-[var(--accent)] text-left leading-snug cursor-pointer truncate"
+                              >
+                                {d.mijoz_nom || d.mijoz_tg || `#${d.id}`}
+                              </button>
+                              <span className="font-mono-num text-[10px] text-[var(--text-muted)] shrink-0">#{d.id}</span>
+                            </div>
+                            <div className="text-[11px] text-[var(--text-secondary)] truncate">{d.yonalish}</div>
+                            <div className="flex items-center justify-between gap-1 pt-0.5">
+                              <span className="font-mono-num text-xs font-bold text-[var(--text)]">
+                                {fmtMoney(d.summa, d.valyuta)}
+                              </span>
+                              <span className="font-mono-num text-[10px] text-[var(--text-muted)]">{fmtDate(d.muddat)}</span>
+                            </div>
+                            <div className="flex items-center justify-between pt-1 border-t border-[var(--border)]">
+                              <span className="text-[10px] text-[var(--text-muted)] truncate">{d.masul_nom || '—'}</span>
+                              {!readOnly && (
+                                <div className="flex items-center gap-0.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={!prevStage}
+                                    onClick={() => prevStage && handleStageChange(d, prevStage)}
+                                    aria-label={t('deals.move_prev')}
+                                    title={t('deals.move_prev')}
+                                    className="p-0.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-muted)] disabled:opacity-30 cursor-pointer"
+                                  >
+                                    <ChevronLeft size={13} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!nextStage}
+                                    onClick={() => nextStage && handleStageChange(d, nextStage)}
+                                    aria-label={t('deals.move_next')}
+                                    title={t('deals.move_next')}
+                                    className="p-0.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-muted)] disabled:opacity-30 cursor-pointer"
+                                  >
+                                    <ChevronRight size={13} />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
         <div className="gt-card overflow-hidden">
           <div className="overflow-x-auto">

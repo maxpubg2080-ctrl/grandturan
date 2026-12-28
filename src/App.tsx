@@ -20,23 +20,27 @@ import { TicketsPage } from './pages/TicketsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
 import { ArchivePage } from './pages/ArchivePage';
+import { SupportPage } from './pages/SupportPage';
 import { canAccessRoute } from './shared/scope';
 
 function Router() {
   const { ready, authenticated, user, t } = useApp();
-  const [pathname, setPathname] = useState(() => window.location.pathname || '/');
+  const [fullPath, setFullPath] = useState(() => (window.location.pathname || '/') + (window.location.search || ''));
+  const pathname = fullPath.split('?')[0] || '/';
+  const searchStr = fullPath.includes('?') ? fullPath.slice(fullPath.indexOf('?')) : '';
 
   useEffect(() => {
-    const onPop = () => setPathname(window.location.pathname || '/');
+    const onPop = () => setFullPath((window.location.pathname || '/') + (window.location.search || ''));
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   const navigate = useCallback((nextPath: string) => {
-    if (window.location.pathname !== nextPath) {
+    const current = (window.location.pathname || '/') + (window.location.search || '');
+    if (current !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
-    setPathname(nextPath);
+    setFullPath(nextPath);
     window.scrollTo({ top: 0 });
   }, []);
 
@@ -83,7 +87,7 @@ function Router() {
     content = <DealDetailPage dealId={id} onNavigate={navigate} />;
   } else if (pathname === '/savdolar') {
     pageTitle = t('deals.title');
-    content = <DealsPage onNavigate={navigate} />;
+    content = <DealsPage onNavigate={navigate} initialQuery={new URLSearchParams(searchStr).get('q') || ''} />;
   } else if (pathname === '/mijozlar') {
     pageTitle = t('clients.title');
     content = <ClientsPage onNavigate={navigate} />;
@@ -95,7 +99,7 @@ function Router() {
     content = <TasksPage />;
   } else if (pathname === '/bot') {
     pageTitle = t('bot.title');
-    content = <BotWorkbenchPage onNavigate={navigate} />;
+    content = canAccessRoute(user.rol, 'bot') ? <BotWorkbenchPage onNavigate={navigate} /> : deny;
   } else if (pathname === '/reyting') {
     pageTitle = t('kpi.title');
     content = <KpiPage />;
@@ -153,6 +157,9 @@ function Router() {
   } else if (pathname === '/arxiv') {
     pageTitle = t('nav.archive');
     content = <ArchivePage />;
+  } else if (pathname === '/support') {
+    pageTitle = t('support.title');
+    content = <SupportPage />;
   }
 
   return (

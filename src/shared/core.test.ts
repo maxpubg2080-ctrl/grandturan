@@ -5,6 +5,7 @@ import { computeKpiMetrics, rankKpis, median } from './kpi';
 import { contrastTextFor, deriveAccentVars, isValidHex, resolveThemeMode } from './theme';
 import { fmtDate, fmtMoney, resolveLocale, translateFromDicts } from './i18n-core';
 import { scopeSql, personalChatScope, isChatOwnedByUser, normalizePhoneLast9, canAccessRoute } from './scope';
+import { adjacentStage, summarizePipeline } from './pipeline';
 
 test('parser handles standard 6-line Telegram accounting note', () => {
   const ref = new Date('2026-12-18T10:00:00Z');
@@ -176,4 +177,31 @@ test('personalChatScope and isChatOwnedByUser isolate Telegram chats per user an
   assert.equal(isChatOwnedByUser(wrongPhoneChat, boss), false);
 });
 
+test('summarizePipeline keeps currencies separate and adjacentStage moves cleanly', () => {
+  const res = summarizePipeline([
+    { bosqich: 'yangi', summa: 500, valyuta: 'USD' },
+    { bosqich: 'yangi', summa: 1200000, valyuta: 'UZS' },
+    { bosqich: 'taklif', summa: 850, valyuta: 'USD' },
+    { bosqich: 'yopildi', summa: 1400, valyuta: 'USD' },
+  ]);
+  assert.equal(res.totalCount, 4);
+  assert.deepEqual(res.totalsByCurrency, { USD: 2750, UZS: 1200000 });
+  assert.equal(res.stages.find((s) => s.stage === 'yangi')?.count, 2);
+  assert.deepEqual(res.stages.find((s) => s.stage === 'yangi')?.totalsByCurrency, { USD: 500, UZS: 1200000 });
+  assert.equal(res.stages.find((s) => s.stage === 'jarayonda')?.count, 0);
 
+  assert.equal(adjacentStage('yangi', -1), null);
+  assert.equal(adjacentStage('yangi', 1), 'jarayonda');
+  assert.equal(adjacentStage('taklif', -1), 'jarayonda');
+  assert.equal(adjacentStage('sotilmadi', 1), null);
+});
+
+test('bot route is owner-only while support route is available to all roles', () => {
+  assert.equal(canAccessRoute('ega', 'bot'), true);
+  assert.equal(canAccessRoute('boshliq', 'bot'), false);
+  assert.equal(canAccessRoute('xodim', 'bot'), false);
+
+  assert.equal(canAccessRoute('ega', 'support'), true);
+  assert.equal(canAccessRoute('boshliq', 'support'), true);
+  assert.equal(canAccessRoute('xodim', 'support'), true);
+});
