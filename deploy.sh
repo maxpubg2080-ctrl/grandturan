@@ -37,6 +37,7 @@ fi
 
 echo "4/6  Kutubxonalar va build..."
 npm install --legacy-peer-deps
+npm ls react-is >/dev/null 2>&1 || npm install react-is --legacy-peer-deps
 npm run build
 
 echo "5/6  PM2 servislarni qayta yuklash..."
