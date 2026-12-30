@@ -125,7 +125,18 @@ async def cmd_login(firma_id, user_id):
     if not api_id or not api_hash:
         print('XATO: .env da TG_API_ID / TG_API_HASH yoq. my.telegram.org dan oling.')
         return
-    phone = input('Telefon (+998...): ').strip()
+    raw_phone = input('Telefon (+998...): ').strip()
+    digits = re.sub(r'\D', '', raw_phone)
+    if len(digits) == 9:
+        phone = '+998' + digits
+    elif digits.startswith('998') and len(digits) == 12:
+        phone = '+' + digits
+    elif digits:
+        phone = '+' + digits
+    else:
+        print('XATO: Telefon raqami noto‘g‘ri.')
+        return
+    print(f'Ulanayotgan raqam: {phone}')
     client = TelegramClient(str(SESS / f'{firma_id}_{user_id}'), api_id, api_hash)
     await client.start(phone=phone)
     me = await client.get_me()
