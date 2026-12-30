@@ -3939,6 +3939,203 @@ app.get('/api/integrations', requireAuth, (req, res) => {
   });
 });
 
+function resolvePythonBin(): string {
+  const venvPy = path.resolve(process.cwd(), 'ubot', '.venv', 'bin', 'python');
+  if (fs.existsSync(venvPy)) return venvPy;
+  return 'python3';
+}
+
+function runUbotAuth(cmd: 'send-code' | 'verify' | 'unlink', payload: Record<string, unknown>, timeoutMs = 35000): Promise<Record<string, unknown>> {
+  return new Promise((resolve) => {
+    const py = resolvePythonBin();
+    const script = path.resolve(process.cwd(), 'ubot_auth.py');
+    if (!fs.existsSync(script)) {
+      return resolve({ ok: false, error: 'SCRIPT_MISSING' });
+    }
+    const child = spawn(py, [script, cmd], {
+      cwd: process.cwd(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, UB_FIRMA: String(payload.firma_id ?? ''), UB_USER: String(payload.user_id ?? '') },
+    });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        resolve({ ok: false, error: 'TG_TIMEOUT' });
+      }
+    }, timeoutMs);
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on('error', () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: false, error: 'TELETHON_MISSING' });
+      }
+    });
+    child.on('close', () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const lastLine = stdout.trim().split('\n').filter(Boolean).pop() || '';
+      try {
+        resolve(JSON.parse(lastLine) as Record<string, unknown>);
+      } catch {
+        console.error('[ubot_auth]', cmd, stderr.slice(0, 300), stdout.slice(0, 300));
+        resolve({ ok: false, error: 'TG_VERIFY_FAILED' });
+      }
+    });
+    try {
+      child.stdin.write(JSON.stringify(payload));
+      child.stdin.end();
+    } catch {
+      // ignore closed pipe
+    }
+  });
+}
+
+function restartGtbridgeBg() {
+  try {
+    const child = spawn('pm2', ['restart', 'gtbridge', '--update-env'], {
+      cwd: process.cwd(),
+      stdio: 'ignore',
+      detached: true,
+    });
+    child.on('error', () => {
+      // pm2 not available locally
+    });
+    child.unref();
+  } catch {
+    // ignore
+  }
+}
+
+function runUserChatSync(firmaId: number, userId: number, timeoutMs = 60000): Promise<{ ok: boolean; output: string }> {
+  return new Promise((resolve) => {
+    const py = resolvePythonBin();
+    const script = path.resolve(process.cwd(), 'ubot.py');
+    if (!fs.existsSync(script)) return resolve({ ok: false, output: 'SCRIPT_MISSING' });
+    const child = spawn(py, [script, 'sync'], {
+      cwd: process.cwd(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, UB_FIRMA: String(firmaId), UB_USER: String(userId) },
+    });
+    let out = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+        resolve({ ok: false, output: 'TG_TIMEOUT' });
+      }
+    }, timeoutMs);
+    child.stdout.on('data', (c) => {
+      out += String(c);
+    });
+    child.stderr.on('data', (c) => {
+      out += String(c);
+    });
+    child.on('error', () => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: false, output: 'TELETHON_MISSING' });
+      }
+    });
+    child.on('close', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: code === 0 && !out.includes('XATO:'), output: out.trim().slice(0, 240) });
+      }
+    });
+  });
+}
+
+app.post('/api/telegram/link/start', requireAuth, requireWriteAllowed, async (req, res) => {
+  const { user } = getReqUser(req);
+  const expectedFirma = user.rol === 'ega' ? 0 : user.firma_id ?? 0;
+  const phone = String(req.body?.phone || '').trim();
+  if (!phone) return res.status(400).json({ error: 'TG_INVALID_PHONE' });
+  const result = await runUbotAuth('send-code', {
+    firma_id: expectedFirma,
+    user_id: user.id,
+    phone,
+  });
+  if (!result.ok) {
+    return res.status(400).json({ error: String(result.error || 'TG_SEND_FAILED'), seconds: result.seconds, conflictLogin: result.conflictLogin });
+  }
+  res.json({ ok: true, phone: String(result.phone || phone) });
+});
+
+app.post('/api/telegram/link/verify', requireAuth, requireWriteAllowed, async (req, res) => {
+  const { user } = getReqUser(req);
+  const expectedFirma = user.rol === 'ega' ? 0 : user.firma_id ?? 0;
+  const code = String(req.body?.code || '').trim();
+  const password = String(req.body?.password || '');
+  const result = await runUbotAuth('verify', {
+    firma_id: expectedFirma,
+    user_id: user.id,
+    code,
+    password,
+  });
+  if (!result.ok) {
+    const errKey = String(result.error || 'TG_VERIFY_FAILED');
+    return res.status(errKey === 'TG_2FA_REQUIRED' ? 409 : 400).json({ error: errKey, conflictLogin: result.conflictLogin });
+  }
+  logAudit({
+    firma_id: user.firma_id,
+    kim_id: user.id,
+    amal: 'tg_web_link',
+    jadval: 'users',
+    jadval_id: user.id,
+    yangi: { phone: result.phone, firmaId: expectedFirma },
+    ip: clientIp(req),
+  });
+  // Sync recent chats & reload gtbridge asynchronously so UI responds fast
+  void runUserChatSync(expectedFirma, user.id).finally(() => restartGtbridgeBg());
+  res.json({ ok: true, phone: String(result.phone || ''), name: String(result.name || ''), username: String(result.username || '') });
+});
+
+app.post('/api/telegram/link/sync', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const expectedFirma = user.rol === 'ega' ? 0 : user.firma_id ?? 0;
+  const synced = await runUserChatSync(expectedFirma, user.id);
+  if (!synced.ok) return res.status(400).json({ error: 'TG_SYNC_FAILED', detail: synced.output });
+  res.json({ ok: true, message: synced.output });
+});
+
+app.delete('/api/telegram/link', requireAuth, requireWriteAllowed, async (req, res) => {
+  const { user } = getReqUser(req);
+  const expectedFirma = user.rol === 'ega' ? 0 : user.firma_id ?? 0;
+  await runUbotAuth('unlink', { firma_id: expectedFirma, user_id: user.id });
+  restartGtbridgeBg();
+  logAudit({
+    firma_id: user.firma_id,
+    kim_id: user.id,
+    amal: 'tg_web_unlink',
+    jadval: 'users',
+    jadval_id: user.id,
+    ip: clientIp(req),
+  });
+  res.json({ ok: true });
+});
+
 app.get('/api/admin/telegram-audit', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
   if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });

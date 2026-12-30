@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Building2, CheckCircle2, Instagram, Mail, Megaphone, MessageCircle, Plus, Send, ShieldAlert, Trash2 } from 'lucide-react';
+import { AlertTriangle, Building2, CheckCircle2, Instagram, Loader2, Mail, Megaphone, MessageCircle, Plus, RefreshCw, Send, ShieldAlert, Trash2 } from 'lucide-react';
 import { useApp } from '../lib/context';
 
 interface Dept {
@@ -80,6 +80,10 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
   const [auditBusy, setAuditBusy] = useState(false);
   const [phoneInput, setPhoneInput] = useState('');
   const [savingPhone, setSavingPhone] = useState(false);
+  const [tgStep, setTgStep] = useState<'phone' | 'code' | '2fa'>('phone');
+  const [tgCode, setTgCode] = useState('');
+  const [tg2fa, setTg2fa] = useState('');
+  const [syncingTg, setSyncingTg] = useState(false);
   const [newDept, setNewDept] = useState('');
 
   const load = useCallback(async () => {
@@ -135,44 +139,100 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
     }
   };
 
-  const saveMyTelegram = async (e: React.FormEvent) => {
+  const mapTgError = (msg: string) => {
+    switch (msg) {
+      case 'TG_INVALID_PHONE':
+        return t('integ.web_err_invalid_phone');
+      case 'TG_CODE_INVALID':
+        return t('integ.web_err_code_invalid');
+      case 'TG_CODE_EXPIRED':
+        return t('integ.web_err_code_expired');
+      case 'TG_2FA_REQUIRED':
+        return t('integ.web_err_2fa_required');
+      case 'TG_2FA_INVALID':
+        return t('integ.web_err_2fa_invalid');
+      case 'PHONE_ALREADY_LINKED':
+        return t('integ.web_err_phone_linked');
+      case 'TG_API_MISSING':
+        return t('integ.web_err_api_missing');
+      case 'TELETHON_MISSING':
+        return t('integ.web_err_telethon');
+      default:
+        return t('errors.server');
+    }
+  };
+
+  const handleSendTgCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!phoneInput.trim()) return;
     setSavingPhone(true);
     try {
-      const res = await apiFetch<{ ok: boolean; myTelegramPhone: string }>('/api/integrations/my-telegram', {
+      const res = await apiFetch<{ ok: boolean; phone: string }>('/api/telegram/link/start', {
         method: 'POST',
         body: JSON.stringify({ phone: phoneInput.trim() }),
       });
-      setData((prev) => ({
-        ...prev,
-        myTelegramPhone: res.myTelegramPhone,
-        myTelegramLinked: true,
-        telegramConnected: true,
-      }));
-      await refreshAuth();
-      showToast(t('inbox.phone_linked_ok'));
+      setPhoneInput(res.phone || phoneInput.trim());
+      setTgCode('');
+      setTg2fa('');
+      setTgStep('code');
+      showToast(t('integ.web_code_sent'));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'errors.server';
-      showToast(t(msg));
+      const msg = err instanceof Error ? err.message : '';
+      showToast(mapTgError(msg));
     } finally {
       setSavingPhone(false);
+    }
+  };
+
+  const handleVerifyTgCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPhone(true);
+    try {
+      await apiFetch<{ ok: boolean; phone: string }>('/api/telegram/link/verify', {
+        method: 'POST',
+        body: JSON.stringify({ code: tgCode.trim(), password: tg2fa }),
+      });
+      setTgStep('phone');
+      setTgCode('');
+      setTg2fa('');
+      showToast(t('integ.web_linked_ok'));
+      await refreshAuth();
+      await load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg === 'TG_2FA_REQUIRED') {
+        setTgStep('2fa');
+      }
+      showToast(mapTgError(msg));
+    } finally {
+      setSavingPhone(false);
+    }
+  };
+
+  const handleSyncTgChats = async () => {
+    setSyncingTg(true);
+    try {
+      await apiFetch('/api/telegram/link/sync', { method: 'POST' });
+      showToast(t('integ.web_sync_ok'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSyncingTg(false);
     }
   };
 
   const unlinkMyTelegram = async () => {
     setSavingPhone(true);
     try {
-      await apiFetch('/api/integrations/my-telegram', { method: 'DELETE' });
+      await apiFetch('/api/telegram/link', { method: 'DELETE' });
       setPhoneInput('');
-      setData((prev) => ({
-        ...prev,
-        myTelegramPhone: '',
-        myTelegramLinked: false,
-        telegramConnected: Boolean(prev.telegramId),
-      }));
+      setTgStep('phone');
+      setTgCode('');
+      setTg2fa('');
       await refreshAuth();
-      showToast(t('inbox.phone_unlinked_ok'));
+      await load();
+      showToast(t('integ.web_unlinked_ok'));
     } catch {
       showToast(t('errors.server'));
     } finally {
@@ -220,36 +280,109 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
             <Badge ok={data.myTelegramLinked || Boolean(data.telegramId)} />
           </div>
           <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-            {t('integ.my_phone_hint', { login: data.myLogin || user?.login || '' })}
+            {t('integ.web_easy_hint')}
           </p>
-          <form onSubmit={saveMyTelegram} className="space-y-2.5">
-            <label htmlFor="my-tg-phone" className="block text-[11px] font-semibold text-[var(--text-secondary)]">
-              {t('integ.my_phone_label')}
-            </label>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                id="my-tg-phone"
-                type="tel"
-                value={phoneInput}
-                onChange={(e) => setPhoneInput(e.target.value)}
-                placeholder={t('inbox.link_phone_placeholder')}
-                className="gt-input flex-1 min-w-[200px] px-3 py-2 text-sm font-mono-num"
-              />
-              <button type="submit" disabled={savingPhone || !phoneInput.trim()} className="gt-btn-primary px-4 py-2 text-xs cursor-pointer">
-                {t('integ.save_phone')}
-              </button>
-              {data.myTelegramLinked && (
+
+          {tgStep === 'phone' ? (
+            <form onSubmit={handleSendTgCode} className="space-y-2.5">
+              <label htmlFor="my-tg-phone" className="block text-[11px] font-semibold text-[var(--text-secondary)]">
+                {t('integ.my_phone_label')}
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="my-tg-phone"
+                  type="tel"
+                  value={phoneInput}
+                  onChange={(e) => setPhoneInput(e.target.value)}
+                  placeholder={t('inbox.link_phone_placeholder')}
+                  className="gt-input flex-1 min-w-[200px] px-3 py-2 text-sm font-mono-num"
+                />
+                <button
+                  type="submit"
+                  disabled={savingPhone || !phoneInput.trim()}
+                  className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {savingPhone && <Loader2 size={13} className="animate-spin" />}
+                  <span>{t('integ.web_send_code')}</span>
+                </button>
+                {data.mySessionExists && !data.mySessionMismatch && (
+                  <button
+                    type="button"
+                    disabled={syncingTg}
+                    onClick={handleSyncTgChats}
+                    className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw size={13} className={syncingTg ? 'animate-spin' : ''} />
+                    <span>{t('integ.web_sync_chats')}</span>
+                  </button>
+                )}
+                {(data.myTelegramLinked || data.mySessionExists) && (
+                  <button
+                    type="button"
+                    disabled={savingPhone}
+                    onClick={unlinkMyTelegram}
+                    className="gt-btn-secondary px-3 py-2 text-xs text-rose-400 hover:border-rose-400 cursor-pointer"
+                  >
+                    {t('integ.disconnect_phone')}
+                  </button>
+                )}
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleVerifyTgCode} className="space-y-3 p-3.5 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)]">
+              <div className="text-xs font-semibold text-[var(--text)] font-mono-num">{phoneInput}</div>
+              {tgStep === 'code' && (
+                <label className="block space-y-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                  <span>{t('integ.web_code_label')}</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={tgCode}
+                    onChange={(e) => setTgCode(e.target.value)}
+                    placeholder={t('integ.web_code_placeholder')}
+                    className="gt-input w-full px-3 py-2 text-sm font-mono-num tracking-widest"
+                  />
+                </label>
+              )}
+              {tgStep === '2fa' && (
+                <label className="block space-y-1 text-[11px] font-semibold text-[var(--text-secondary)]">
+                  <span>{t('integ.web_2fa_label')}</span>
+                  <input
+                    type="password"
+                    required
+                    value={tg2fa}
+                    onChange={(e) => setTg2fa(e.target.value)}
+                    placeholder={t('integ.web_2fa_placeholder')}
+                    className="gt-input w-full px-3 py-2 text-sm"
+                  />
+                </label>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={savingPhone}
+                  className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {savingPhone && <Loader2 size={13} className="animate-spin" />}
+                  <span>{t('integ.web_verify')}</span>
+                </button>
                 <button
                   type="button"
                   disabled={savingPhone}
-                  onClick={unlinkMyTelegram}
-                  className="gt-btn-secondary px-3 py-2 text-xs text-rose-400 hover:border-rose-400 cursor-pointer"
+                  onClick={() => {
+                    setTgStep('phone');
+                    setTgCode('');
+                    setTg2fa('');
+                  }}
+                  className="gt-btn-secondary px-3 py-2 text-xs cursor-pointer"
                 >
-                  {t('integ.disconnect_phone')}
+                  {t('common.cancel')}
                 </button>
-              )}
-            </div>
-          </form>
+              </div>
+            </form>
+          )}
+
           <div className="text-[11px] text-[var(--text-muted)] flex flex-wrap items-center gap-3">
             <span>{t('integ.my_account_only')}</span>
             {data.myTelegramPhone && <span className="font-mono-num text-[var(--text-secondary)]">{data.myTelegramPhone}</span>}
@@ -280,18 +413,6 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
                   : t('integ.twofa_inactive')}
               </span>
             </div>
-            {(!data.mySessionExists || data.mySessionMismatch) && (
-              <div className="mt-2 p-3 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] space-y-1.5">
-                <div className="font-semibold text-[var(--text)]">{t('integ.step2_title')}</div>
-                <p className="text-[var(--text-secondary)] leading-relaxed">{t('integ.step2_desc')}</p>
-                <code className="block px-2.5 py-1.5 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[var(--text)] select-all">
-                  cd /var/www/grandturan &amp;&amp; bash ulash.sh
-                </code>
-                <div className="text-[10px] font-mono-num text-[var(--text-muted)]">
-                  Firma ID: <strong className="text-[var(--text)]">{data.myFirmaId}</strong> · User ID: <strong className="text-[var(--text)]">{data.myUserId}</strong>
-                </div>
-              </div>
-            )}
           </div>
         </div>
 

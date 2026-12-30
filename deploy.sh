@@ -29,8 +29,11 @@ fi
 if ! grep -q "os.environ.get('UB_FIRMA'" ubot.py; then
   echo "OGOHLANTIRISH: ubot.py da yangi UB_FIRMA tuzatmasi topilmadi!"
 fi
-python3 -m py_compile ubot.py bridge.py tahlil.py eslat.py
+python3 -m py_compile ubot.py ubot_auth.py bridge.py tahlil.py eslat.py
 bash -n ulash.sh
+if [ -f .env ] && grep -qE "^(UB_FIRMA|UB_USER)=" .env; then
+  echo "OGOHLANTIRISH: .env da eski UB_FIRMA / UB_USER qatorlari bor (o'chirish tavsiya etiladi)."
+fi
 
 echo "4/6  Kutubxonalar va build..."
 npm install --legacy-peer-deps
