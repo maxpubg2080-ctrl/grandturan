@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Building2, CheckCircle2, Instagram, Loader2, Mail, Megaphone, MessageCircle, Plus, RefreshCw, Send, ShieldAlert, Trash2 } from 'lucide-react';
+import { AlertTriangle, Building2, CheckCircle2, Copy, Instagram, Loader2, Mail, Megaphone, MessageCircle, Plus, RefreshCw, Send, ShieldAlert, Trash2, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 
 interface Dept {
@@ -85,6 +85,10 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
   const [tg2fa, setTg2fa] = useState('');
   const [syncingTg, setSyncingTg] = useState(false);
   const [newDept, setNewDept] = useState('');
+  const [channelModal, setChannelModal] = useState<'ig' | 'wa' | null>(null);
+  const [channelAccount, setChannelAccount] = useState('');
+  const [channelToken, setChannelToken] = useState('');
+  const [savingChannel, setSavingChannel] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -237,6 +241,50 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       showToast(t('errors.server'));
     } finally {
       setSavingPhone(false);
+    }
+  };
+
+  const openChannelModal = (ch: 'ig' | 'wa') => {
+    setChannelModal(ch);
+    setChannelAccount(ch === 'ig' ? data.instagramAccount || '' : data.whatsappNumber || '');
+    setChannelToken('');
+  };
+
+  const handleSaveChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!channelModal) return;
+    setSavingChannel(true);
+    try {
+      const url = channelModal === 'ig' ? '/api/integrations/instagram' : '/api/integrations/whatsapp';
+      const body =
+        channelModal === 'ig'
+          ? { account: channelAccount.trim(), token: channelToken.trim() }
+          : { phone: channelAccount.trim(), token: channelToken.trim() };
+      await apiFetch(url, { method: 'POST', body: JSON.stringify(body) });
+      showToast(t('common.saved'));
+      setChannelModal(null);
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSavingChannel(false);
+    }
+  };
+
+  const handleDisconnectChannel = async () => {
+    if (!channelModal) return;
+    setSavingChannel(true);
+    try {
+      await apiFetch(channelModal === 'ig' ? '/api/integrations/instagram' : '/api/integrations/whatsapp', {
+        method: 'DELETE',
+      });
+      showToast(t('integ.web_unlinked_ok'));
+      setChannelModal(null);
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSavingChannel(false);
     }
   };
 
@@ -547,30 +595,152 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       <div className="gt-card p-6 space-y-4">
         <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">{t('integ.other')}</div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div className="p-4 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-2.5 text-xs font-semibold text-[var(--text)]">
-              <Instagram size={16} className="text-pink-400" /> Instagram
+          <button
+            type="button"
+            onClick={() => openChannelModal('ig')}
+            className="p-4 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer text-left"
+          >
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-2.5 text-xs font-semibold text-[var(--text)]">
+                <Instagram size={16} className="text-pink-400" /> Instagram
+              </div>
+              {data.instagramAccount && (
+                <div className="text-[10px] text-[var(--text-muted)] font-mono-num truncate mt-0.5">{data.instagramAccount}</div>
+              )}
             </div>
             <Badge ok={data.instagramConnected} />
-          </div>
-          <div className="p-4 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-2.5 text-xs font-semibold text-[var(--text)]">
-              <MessageCircle size={16} className="text-emerald-400" /> WhatsApp
+          </button>
+          <button
+            type="button"
+            onClick={() => openChannelModal('wa')}
+            className="p-4 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer text-left"
+          >
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-2.5 text-xs font-semibold text-[var(--text)]">
+                <MessageCircle size={16} className="text-emerald-400" /> WhatsApp
+              </div>
+              {data.whatsappNumber && (
+                <div className="text-[10px] text-[var(--text-muted)] font-mono-num truncate mt-0.5">{data.whatsappNumber}</div>
+              )}
             </div>
             <Badge ok={data.whatsappConnected} />
-          </div>
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('/pochta')}
-            className="p-4 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer"
+            className="p-4 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer text-left"
           >
-            <div className="inline-flex items-center gap-2.5 text-xs font-semibold text-[var(--text)]">
-              <Mail size={16} className="text-sky-400" /> Pochta
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-2.5 text-xs font-semibold text-[var(--text)]">
+                <Mail size={16} className="text-sky-400" /> Pochta
+              </div>
+              {data.emailAddress && (
+                <div className="text-[10px] text-[var(--text-muted)] font-mono-num truncate mt-0.5">{data.emailAddress}</div>
+              )}
             </div>
             <Badge ok={data.emailConnected} />
           </button>
         </div>
       </div>
+
+      {/* Instagram / WhatsApp Connect Modal */}
+      {channelModal && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={handleSaveChannel} className="gt-popover w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[var(--text)] inline-flex items-center gap-2">
+                {channelModal === 'ig' ? (
+                  <>
+                    <Instagram size={16} className="text-pink-400" /> {t('integ.ig_connect')}
+                  </>
+                ) : (
+                  <>
+                    <MessageCircle size={16} className="text-emerald-400" /> {t('integ.wa_connect')}
+                  </>
+                )}
+              </h3>
+              <button type="button" onClick={() => setChannelModal(null)} className="p-1 text-[var(--text-muted)] cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] text-[11px] space-y-1.5 text-[var(--text-secondary)]">
+              <div className="font-semibold text-[var(--text)]">{t('integ.webhook_label')}</div>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 truncate px-2 py-1 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[10px]">
+                  {`${window.location.origin}/api/${channelModal === 'ig' ? 'instagram' : 'whatsapp'}/webhook`}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(
+                      `${window.location.origin}/api/${channelModal === 'ig' ? 'instagram' : 'whatsapp'}/webhook`
+                    );
+                    showToast(t('common.saved'));
+                  }}
+                  className="gt-btn-secondary p-1.5 cursor-pointer"
+                  aria-label="Copy webhook URL"
+                >
+                  <Copy size={12} />
+                </button>
+              </div>
+              <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">{t('integ.ch_hint')}</p>
+            </div>
+
+            <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+              <span>{channelModal === 'ig' ? t('integ.ig_account_label') : t('integ.wa_phone_label')}</span>
+              <input
+                type={channelModal === 'ig' ? 'text' : 'tel'}
+                required
+                value={channelAccount}
+                onChange={(e) => setChannelAccount(e.target.value)}
+                placeholder={channelModal === 'ig' ? '@grandturan_travel' : '+998901234567'}
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+              />
+            </label>
+
+            <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+              <span>{t('integ.ch_token_label')}</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={channelToken}
+                onChange={(e) => setChannelToken(e.target.value)}
+                placeholder={t('integ.ch_token_placeholder')}
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+              />
+            </label>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {(channelModal === 'ig' ? data.instagramConnected : data.whatsappConnected) ? (
+                <button
+                  type="button"
+                  disabled={savingChannel}
+                  onClick={handleDisconnectChannel}
+                  className="gt-btn-secondary px-3 py-2 text-xs text-[var(--danger)] cursor-pointer"
+                >
+                  {t('mail.disconnect')}
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setChannelModal(null)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingChannel}
+                  className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {savingChannel && <Loader2 size={13} className="animate-spin" />}
+                  <span>{t('common.save')}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Departments grid matching image_cb2abbcc.png */}
       <div className="gt-card p-6 space-y-4">

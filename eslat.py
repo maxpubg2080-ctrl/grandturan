@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""Uchishdan 1 kun oldin mijozga eslatma (userbot orqali, mas'ul xodimning o'z nomidan).
+"""Uchishdan 1 kun oldin eslatmani FAQAT CRM BOT ga yuboradi (mijozlarga userbot orqali YOZMAYDI!).
 
-  eslat.py         - haqiqiy yuborish
-  eslat.py --dry   - faqat ko'rsatish (hech narsa yuborilmaydi)
+  eslat.py         - haqiqiy yuborish (mas'ul xodim / boshliq / ega bot chatiga)
+  eslat.py --dry   - faqat ekranga chiqarish
 """
-import asyncio
-import re
+import json
 import sqlite3
 import sys
+import urllib.request
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
-SESS = HERE / 'sessions'
 ZONE = ZoneInfo('Asia/Tashkent')
 DRY = '--dry' in sys.argv
 
@@ -45,99 +44,56 @@ def con():
     return c
 
 
-def norm(s):
-    return re.sub(r'[^0-9a-z]', '', (s or '').lower())
+def tg_bot_send(token, chat_id, text):
+    if not token or not chat_id:
+        return False
+    data = json.dumps({'chat_id': chat_id, 'text': text[:4000]}).encode()
+    req = urllib.request.Request(
+        f'https://api.telegram.org/bot{token}/sendMessage',
+        data=data,
+        headers={'Content-Type': 'application/json'},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return bool(json.loads(r.read().decode()).get('ok', False))
+    except Exception as e:
+        print('BOT XATO:', e, flush=True)
+        return False
 
 
-def digits(s):
-    return re.sub(r'[^0-9]', '', s or '')
-
-
-def matn(r):
+def format_reminder(r):
     d = dict(r)
     sev = (d.get('qayerdan') or '').strip()
     dst = (d.get('qayerga') or '').strip()
-    yo = f'{sev} - {dst}' if (sev or dst) else (d.get('reys') or '')
+    yo = f'{sev} → {dst}' if (sev or dst) else (d.get('reys') or '')
     sana = (d.get('uchish_vaqt') or '')[:16]
     return (
-        f"Assalomu alaykum, {d.get('yulovchi')}!\n\n"
-        f"✈️ Eslatma: sizning {yo} reysingiz ertaga — {sana}.\n"
-        f"Reys: {d.get('reys') or ''}\n\n"
-        f"Yaxshi yo'l tilaymiz! 🌍\nGrand Turan"
+        f"✈️ Eslatma: parvoz ertaga ({sana})\n"
+        f"👤 Yo‘lovchi: {d.get('yulovchi') or '—'}\n"
+        f"🛫 Yo‘nalish: {yo}\n"
+        f"🎫 Reys: {d.get('reys') or '—'}\n\n"
+        f"Bu xabar faqat CRM botga yuborildi (mijozning shaxsiy chatiga yozilmadi)."
     )
 
 
-def chatlar(c, firma, user_id):
-    rows = c.execute(
-        "SELECT id, ism, tashqi_id FROM suhbatlar "
-        "WHERE firma_id=? AND masul_id=? AND kanal='tg' "
-        "AND tashqi_id IS NOT NULL AND tashqi_id<>'' AND tashqi_id NOT IN ('777000','42777')",
-        (firma, user_id)
-    ).fetchall()
-    return [{'id': r['id'], 'ism': r['ism'] or '', 'peer': r['tashqi_id'], 'n': norm(r['ism'])} for r in rows]
-
-
-def mijozlar(c, firma, user_id):
-    rows = c.execute(
-        "SELECT ism, telefon, telegram FROM mijozlar WHERE firma_id=? AND masul_id=?",
-        (firma, user_id)
-    ).fetchall()
-    return [{'ism': r['ism'] or '', 'tel': digits(r['telefon']), 'tg': (r['telegram'] or '').strip(), 'n': norm(r['ism'])} for r in rows]
-
-
-def peer_top(chat_list, mijoz_list, yulovchi, telefon=''):
-    n = norm(yulovchi)
-    tel = digits(telefon)
-    if not n and not tel:
-        return None
-    if n:
-        for ch in chat_list:
-            if ch['n'] == n and re.match(r'^-?\d+$', str(ch['peer'])):
-                return ('id', ch['peer'])
-    for m in mijoz_list:
-        if m['tg'] and ((n and m['n'] == n) or (tel and len(tel) >= 9 and m['tel'] and m['tel'][-9:] == tel[-9:])):
-            t = m['tg']
-            return ('tg', t if t.startswith('@') else '@' + t.lstrip('@'))
-    if n and len(n) >= 4:
-        for ch in chat_list:
-            if re.match(r'^-?\d+$', str(ch['peer'])) and (n in ch['n'] or (len(ch['n']) >= 4 and ch['n'] in n)):
-                return ('id', ch['peer'])
-    return None
-
-
-async def main():
-    from telethon import TelegramClient
-
-    api_id = int(env('TG_API_ID', '0') or 0)
-    api_hash = env('TG_API_HASH', '')
-    if not api_id or not api_hash:
-        raise SystemExit('XATO: .env da TG_API_ID / TG_API_HASH yoq')
-
+def main():
     c = con()
     ertasiga = (datetime.now(ZONE) + timedelta(days=1)).strftime('%Y-%m-%d')
-    print(f'ESLAT (dry={DRY}) ertaga={ertasiga}', flush=True)
+    print(f'ESLAT -> CRM BOT (dry={DRY}) ertaga={ertasiga}', flush=True)
+
+    firm_tokens = {
+        r['id']: (r['bot_token'] or '').strip()
+        for r in c.execute('SELECT id, bot_token FROM firmalar').fetchall()
+    }
+    env_token = env('BOT_TOKEN', '')
+    default_token = env_token or next((t for t in firm_tokens.values() if t), '')
 
     reyslar = c.execute(
         "SELECT * FROM aviabiletlar WHERE substr(uchish_vaqt,1,10)=? "
         "AND lower(COALESCE(holat,'')) NOT LIKE '%bekor%'",
-        (ertasiga,)
+        (ertasiga,),
     ).fetchall()
     print('ertangi reyslar:', len(reyslar), flush=True)
-
-    clientlar = {}
-
-    async def cl(firma_id, user_id):
-        key = (firma_id, user_id)
-        if key in clientlar:
-            return clientlar[key]
-        p = SESS / f"{firma_id}_{user_id}"
-        if not Path(str(p) + '.session').exists():
-            clientlar[key] = None
-            return None
-        k = TelegramClient(str(p), api_id, api_hash)
-        await k.connect()
-        clientlar[key] = k if await k.is_user_authorized() else None
-        return clientlar[key]
 
     ok = 0
     for r in reyslar:
@@ -145,46 +101,46 @@ async def main():
         if c.execute('SELECT 1 FROM eslatmalar WHERE dedupe_key=?', (key,)).fetchone():
             continue
         firma = int(r['firma_id'] or 0)
-        user = r['masul_id']
-        if not user:
-            print('masul_id yoq (otkazildi):', r['yulovchi'], flush=True)
-            continue
-        user = int(user)
-        d = dict(r)
-        p = peer_top(chatlar(c, firma, user), mijozlar(c, firma, user), d.get('yulovchi'), '')
-        if not p:
-            print('chat topilmadi:', d.get('yulovchi'), flush=True)
-            continue
-        k = await cl(firma, user)
-        if not k:
-            print(f'sessiya yoq: firma={firma} user={user}', flush=True)
-            continue
-        text = matn(r)
+        masul_id = r['masul_id']
+        tg_chat = ''
+        if masul_id:
+            u = c.execute("SELECT tg_chat FROM users WHERE id=? AND faol=1", (int(masul_id),)).fetchone()
+            tg_chat = (u['tg_chat'] or '').strip() if u else ''
+        if not tg_chat:
+            boss = c.execute(
+                "SELECT tg_chat FROM users WHERE firma_id=? AND rol='boshliq' AND faol=1 AND TRIM(COALESCE(tg_chat,''))<>'' LIMIT 1",
+                (firma,),
+            ).fetchone()
+            tg_chat = (boss['tg_chat'] or '').strip() if boss else ''
+        if not tg_chat:
+            owner = c.execute(
+                "SELECT tg_chat FROM users WHERE rol='ega' AND faol=1 AND TRIM(COALESCE(tg_chat,''))<>'' ORDER BY id ASC LIMIT 1"
+            ).fetchone()
+            tg_chat = (owner['tg_chat'] or '').strip() if owner else ''
+
+        token = firm_tokens.get(firma, '') or default_token
+        text = format_reminder(r)
         if DRY:
-            print('---', d.get('yulovchi'), '->', p, '\n', text, flush=True)
+            print('---', r['yulovchi'], '-> BOT', tg_chat or '(tg_chat yoq)', '\n', text, flush=True)
             continue
-        try:
-            await k.send_message(int(p[1]) if p[0] == 'id' else p[1], text)
+        if not token or not tg_chat:
+            print('OTKAZILDI (bot_token yoki tg_chat yoq):', r['yulovchi'], flush=True)
+            continue
+        if tg_bot_send(token, tg_chat, text):
             c.execute(
                 "INSERT INTO eslatmalar (firma_id, savdo_id, mijoz_id, tur, yuborilish, "
                 "kanal, holat, matn, dedupe_key, yuborilgan_vaqt) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (firma, None, None, 'uchish', ertasiga, 'telegram', 'yuborildi',
-                 text, key, datetime.now(ZONE).strftime('%Y-%m-%d %H:%M:%S'))
+                (firma, None, None, 'uchish', ertasiga, 'tg_bot', 'yuborildi',
+                 text, key, datetime.now(ZONE).strftime('%Y-%m-%d %H:%M:%S')),
             )
             c.commit()
             ok += 1
-            print('YUBORILDI:', d.get('yulovchi'), flush=True)
-            await asyncio.sleep(2)
-        except Exception as e:
-            print('XATO:', d.get('yulovchi'), e, flush=True)
+            print('BOTGA YUBORILDI:', r['yulovchi'], flush=True)
 
-    for k in clientlar.values():
-        if k:
-            await k.disconnect()
     c.close()
-    print(f'TAYYOR. yuborildi: {ok}')
+    print(f'TAYYOR. botga yuborildi: {ok}')
 
 
 if __name__ == '__main__':
-    asyncio.run(main())
+    main()

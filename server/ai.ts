@@ -607,27 +607,43 @@ export async function buildEditedChatReport(params: {
     .all(params.userId) as Array<{ id: number; ism: string; oxirgi_vaqt: string; oqilmagan: number }>;
 
   const candidates: Array<{ name: string; dt: string; transcript: string }> = [];
+  const answeredNames: string[] = [];
   for (const r of rows) {
     const msgs = db
       .prepare(`SELECT kim, matn FROM xabarlar WHERE suhbat_id = ? AND TRIM(COALESCE(matn,'')) != '' ORDER BY id DESC LIMIT 6`)
       .all(r.id) as Array<{ kim: string; matn: string }>;
     if (msgs.length === 0) continue;
     const ordered = msgs.reverse();
-    if (ordered[ordered.length - 1].kim !== 'mijoz') continue;
+    const lastKim = ordered[ordered.length - 1].kim;
+    if (lastKim !== 'mijoz') {
+      answeredNames.push(String(r.ism || 'Mijoz').slice(0, 26));
+      continue;
+    }
     const transcript = ordered
       .map((m) => `${m.kim === 'mijoz' ? 'M' : 'X'}: ${String(m.matn || '').trim().slice(0, 90)}`)
       .join('\n');
     candidates.push({ name: String(r.ism || 'Mijoz').slice(0, 30), dt: String(r.oxirgi_vaqt || '').slice(0, 16), transcript });
   }
 
+  const statsLine =
+    params.locale === 'ru'
+      ? `📊 Статус: ждут ответа — ${candidates.length}, отвечено — ${answeredNames.length}`
+      : params.locale === 'en'
+      ? `📊 Summary: awaiting reply — ${candidates.length}, replied — ${answeredNames.length}`
+      : `📊 Holat: javob kutmoqda — ${candidates.length}, javob berilgan — ${answeredNames.length}`;
+  const answeredLine =
+    answeredNames.length > 0
+      ? `\n✅ ${params.locale === 'ru' ? 'Отвечено' : params.locale === 'en' ? 'Replied' : 'Javob berilgan'}: ${answeredNames.slice(0, 8).join(', ')}`
+      : '';
+
   if (candidates.length === 0) {
     const emptyMsg =
       params.locale === 'ru'
-        ? `✅ ${params.userName}, нет личных чатов, ожидающих ответа.`
+        ? `✅ ${params.userName}, нет личных чатов, ожидающих ответа.\n${statsLine}${answeredLine}`
         : params.locale === 'en'
-        ? `✅ ${params.userName}, you have no personal chats awaiting a reply.`
-        : `✅ ${params.userName}, javob kutayotgan shaxsiy chatlaringiz yo‘q.`;
-    return { ok: true, text: emptyMsg, chatCount: 0 };
+        ? `✅ ${params.userName}, you have no personal chats awaiting a reply.\n${statsLine}${answeredLine}`
+        : `✅ ${params.userName}, javob kutayotgan shaxsiy chatlaringiz yo‘q.\n${statsLine}${answeredLine}`;
+    return { ok: true, text: emptyMsg, chatCount: answeredNames.length };
   }
 
   const langRule =
@@ -635,7 +651,7 @@ export async function buildEditedChatReport(params: {
   const block = candidates.map((c, i) => `[${i + 1}] ${c.name} (${c.dt})\n${c.transcript}`).join('\n\n');
   const prompt = [
     `Analyze these unanswered travel-agency chats in ${langRule}.`,
-    'For EACH chat write 1 short status note and 1 polite ready-to-send edited reply draft.',
+    'For EACH chat write 1 short status note (what happened) and 1 polite ready-to-send draft reply (for the staff member to review — never auto-sent).',
     'Keep it concise, numbered, formatted for Telegram (plain text, no markdown tables).',
     block,
   ].join('\n\n');
@@ -643,12 +659,12 @@ export async function buildEditedChatReport(params: {
   const res = await runAiTask(params.firmaId || 1, 'xulosa', prompt, { locale: params.locale });
   if (!res.ok) {
     const fallback =
-      `📊 ${params.userName} — javob kutayotgan shaxsiy chatlar (${candidates.length}):\n\n` +
+      `📊 ${params.userName}\n${statsLine}${answeredLine}\n\n⏳ Javob kutayotganlar (${candidates.length}):\n` +
       candidates.map((c, i) => `${i + 1}) ${c.name} (${c.dt})`).join('\n');
     return { ok: false, text: fallback, chatCount: candidates.length, error: res.error };
   }
 
-  const header = `🤖 AI tahlil va javob tahriri — ${params.userName} (${candidates.length} chat)\n\n`;
+  const header = `🤖 AI tahlil (faqat CRM botga) — ${params.userName}\n${statsLine}${answeredLine}\n\n`;
   return { ok: true, text: (header + res.text).slice(0, 3900), chatCount: candidates.length };
 }
 

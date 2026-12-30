@@ -80,7 +80,8 @@ export function canAccessRoute(rol: Role, routeKey: string): boolean {
 
   if (shared.has(routeKey)) return true;
   if (egaOnly.has(routeKey)) return rol === 'ega';
-  if (routeKey === 'audit' || routeKey === 'import') return rol === 'boshliq' || rol === 'ega';
+  if (routeKey === 'audit') return rol === 'ega';
+  if (routeKey === 'import') return rol === 'boshliq' || rol === 'ega';
   if (bossOnly.has(routeKey)) return rol === 'boshliq';
   return false;
 }

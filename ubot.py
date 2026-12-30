@@ -113,7 +113,7 @@ def save_conv(con, firma_id, masul_id, tg_phone, peer_id, name, msgs):
         cur.execute(
             """INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal)
                VALUES (?,?,?,?,?,?, 'tg')""",
-            (msg_firma, sid, 'bot' if out else 'mijoz', text[:2000], 1 if out else 0, dt))
+            (msg_firma, sid, 'xodim' if out else 'mijoz', text[:2000], 2 if out else 1, dt))
     con.commit()
     return sid
 

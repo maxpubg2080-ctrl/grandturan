@@ -25,7 +25,7 @@ import { analyzeImageText, buildEditedChatReport, chatWithAssistant, getMonthlyU
 import { generateProposalPdf } from './server/pdf';
 import { buildSampleImportWorkbook, buildStyledWorkbook } from './server/excel';
 import { buildUserKpiSummary, handleBotCallback, handleBotTextMessage, verifyTelegramInitData } from './server/bot';
-import { tgRouter, tgSendPlain } from './server/tg';
+import { startBotPolling, tgRouter, tgSendPlain } from './server/tg';
 import { startWatchers } from './server/watch';
 import { canAccessRoute, isChatOwnedByUser, personalChatScope, Role, scopeSql } from './src/shared/scope';
 import { Locale, normalizeLocale } from './src/shared/i18n-core';
@@ -2199,7 +2199,7 @@ app.post('/api/ai/javob', requireAuth, async (req, res) => {
 
 app.post('/api/ai/tahrir-hisobot', requireAuth, async (req, res) => {
   const { user, firm } = getReqUser(req);
-  const fid = effectiveFirmId(user) ?? 1;
+  const fid = resolveMailFirmId(user) ?? 0;
   const report = await buildEditedChatReport({
     firmaId: fid,
     userId: user.id,
@@ -3911,6 +3911,9 @@ app.get('/api/integrations', requireAuth, (req, res) => {
   const hasEskiz = Boolean(process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD && user.telefon);
   const hasTgBot = Boolean(botToken && user.tg_chat);
 
+  const igCfg = readChannelConfig(user, 'ig');
+  const waCfg = readChannelConfig(user, 'wa');
+
   res.json({
     // Personal Telegram is strictly per-account (never marked connected merely because firm has a bot token)
     telegramConnected: Boolean(myPhone || user.tg_chat),
@@ -3929,10 +3932,12 @@ app.get('/api/integrations', requireAuth, (req, res) => {
     twoFaHasBot: hasTgBot,
     twoFaHasSms: hasEskiz,
     firmBotConfigured: Boolean(botToken),
-    instagramConnected: Boolean(firm?.ig_account),
-    instagramAccount: firm?.ig_account || '',
-    whatsappConnected: Boolean(firm?.wa_raqam),
-    whatsappNumber: firm?.wa_raqam || '',
+    instagramConnected: Boolean(igCfg.account),
+    instagramAccount: igCfg.account,
+    instagramHasToken: Boolean(igCfg.hasToken),
+    whatsappConnected: Boolean(waCfg.account),
+    whatsappNumber: waCfg.account,
+    whatsappHasToken: Boolean(waCfg.hasToken),
     emailConnected: Boolean(mailCfg?.pochta_email && mailCfg?.pochta_pass_enc),
     emailAddress: String(mailCfg?.pochta_email || ''),
     departments,
@@ -4350,9 +4355,118 @@ app.delete('/api/integrations/my-telegram', requireAuth, (req, res) => {
   res.json({ ok: true, myTelegramPhone: '', user: loadUserById(user.id) });
 });
 
+function readChannelConfig(user: AuthUser, channel: 'ig' | 'wa'): { account: string; hasToken: boolean } {
+  const fid = user.rol === 'ega' ? 0 : user.firma_id ?? 0;
+  if (fid === 0) {
+    const accKey = channel === 'ig' ? 'ig_account' : 'wa_raqam';
+    const tokKey = channel === 'ig' ? 'ig_token_enc' : 'wa_token_enc';
+    const rows = db
+      .prepare(`SELECT kalit, qiymat FROM sozlamalar WHERE firma_id = 0 AND kalit IN (?, ?)`)
+      .all(accKey, tokKey) as Array<{ kalit: string; qiymat: string }>;
+    const map = new Map(rows.map((r) => [r.kalit, String(r.qiymat || '')]));
+    return { account: map.get(accKey) || '', hasToken: Boolean(map.get(tokKey)) };
+  }
+  const f = db
+    .prepare(`SELECT ig_account, ig_token, wa_raqam, wa_token FROM firmalar WHERE id = ?`)
+    .get(fid) as { ig_account?: string; ig_token?: string; wa_raqam?: string; wa_token?: string } | undefined;
+  if (!f) return { account: '', hasToken: false };
+  return channel === 'ig'
+    ? { account: String(f.ig_account || ''), hasToken: Boolean(f.ig_token) }
+    : { account: String(f.wa_raqam || ''), hasToken: Boolean(f.wa_token) };
+}
+
+function saveChannelConfig(user: AuthUser, channel: 'ig' | 'wa', account: string, tokenPlain?: string) {
+  const fid = user.rol === 'ega' ? 0 : user.firma_id ?? 0;
+  const cleanAccount = String(account || '').trim();
+  const cleanToken = String(tokenPlain || '').trim();
+  if (fid === 0) {
+    const accKey = channel === 'ig' ? 'ig_account' : 'wa_raqam';
+    const tokKey = channel === 'ig' ? 'ig_token_enc' : 'wa_token_enc';
+    const upsert = db.prepare(
+      `INSERT INTO sozlamalar (firma_id, kalit, qiymat) VALUES (0, ?, ?)
+       ON CONFLICT(firma_id, kalit) DO UPDATE SET qiymat = excluded.qiymat`
+    );
+    upsert.run(accKey, cleanAccount);
+    if (!cleanAccount) {
+      upsert.run(tokKey, '');
+    } else if (cleanToken) {
+      upsert.run(tokKey, encryptMailSecret(cleanToken, SESSION_SECRET));
+    }
+    return;
+  }
+  if (channel === 'ig') {
+    if (!cleanAccount) {
+      db.prepare(`UPDATE firmalar SET ig_account = '', ig_token = '' WHERE id = ?`).run(fid);
+    } else if (cleanToken) {
+      db.prepare(`UPDATE firmalar SET ig_account = ?, ig_token = ? WHERE id = ?`).run(cleanAccount, cleanToken, fid);
+    } else {
+      db.prepare(`UPDATE firmalar SET ig_account = ? WHERE id = ?`).run(cleanAccount, fid);
+    }
+  } else {
+    if (!cleanAccount) {
+      db.prepare(`UPDATE firmalar SET wa_raqam = '', wa_token = '' WHERE id = ?`).run(fid);
+    } else if (cleanToken) {
+      db.prepare(`UPDATE firmalar SET wa_raqam = ?, wa_token = ? WHERE id = ?`).run(cleanAccount, cleanToken, fid);
+    } else {
+      db.prepare(`UPDATE firmalar SET wa_raqam = ? WHERE id = ?`).run(cleanAccount, fid);
+    }
+  }
+}
+
+app.post('/api/integrations/instagram', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const account = String(req.body?.account || '').trim().replace(/^@/, '');
+  const token = String(req.body?.token || '').trim();
+  if (!account) return res.status(400).json({ error: 'VALIDATION' });
+  saveChannelConfig(user, 'ig', `@${account}`, token);
+  logAudit({
+    firma_id: user.firma_id,
+    kim_id: user.id,
+    amal: 'ig_connect',
+    jadval: user.rol === 'ega' ? 'sozlamalar' : 'firmalar',
+    jadval_id: user.firma_id ?? 0,
+    yangi: { account: `@${account}`, hasToken: Boolean(token) },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, account: `@${account}` });
+});
+
+app.delete('/api/integrations/instagram', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  saveChannelConfig(user, 'ig', '');
+  res.json({ ok: true });
+});
+
+app.post('/api/integrations/whatsapp', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const phone = String(req.body?.phone || '').trim();
+  const token = String(req.body?.token || '').trim();
+  if (!phone || phone.replace(/\D/g, '').length < 9) return res.status(400).json({ error: 'VALIDATION' });
+  const norm = '+' + phone.replace(/\D/g, '');
+  saveChannelConfig(user, 'wa', norm, token);
+  logAudit({
+    firma_id: user.firma_id,
+    kim_id: user.id,
+    amal: 'wa_connect',
+    jadval: user.rol === 'ega' ? 'sozlamalar' : 'firmalar',
+    jadval_id: user.firma_id ?? 0,
+    yangi: { phone: norm, hasToken: Boolean(token) },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, phone: norm });
+});
+
+app.delete('/api/integrations/whatsapp', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  saveChannelConfig(user, 'wa', '');
+  res.json({ ok: true });
+});
+
 app.post('/api/integrations/department', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = effectiveFirmId(user) ?? 1;
+  const firstFirm = db.prepare(`SELECT id FROM firmalar ORDER BY id ASC LIMIT 1`).get() as { id: number } | undefined;
+  const fid = effectiveFirmId(user) ?? firstFirm?.id ?? null;
+  if (!fid) return res.status(400).json({ error: 'VALIDATION' });
   const nom = String(req.body?.nom || '').trim().toUpperCase();
   if (!nom) return res.status(400).json({ error: 'VALIDATION' });
   const r = db.prepare(`INSERT INTO bolimlar (firma_id, nom, telegram_holat, instagram_holat, yaratilgan) VALUES (?, ?, 'ulanmagan', 'ulanmagan', ?)`).run(fid, nom, nowIso());
@@ -4361,7 +4475,9 @@ app.post('/api/integrations/department', requireAuth, requireWriteAllowed, (req,
 
 app.delete('/api/integrations/department/:id', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = effectiveFirmId(user) ?? 1;
+  const firstFirm = db.prepare(`SELECT id FROM firmalar ORDER BY id ASC LIMIT 1`).get() as { id: number } | undefined;
+  const fid = effectiveFirmId(user) ?? firstFirm?.id ?? null;
+  if (!fid) return res.json({ ok: true });
   db.prepare(`DELETE FROM bolimlar WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
   res.json({ ok: true });
 });
@@ -4919,6 +5035,7 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`GrandTuran CRM server running on http://localhost:${PORT}`);
     startWatchers();
+    startBotPolling();
   });
 }
 

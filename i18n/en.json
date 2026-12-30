@@ -811,5 +811,13 @@
   "integ.web_err_2fa_invalid": "Invalid Telegram 2FA password.",
   "integ.web_err_phone_linked": "This phone number is already linked to another account.",
   "integ.web_err_api_missing": "Server .env is missing TG_API_ID / TG_API_HASH.",
-  "integ.web_err_telethon": "Telethon is not installed on the server (ubot/.venv)."
+  "integ.web_err_telethon": "Telethon is not installed on the server (ubot/.venv).",
+  "integ.ig_connect": "Connect Instagram",
+  "integ.wa_connect": "Connect WhatsApp",
+  "integ.ig_account_label": "Instagram handle (@username)",
+  "integ.wa_phone_label": "WhatsApp Business phone",
+  "integ.ch_token_label": "Meta API token (optional)",
+  "integ.ch_token_placeholder": "EAAG... (for automatic message delivery)",
+  "integ.webhook_label": "Meta Webhook URL",
+  "integ.ch_hint": "Save your account or number. To receive real messages, paste this Webhook URL in Meta Developers."
 }

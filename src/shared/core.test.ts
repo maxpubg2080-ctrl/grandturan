@@ -137,6 +137,8 @@ test('scopeSql enforces strict multi-tenant isolation', () => {
   assert.deepEqual(scopeSql('s', { id: 2, firma_id: 7, rol: 'boshliq' }), { sql: 's.firma_id = ?', params: [7] });
   assert.deepEqual(scopeSql('s', { id: 5, firma_id: 7, rol: 'xodim' }), { sql: 's.firma_id = ? AND s.masul_id = ?', params: [7, 5] });
   assert.equal(canAccessRoute('xodim', 'audit'), false);
+  assert.equal(canAccessRoute('boshliq', 'audit'), false);
+  assert.equal(canAccessRoute('ega', 'audit'), true);
   assert.equal(canAccessRoute('boshliq', 'firmalar'), false);
   assert.equal(canAccessRoute('ega', 'kassa'), false);
   assert.equal(canAccessRoute('ega', 'firmalar'), true);

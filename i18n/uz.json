@@ -811,5 +811,13 @@
   "integ.web_err_2fa_invalid": "Telegram 2FA paroli noto‘g‘ri.",
   "integ.web_err_phone_linked": "Bu raqam allaqachon boshqa akkauntga ulangan.",
   "integ.web_err_api_missing": "Server .env da TG_API_ID / TG_API_HASH yo‘q.",
-  "integ.web_err_telethon": "Serverda Telethon o‘rnatilmagan (ubot/.venv)."
+  "integ.web_err_telethon": "Serverda Telethon o‘rnatilmagan (ubot/.venv).",
+  "integ.ig_connect": "Instagram ulash",
+  "integ.wa_connect": "WhatsApp ulash",
+  "integ.ig_account_label": "Instagram sahifa (@username)",
+  "integ.wa_phone_label": "WhatsApp Business raqam",
+  "integ.ch_token_label": "Meta API token (ixtiyoriy)",
+  "integ.ch_token_placeholder": "EAAG... (xabarlarni avtomatik qabul qilish uchun)",
+  "integ.webhook_label": "Meta Webhook manzili",
+  "integ.ch_hint": "Sahifa yoki raqamni saqlang. Real xabarlar tushishi uchun Meta Developers panelida shu Webhook manzilini kiriting."
 }

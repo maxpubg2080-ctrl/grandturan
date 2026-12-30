@@ -84,12 +84,24 @@ function saveInbox(firmaId: number, userId: number, tgPhone: string, chatId: str
   return sid;
 }
 
-export async function tgHandleUpdate(firmaId: number, update: Record<string, any>): Promise<void> {
-  const firm = db.prepare('SELECT id, bot_token, nom FROM firmalar WHERE id = ?').get(firmaId) as
-    | { id: number; bot_token: string; nom: string }
-    | undefined;
-  if (!firm || !firm.bot_token) return;
-  const token = String(firm.bot_token);
+function resolveTgBotToken(firmaId: number): string {
+  if (firmaId > 0) {
+    const firm = db.prepare('SELECT bot_token FROM firmalar WHERE id = ?').get(firmaId) as
+      | { bot_token: string }
+      | undefined;
+    if (firm?.bot_token) return String(firm.bot_token).trim();
+  }
+  const envTok = String(process.env.BOT_TOKEN || '').trim();
+  if (envTok) return envTok;
+  const anyFirm = db
+    .prepare("SELECT bot_token FROM firmalar WHERE TRIM(COALESCE(bot_token,'')) != '' ORDER BY id ASC LIMIT 1")
+    .get() as { bot_token: string } | undefined;
+  return String(anyFirm?.bot_token || '').trim();
+}
+
+export async function tgHandleUpdate(firmaId: number, update: Record<string, any>, explicitToken?: string): Promise<void> {
+  const token = explicitToken || resolveTgBotToken(firmaId);
+  if (!token) return;
 
   const cb = update?.callback_query;
   if (cb) {
@@ -153,9 +165,7 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
     }
 
     // Do NOT overwrite Owner (ega) firma_id!
-    if (target.rol === 'ega') {
-      db.prepare('UPDATE users SET tg_chat = ? WHERE id = ?').run(chatId, target.id);
-    } else if (target.firma_id === firmaId) {
+    if (target.rol === 'ega' || firmaId === 0 || target.firma_id === firmaId) {
       db.prepare('UPDATE users SET tg_chat = ? WHERE id = ?').run(chatId, target.id);
     } else {
       await tgSend(token, chatId, '❌ Bu hisob boshqa firmaga tegishli.');
@@ -286,7 +296,59 @@ tgRouter.post('/webhook/:firmaId', async (req, res) => {
   const fid = Number(req.params.firmaId);
   const secret = process.env.TG_WEBHOOK_SECRET || '';
   if (secret && req.header('x-telegram-bot-api-secret-token') !== secret) return res.status(403).json({ ok: false });
-  if (!Number.isFinite(fid) || fid <= 0) return res.status(400).json({ ok: false });
+  if (!Number.isFinite(fid) || fid < 0) return res.status(400).json({ ok: false });
   res.json({ ok: true });
   tgHandleUpdate(fid, req.body).catch(() => undefined);
 });
+
+let botPollingStarted = false;
+
+export function startBotPolling(): void {
+  if (botPollingStarted) return;
+  if (process.env.TG_USE_WEBHOOK === '1') return;
+  const token = resolveTgBotToken(0);
+  if (!token) return;
+  botPollingStarted = true;
+
+  let offset = 0;
+  let active = true;
+
+  const loop = async () => {
+    try {
+      // Clear any stale webhook silently so getUpdates can receive /login, /tahlil, /kpi
+      const info = await tgApi(token, 'getWebhookInfo', {});
+      if (info?.result?.url && process.env.TG_KEEP_WEBHOOK !== '1') {
+        await tgApi(token, 'deleteWebhook', { drop_pending_updates: false });
+      }
+    } catch {
+      // ignore startup check failure
+    }
+    while (active) {
+      try {
+        const res = await tgApi(token, 'getUpdates', {
+          offset,
+          timeout: 25,
+          allowed_updates: ['message', 'callback_query'],
+        });
+        if (!res || res.ok === false) {
+          // Avoid tight spin if another instance is polling (409) or token invalid (401)
+          if (res?.error_code === 401 || res?.error_code === 409) {
+            console.warn('[tg-bot polling stopped]', res?.error_code, res?.description || '');
+            active = false;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 4000));
+          continue;
+        }
+        const updates = Array.isArray(res.result) ? res.result : [];
+        for (const upd of updates) {
+          offset = Math.max(offset, Number(upd.update_id || 0) + 1);
+          await tgHandleUpdate(0, upd, token).catch(() => undefined);
+        }
+      } catch {
+        await new Promise((r) => setTimeout(r, 4000));
+      }
+    }
+  };
+  void loop();
+}

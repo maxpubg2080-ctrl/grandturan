@@ -811,5 +811,13 @@
   "integ.web_err_2fa_invalid": "Неверный 2FA пароль Telegram.",
   "integ.web_err_phone_linked": "Этот номер уже привязан к другому аккаунту.",
   "integ.web_err_api_missing": "В .env сервера отсутствуют TG_API_ID / TG_API_HASH.",
-  "integ.web_err_telethon": "На сервере не установлен Telethon (ubot/.venv)."
+  "integ.web_err_telethon": "На сервере не установлен Telethon (ubot/.venv).",
+  "integ.ig_connect": "Подключить Instagram",
+  "integ.wa_connect": "Подключить WhatsApp",
+  "integ.ig_account_label": "Аккаунт Instagram (@username)",
+  "integ.wa_phone_label": "Номер WhatsApp Business",
+  "integ.ch_token_label": "Meta API токен (необязательно)",
+  "integ.ch_token_placeholder": "EAAG... (для автополучения сообщений)",
+  "integ.webhook_label": "URL Webhook для Meta",
+  "integ.ch_hint": "Сохраните аккаунт или номер. Для получения реальных сообщений укажите этот Webhook в панели Meta Developers."
 }
