@@ -6,3 +6,12 @@ coverage/
 *.log
 .env*
 !.env.example
+data/
+sessions/
+*.db
+*.db-wal
+*.db-shm
+*.session
+*.session-journal
+outbox_base_*.txt
+.playwright-cli/

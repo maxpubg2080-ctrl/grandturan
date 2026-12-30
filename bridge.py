@@ -191,23 +191,23 @@ async def sender(firma, user, cl, bases):
                 rows = c.execute(
                     "SELECT x.id, x.matn, x.fayl_yol, x.media_type, x.media_name, s.tashqi_id, s.masul_id "
                     "FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id "
-                    "WHERE s.masul_id=? AND s.kanal='tg' AND x.id>? "
+                    "WHERE s.masul_id=? AND s.kanal='tg' "
                     "AND x.kim = 'xodim' "
                     "AND COALESCE(x.yuborilgan,0) = 0 "
                     "AND (TRIM(COALESCE(x.matn,''))<>'' OR TRIM(COALESCE(x.fayl_yol,''))<>'') "
                     "ORDER BY x.id LIMIT 20",
-                    (user, bases[key])
+                    (user,)
                 ).fetchall()
             else:
                 rows = c.execute(
                     "SELECT x.id, x.matn, x.fayl_yol, x.media_type, x.media_name, s.tashqi_id, s.masul_id "
                     "FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id "
-                    "WHERE s.firma_id=? AND s.masul_id=? AND s.kanal='tg' AND x.id>? "
+                    "WHERE s.firma_id=? AND s.masul_id=? AND s.kanal='tg' "
                     "AND x.kim = 'xodim' "
                     "AND COALESCE(x.yuborilgan,0) = 0 "
                     "AND (TRIM(COALESCE(x.matn,''))<>'' OR TRIM(COALESCE(x.fayl_yol,''))<>'') "
                     "ORDER BY x.id LIMIT 20",
-                    (firma, user, bases[key])
+                    (firma, user)
                 ).fetchall()
             for r in rows:
                 peer_raw = str(r['tashqi_id'] or '').strip()
