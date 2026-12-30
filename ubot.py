@@ -98,6 +98,10 @@ def save_conv(con, firma_id, masul_id, tg_phone, peer_id, name, msgs):
             (store_firma, masul_id, str(peer_id), name, last_text, last_dt, last_dt,
              0 if last_out else 1, tg_phone, now()))
         sid = cur.lastrowid
+    msg_firma = firma_id
+    if firma_id == 0:
+        ur = cur.execute('SELECT COALESCE(firma_id, 0) FROM users WHERE id=?', (masul_id,)).fetchone()
+        msg_firma = int(ur[0]) if ur else 0
     for dt, text, out in msgs:
         if not text:
             continue
@@ -109,7 +113,7 @@ def save_conv(con, firma_id, masul_id, tg_phone, peer_id, name, msgs):
         cur.execute(
             """INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal)
                VALUES (?,?,?,?,?,?, 'tg')""",
-            (firma_id, sid, 'bot' if out else 'mijoz', text[:2000], 1 if out else 0, dt))
+            (msg_firma, sid, 'bot' if out else 'mijoz', text[:2000], 1 if out else 0, dt))
     con.commit()
     return sid
 
@@ -165,7 +169,20 @@ async def cmd_sync(firma_id, user_id, limit=40, msgs=15):
         return
     me = await client.get_me()
     my_phone = norm_phone(getattr(me, 'phone', ''))
+    p9 = last9(my_phone)
     con = db()
+    u_row = con.execute("SELECT id, login, telegram_raqam FROM users WHERE id=?", (user_id,)).fetchone()
+    if not u_row:
+        print(f'XATO: user ID {user_id} bazada topilmadi.')
+        await client.disconnect()
+        con.close()
+        return
+    saved_p9 = last9(u_row[2])
+    if len(p9) >= 9 and len(saved_p9) >= 9 and saved_p9 != p9:
+        print(f'XATO: TELEFON MOS EMAS! CRM ({u_row[1]}): {u_row[2]} != Sessiya: {my_phone}. Sinxronlash bloklandi!')
+        await client.disconnect()
+        con.close()
+        return
     n = 0
     async for d in client.iter_dialogs(limit=200):
         if not d.is_user:
@@ -244,16 +261,27 @@ def main():
         print('buyruqlar: login | sync | digest | send <peer_id> "matn"')
         return
     cmd = sys.argv[1]
-    firma = int(env('UB_FIRMA', '1'))
-    user = int(env('UB_USER', '1'))
+    raw_firma = env('UB_FIRMA', '')
+    raw_user = env('UB_USER', '')
+    if cmd == 'digest':
+        firma = int(raw_firma or '1')
+        cmd_digest(firma)
+        return
+    if raw_firma == '' or raw_user == '':
+        import os
+        raw_firma = os.environ.get('UB_FIRMA', raw_firma)
+        raw_user = os.environ.get('UB_USER', raw_user)
+    if raw_firma == '' or raw_user == '':
+        print('XATO: UB_FIRMA va UB_USER korsatilmagan. Xavfsizlik uchun: bash ulash.sh dan foydalaning!')
+        return
+    firma = int(raw_firma)
+    user = int(raw_user)
     if cmd == 'login':
         asyncio.run(cmd_login(firma, user))
     elif cmd == 'sync':
         asyncio.run(cmd_sync(firma, user))
     elif cmd == 'send':
         asyncio.run(cmd_send(firma, user, sys.argv[2], sys.argv[3]))
-    elif cmd == 'digest':
-        cmd_digest(firma)
     else:
         print('nomalum buyruq')
 

@@ -717,5 +717,21 @@
   "deals.pipeline_count": "deals",
   "deals.empty_stage": "Empty",
   "deals.move_prev": "Move to previous stage",
-  "deals.move_next": "Move to next stage"
+  "deals.move_next": "Move to next stage",
+  "integ.session_status": "Server Telegram session",
+  "integ.session_missing": "No session file on VPS (link via bash ulash.sh)",
+  "integ.session_ok": "Connected and phone matches",
+  "integ.session_mismatch": "WARNING: Session phone does not match your CRM phone!",
+  "integ.twofa_active": "Login 2FA code active",
+  "integ.twofa_inactive": "Login 2FA inactive (bot/SMS not linked)",
+  "integ.audit_title": "Telegram session audit (Owner only)",
+  "integ.audit_desc": "Inspect which real Telegram phone is linked to each CRM account and safely remove wrong sessions or chats.",
+  "integ.audit_clean_service": "Clean service chats",
+  "integ.audit_unlink": "Remove session",
+  "integ.audit_purge": "Purge chats",
+  "integ.audit_mismatch": "Phone mismatch",
+  "integ.audit_duplicate": "Duplicate phone",
+  "integ.audit_wrong_firma": "Wrong firm file",
+  "integ.audit_ok": "OK",
+  "integ.audit_done": "Done"
 }

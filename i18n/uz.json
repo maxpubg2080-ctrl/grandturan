@@ -717,5 +717,21 @@
   "deals.pipeline_count": "ta savdo",
   "deals.empty_stage": "Bo‘sh",
   "deals.move_prev": "Oldingi bosqichga",
-  "deals.move_next": "Keyingi bosqichga"
+  "deals.move_next": "Keyingi bosqichga",
+  "integ.session_status": "Server Telegram sessiyasi",
+  "integ.session_missing": "VPS da sessiya fayli yo‘q (bash ulash.sh bilan ulang)",
+  "integ.session_ok": "Ulangan va telefon mos",
+  "integ.session_mismatch": "DIQQAT: Sessiya telefoni CRM raqamingizga mos emas!",
+  "integ.twofa_active": "Kirishda 2FA kod faol",
+  "integ.twofa_inactive": "Kirishda 2FA kod o‘chiq (bot/SMS ulanmagan)",
+  "integ.audit_title": "Telegram sessiyalar auditi (faqat Ega)",
+  "integ.audit_desc": "Qaysi akkauntga qaysi haqiqiy Telegram raqam ulanganini tekshiring va noto‘g‘ri sessiya yoki chatlarni bir tugma bilan tozalang.",
+  "integ.audit_clean_service": "Xizmat chatlarini tozalash",
+  "integ.audit_unlink": "Sessiyani o‘chirish",
+  "integ.audit_purge": "Chatlarni tozalash",
+  "integ.audit_mismatch": "Raqam mos emas",
+  "integ.audit_duplicate": "Takror raqam",
+  "integ.audit_wrong_firma": "Noto‘g‘ri firma fayli",
+  "integ.audit_ok": "To‘g‘ri",
+  "integ.audit_done": "Amal bajarildi"
 }

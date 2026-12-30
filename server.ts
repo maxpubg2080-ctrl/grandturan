@@ -688,6 +688,65 @@ app.post('/api/auth/setup', (req, res) => {
   });
 });
 
+function resolveBotTokenForUser(firm: FirmRow | null): string {
+  if (firm?.bot_token) return firm.bot_token;
+  if (process.env.BOT_TOKEN) return process.env.BOT_TOKEN;
+  const first = db.prepare(`SELECT bot_token FROM firmalar WHERE TRIM(COALESCE(bot_token,'')) != '' ORDER BY id ASC LIMIT 1`).get() as
+    | { bot_token: string }
+    | undefined;
+  return first?.bot_token || '';
+}
+
+function readTelegramSessions(): Array<{
+  firmaId: number;
+  userId: number;
+  file: string;
+  phone: string;
+  name: string;
+  username: string;
+  tgUserId: string;
+  updatedAt: string;
+}> {
+  const sessDir = path.resolve(process.cwd(), 'sessions');
+  if (!fs.existsSync(sessDir)) return [];
+  const results: Array<{
+    firmaId: number;
+    userId: number;
+    file: string;
+    phone: string;
+    name: string;
+    username: string;
+    tgUserId: string;
+    updatedAt: string;
+  }> = [];
+  for (const name of fs.readdirSync(sessDir)) {
+    const m = name.match(/^(\d+)_(\d+)\.session$/);
+    if (!m) continue;
+    const firmaId = Number(m[1]);
+    const userId = Number(m[2]);
+    let phone = '';
+    let displayName = '';
+    let username = '';
+    let tgUserId = '';
+    let updatedAt = '';
+    const metaPath = path.join(sessDir, `${firmaId}_${userId}.json`);
+    if (fs.existsSync(metaPath)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as Record<string, unknown>;
+        phone = String(meta.phone || '');
+        displayName = String(meta.name || '');
+        username = String(meta.username || '');
+        tgUserId = String(meta.tg_user_id || '');
+        updatedAt = String(meta.updated_at || '');
+      } catch {
+        // ignore broken metadata
+      }
+    }
+    results.push({ firmaId, userId, file: name, phone, name: displayName, username, tgUserId, updatedAt });
+  }
+  return results.sort((a, b) => a.firmaId - b.firmaId || a.userId - b.userId);
+}
+
 app.post('/api/auth/login', (req, res) => {
   const { login, password } = req.body || {};
   const row = db.prepare(`SELECT * FROM users WHERE login = ?`).get(String(login || '').trim()) as
@@ -701,8 +760,9 @@ app.post('/api/auth/login', (req, res) => {
   }
 
   const firm = loadFirm(row.firma_id);
+  const botToken = resolveBotTokenForUser(firm);
   const hasEskiz = Boolean(process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD && row.telefon);
-  const hasTgBot = Boolean(firm?.bot_token && row.tg_chat);
+  const hasTgBot = Boolean(botToken && row.tg_chat);
   // Only require 2FA when THIS specific user actually has a working delivery channel
   const has2faChannel = hasTgBot || hasEskiz;
 
@@ -801,8 +861,9 @@ app.post('/api/auth/2fa/send', async (req, res) => {
   let tgOk = false;
   let smsOk = false;
   const firm = loadFirm(user.firma_id);
-  if (firm?.bot_token && user.tg_chat) {
-    const r = await fetch(`https://api.telegram.org/bot${firm.bot_token}/sendMessage`, {
+  const botToken = resolveBotTokenForUser(firm);
+  if (botToken && user.tg_chat) {
+    const r = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -3400,6 +3461,16 @@ app.get('/api/integrations', requireAuth, (req, res) => {
   const fid = effectiveFirmId(user);
   const departments = fid ? db.prepare(`SELECT * FROM bolimlar WHERE firma_id = ? ORDER BY id ASC`).all(fid) : [];
   const myPhone = String(user.telegram_raqam || '').trim();
+  const expectedFirma = user.rol === 'ega' ? 0 : user.firma_id ?? 0;
+  const sessions = readTelegramSessions();
+  const mySession = sessions.find((s) => s.userId === user.id) || null;
+  const mySessionMismatch = Boolean(
+    mySession && mySession.phone && myPhone && last9Digits(mySession.phone) !== last9Digits(myPhone)
+  );
+  const botToken = resolveBotTokenForUser(firm);
+  const hasEskiz = Boolean(process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD && user.telefon);
+  const hasTgBot = Boolean(botToken && user.tg_chat);
+
   res.json({
     // Personal Telegram is strictly per-account (never marked connected merely because firm has a bot token)
     telegramConnected: Boolean(myPhone || user.tg_chat),
@@ -3408,7 +3479,16 @@ app.get('/api/integrations', requireAuth, (req, res) => {
     myTelegramLinked: Boolean(myPhone),
     myLogin: user.login,
     myRole: user.rol,
-    firmBotConfigured: Boolean(firm?.bot_token),
+    myFirmaId: expectedFirma,
+    myUserId: user.id,
+    mySessionExists: Boolean(mySession),
+    mySessionFile: mySession?.file || '',
+    mySessionPhone: mySession?.phone || '',
+    mySessionMismatch,
+    twoFaActive: hasTgBot || hasEskiz,
+    twoFaHasBot: hasTgBot,
+    twoFaHasSms: hasEskiz,
+    firmBotConfigured: Boolean(botToken),
     instagramConnected: Boolean(firm?.ig_account),
     instagramAccount: firm?.ig_account || '',
     whatsappConnected: Boolean(firm?.wa_raqam),
@@ -3417,6 +3497,169 @@ app.get('/api/integrations', requireAuth, (req, res) => {
     emailAddress: String((firm as unknown as Record<string, unknown> | null)?.pochta_email || ''),
     departments,
   });
+});
+
+app.get('/api/admin/telegram-audit', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+
+  const users = db
+    .prepare(
+      `SELECT u.id, u.firma_id, u.ism, u.login, u.rol, u.telegram_raqam, u.telefon, u.tg_chat,
+              COALESCE(f.nom, 'Platform Owner') as firma_nom
+       FROM users u
+       LEFT JOIN firmalar f ON f.id = u.firma_id
+       ORDER BY COALESCE(u.firma_id, 0) ASC, u.id ASC`
+    )
+    .all() as Array<{
+    id: number;
+    firma_id: number | null;
+    ism: string;
+    login: string;
+    rol: string;
+    telegram_raqam: string;
+    telefon: string;
+    tg_chat: string;
+    firma_nom: string;
+  }>;
+
+  const sessions = readTelegramSessions();
+  const chatCounts = db
+    .prepare(
+      `SELECT masul_id, COALESCE(tg_phone, '') as tg_phone, COUNT(*) as cnt
+       FROM suhbatlar
+       WHERE kanal = 'tg'
+       GROUP BY masul_id, COALESCE(tg_phone, '')`
+    )
+    .all() as Array<{ masul_id: number; tg_phone: string; cnt: number }>;
+
+  const serviceCount = (
+    db
+      .prepare(`SELECT COUNT(*) as cnt FROM suhbatlar WHERE tashqi_id IN ('777000','42777') OR ism IN ('Telegram','BotFather','Men')`)
+      .get() as { cnt: number }
+  ).cnt;
+
+  const phoneOwners = new Map<string, number[]>();
+  for (const s of sessions) {
+    const p9 = last9Digits(s.phone);
+    if (p9.length >= 9) {
+      phoneOwners.set(p9, [...(phoneOwners.get(p9) || []), s.userId]);
+    }
+  }
+
+  const rows = users.map((u) => {
+    const expectedFirma = u.rol === 'ega' ? 0 : u.firma_id ?? 0;
+    const sess = sessions.find((s) => s.userId === u.id) || null;
+    const dbP9 = last9Digits(u.telegram_raqam || u.telefon);
+    const sessP9 = last9Digits(sess?.phone || '');
+    const mismatch = Boolean(sess && sessP9.length >= 9 && dbP9.length >= 9 && sessP9 !== dbP9);
+    const duplicate = Boolean(sessP9.length >= 9 && (phoneOwners.get(sessP9)?.length || 0) > 1);
+    const wrongFirmaFile = Boolean(sess && sess.firmaId !== expectedFirma);
+    const myChats = chatCounts.filter((c) => Number(c.masul_id) === u.id);
+    const totalTgChats = myChats.reduce((acc, r) => acc + Number(r.cnt || 0), 0);
+
+    return {
+      id: u.id,
+      firma_id: u.firma_id,
+      expectedFirma,
+      firma_nom: u.firma_nom,
+      ism: u.ism,
+      login: u.login,
+      rol: u.rol,
+      telegram_raqam: u.telegram_raqam || '',
+      telefon: u.telefon || '',
+      tg_chat: u.tg_chat || '',
+      session: sess,
+      mismatch,
+      duplicate,
+      wrongFirmaFile,
+      totalTgChats,
+      chatsByPhone: myChats,
+    };
+  });
+
+  const orphanSessions = sessions.filter((s) => !users.some((u) => u.id === s.userId));
+  res.json({ rows, orphanSessions, serviceCount });
+});
+
+app.post('/api/admin/telegram-audit/unlink-session', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const firmaId = Number(req.body?.firmaId);
+  const userId = Number(req.body?.userId);
+  if (!Number.isInteger(firmaId) || firmaId < 0 || !Number.isInteger(userId) || userId <= 0) {
+    return res.status(400).json({ error: 'INVALID_INPUT' });
+  }
+  const sessDir = path.resolve(process.cwd(), 'sessions');
+  const baseName = `${firmaId}_${userId}`;
+  const removed: string[] = [];
+  for (const p of [
+    path.join(sessDir, `${baseName}.session`),
+    path.join(sessDir, `${baseName}.session-journal`),
+    path.join(sessDir, `${baseName}.json`),
+    path.resolve(process.cwd(), `outbox_base_${baseName}.txt`),
+  ]) {
+    if (fs.existsSync(p)) {
+      fs.unlinkSync(p);
+      removed.push(path.basename(p));
+    }
+  }
+  logAudit({
+    firma_id: user.firma_id,
+    kim_id: user.id,
+    amal: 'unlink_tg_session',
+    jadval: 'users',
+    jadval_id: userId,
+    yangi: { removed },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, removed });
+});
+
+app.post('/api/admin/telegram-audit/purge-chats', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega') return res.status(403).json({ error: 'FORBIDDEN' });
+  const serviceOnly = Boolean(req.body?.serviceOnly);
+  const userId = Number(req.body?.userId || 0);
+  const tgPhone = String(req.body?.tgPhone || '').trim();
+
+  let ids: number[] = [];
+  if (serviceOnly) {
+    ids = (
+      db
+        .prepare(`SELECT id FROM suhbatlar WHERE tashqi_id IN ('777000','42777') OR ism IN ('Telegram','BotFather','Men')`)
+        .all() as Array<{ id: number }>
+    ).map((r) => r.id);
+  } else if (Number.isInteger(userId) && userId > 0) {
+    if (tgPhone) {
+      ids = (
+        db
+          .prepare(`SELECT id FROM suhbatlar WHERE kanal = 'tg' AND masul_id = ? AND COALESCE(tg_phone,'') = ?`)
+          .all(userId, tgPhone) as Array<{ id: number }>
+      ).map((r) => r.id);
+    } else {
+      ids = (
+        db.prepare(`SELECT id FROM suhbatlar WHERE kanal = 'tg' AND masul_id = ?`).all(userId) as Array<{ id: number }>
+      ).map((r) => r.id);
+    }
+  } else {
+    return res.status(400).json({ error: 'INVALID_INPUT' });
+  }
+
+  for (const sid of ids) {
+    db.prepare(`DELETE FROM xabarlar WHERE suhbat_id = ?`).run(sid);
+    db.prepare(`DELETE FROM suhbatlar WHERE id = ?`).run(sid);
+  }
+  logAudit({
+    firma_id: user.firma_id,
+    kim_id: user.id,
+    amal: 'purge_tg_chats',
+    jadval: 'suhbatlar',
+    jadval_id: userId || 0,
+    yangi: { serviceOnly, tgPhone, deleted: ids.length },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, deleted: ids.length });
 });
 
 app.post('/api/integrations/my-telegram', requireAuth, (req, res) => {

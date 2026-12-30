@@ -717,5 +717,21 @@
   "deals.pipeline_count": "сделок",
   "deals.empty_stage": "Пусто",
   "deals.move_prev": "На предыдущий этап",
-  "deals.move_next": "На следующий этап"
+  "deals.move_next": "На следующий этап",
+  "integ.session_status": "Серверная сессия Telegram",
+  "integ.session_missing": "Файл сессии на VPS не найден (подключите через bash ulash.sh)",
+  "integ.session_ok": "Подключено и номер совпадает",
+  "integ.session_mismatch": "ВНИМАНИЕ: Номер в сессии не совпадает с вашим номером в CRM!",
+  "integ.twofa_active": "2FA при входе включён",
+  "integ.twofa_inactive": "2FA при входе выключен (бот/SMS не подключены)",
+  "integ.audit_title": "Аудит Telegram-сессий (только владелец)",
+  "integ.audit_desc": "Проверьте какой реальный номер Telegram привязан к каждому аккаунту и удалите ошибочные сессии или чаты.",
+  "integ.audit_clean_service": "Очистить сервисные чаты",
+  "integ.audit_unlink": "Удалить сессию",
+  "integ.audit_purge": "Очистить чаты",
+  "integ.audit_mismatch": "Номер не совпадает",
+  "integ.audit_duplicate": "Дубликат номера",
+  "integ.audit_wrong_firma": "Чужой файл фирмы",
+  "integ.audit_ok": "Ок",
+  "integ.audit_done": "Готово"
 }

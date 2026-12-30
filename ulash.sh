@@ -91,6 +91,13 @@ echo ""
 read -rp "To'g'rimi, davom etamizmi? (ha/yoq): " OK
 if [ "$OK" != "ha" ]; then echo "Bekor qilindi."; exit 0; fi
 
+if [ -f "sessions/${F}_${UID_}.session" ]; then
+  echo "OGOHLANTIRISH: sessions/${F}_${UID_}.session allaqachon mavjud!"
+  read -rp "Eski sessiyani o'chirib yangidan ulaymizmi? (ha/yoq): " REPL
+  if [ "$REPL" != "ha" ]; then echo "Bekor qilindi."; exit 0; fi
+  rm -f "sessions/${F}_${UID_}.session" "sessions/${F}_${UID_}.json" "outbox_base_${F}_${UID_}.txt"
+fi
+
 UB_FIRMA="$F" UB_USER="$UID_" "$PY" ubot.py login
 
 echo ""

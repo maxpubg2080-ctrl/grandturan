@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, Instagram, Mail, Megaphone, MessageCircle, Plus, Send, Trash2 } from 'lucide-react';
+import { AlertTriangle, Building2, CheckCircle2, Instagram, Mail, Megaphone, MessageCircle, Plus, Send, ShieldAlert, Trash2 } from 'lucide-react';
 import { useApp } from '../lib/context';
 
 interface Dept {
@@ -9,14 +9,43 @@ interface Dept {
   instagram_holat: string;
 }
 
+interface AuditRow {
+  id: number;
+  firma_id: number | null;
+  expectedFirma: number;
+  firma_nom: string;
+  ism: string;
+  login: string;
+  rol: string;
+  telegram_raqam: string;
+  telefon: string;
+  tg_chat: string;
+  session: { firmaId: number; userId: number; file: string; phone: string; name: string; username: string } | null;
+  mismatch: boolean;
+  duplicate: boolean;
+  wrongFirmaFile: boolean;
+  totalTgChats: number;
+  chatsByPhone: Array<{ masul_id: number; tg_phone: string; cnt: number }>;
+}
+
 export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) => void }) {
   const { t, user, apiFetch, showToast, refreshAuth } = useApp();
+  const isOwner = user?.rol === 'ega';
   const [data, setData] = useState<{
     telegramConnected: boolean;
     telegramId: string;
     myTelegramPhone: string;
     myTelegramLinked: boolean;
     myLogin: string;
+    myFirmaId: number;
+    myUserId: number;
+    mySessionExists: boolean;
+    mySessionFile: string;
+    mySessionPhone: string;
+    mySessionMismatch: boolean;
+    twoFaActive: boolean;
+    twoFaHasBot: boolean;
+    twoFaHasSms: boolean;
     instagramConnected: boolean;
     instagramAccount: string;
     whatsappConnected: boolean;
@@ -30,6 +59,15 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
     myTelegramPhone: '',
     myTelegramLinked: false,
     myLogin: '',
+    myFirmaId: 0,
+    myUserId: 0,
+    mySessionExists: false,
+    mySessionFile: '',
+    mySessionPhone: '',
+    mySessionMismatch: false,
+    twoFaActive: false,
+    twoFaHasBot: false,
+    twoFaHasSms: false,
     instagramConnected: false,
     instagramAccount: '',
     whatsappConnected: false,
@@ -38,6 +76,8 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
     emailAddress: '',
     departments: [],
   });
+  const [audit, setAudit] = useState<{ rows: AuditRow[]; orphanSessions: Array<{ firmaId: number; userId: number; file: string; phone: string }>; serviceCount: number } | null>(null);
+  const [auditBusy, setAuditBusy] = useState(false);
   const [phoneInput, setPhoneInput] = useState('');
   const [savingPhone, setSavingPhone] = useState(false);
   const [newDept, setNewDept] = useState('');
@@ -47,14 +87,53 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       const res = await apiFetch<typeof data>('/api/integrations');
       setData(res);
       setPhoneInput(res.myTelegramPhone || '');
+      if (isOwner) {
+        const a = await apiFetch<NonNullable<typeof audit>>('/api/admin/telegram-audit');
+        setAudit(a);
+      }
     } catch {
       // ignore
     }
-  }, [apiFetch]);
+  }, [apiFetch, isOwner]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  const handleUnlinkSession = async (firmaId: number, userId: number) => {
+    if (!window.confirm(`${t('integ.audit_unlink')}: sessions/${firmaId}_${userId}.session ?`)) return;
+    setAuditBusy(true);
+    try {
+      await apiFetch('/api/admin/telegram-audit/unlink-session', {
+        method: 'POST',
+        body: JSON.stringify({ firmaId, userId }),
+      });
+      showToast(t('integ.audit_done'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setAuditBusy(false);
+    }
+  };
+
+  const handlePurgeChats = async (payload: { serviceOnly?: boolean; userId?: number; tgPhone?: string }) => {
+    const label = payload.serviceOnly ? t('integ.audit_clean_service') : `${t('integ.audit_purge')} (ID ${payload.userId})`;
+    if (!window.confirm(`${label}?`)) return;
+    setAuditBusy(true);
+    try {
+      await apiFetch('/api/admin/telegram-audit/purge-chats', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      showToast(t('integ.audit_done'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setAuditBusy(false);
+    }
+  };
 
   const saveMyTelegram = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -175,6 +254,32 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
             <span>{t('integ.my_account_only')}</span>
             {data.myTelegramPhone && <span className="font-mono-num text-[var(--text-secondary)]">{data.myTelegramPhone}</span>}
             {data.telegramId && <span className="font-mono-num">TG ID: {data.telegramId}</span>}
+            <span className="font-mono-num">Firma: {data.myFirmaId} · User ID: {data.myUserId}</span>
+          </div>
+
+          <div className="pt-3 border-t border-[var(--border)] space-y-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[var(--text-muted)]">{t('integ.session_status')}</span>
+              {data.mySessionMismatch ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-[var(--danger)]">
+                  <AlertTriangle size={12} /> {t('integ.session_mismatch')} ({data.mySessionPhone})
+                </span>
+              ) : data.mySessionExists ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-[var(--success)]">
+                  <CheckCircle2 size={12} /> {t('integ.session_ok')} {data.mySessionPhone ? `(${data.mySessionPhone})` : ''}
+                </span>
+              ) : (
+                <span className="text-[var(--warning)]">{t('integ.session_missing')}</span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[var(--text-muted)]">2FA</span>
+              <span className={data.twoFaActive ? 'text-[var(--success)] font-semibold' : 'text-[var(--text-muted)]'}>
+                {data.twoFaActive
+                  ? `${t('integ.twofa_active')} (${[data.twoFaHasBot ? 'Telegram Bot' : '', data.twoFaHasSms ? 'SMS' : ''].filter(Boolean).join(' + ')})`
+                  : t('integ.twofa_inactive')}
+              </span>
+            </div>
           </div>
         </div>
 
@@ -188,13 +293,122 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
           <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('integ.tg_channel_desc')}</p>
           <button
             type="button"
-            onClick={() => onNavigate('/bot')}
+            onClick={() => onNavigate(isOwner ? '/bot' : '/support')}
             className="gt-btn-primary w-full py-2.5 text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
-            <Send size={13} /> {t('integ.make_admin')}
+            <Send size={13} /> {isOwner ? t('integ.make_admin') : t('nav.support')}
           </button>
         </div>
       </div>
+
+      {/* Owner-only Telegram Session Audit & Fix Panel */}
+      {isOwner && audit && (
+        <div className="gt-card p-6 space-y-4 border-[var(--accent-border)]">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text)]">
+                <ShieldAlert size={15} className="text-[var(--accent)]" /> {t('integ.audit_title')}
+              </div>
+              <p className="text-xs text-[var(--text-muted)] max-w-2xl">{t('integ.audit_desc')}</p>
+            </div>
+            {audit.serviceCount > 0 && (
+              <button
+                type="button"
+                disabled={auditBusy}
+                onClick={() => handlePurgeChats({ serviceOnly: true })}
+                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[var(--danger)] cursor-pointer"
+              >
+                <Trash2 size={13} /> {t('integ.audit_clean_service')} ({audit.serviceCount})
+              </button>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full gt-table text-xs">
+              <thead>
+                <tr>
+                  <th>ID / Firma</th>
+                  <th>Akkaunt</th>
+                  <th>CRM raqam</th>
+                  <th>VPS Sessiya</th>
+                  <th className="text-right">TG chatlar</th>
+                  <th>Holat</th>
+                  <th className="text-right">{t('common.actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {audit.rows.map((r) => {
+                  const hasIssue = r.mismatch || r.duplicate || r.wrongFirmaFile;
+                  return (
+                    <tr key={r.id}>
+                      <td className="font-mono-num whitespace-nowrap">
+                        #{r.id} · F:{r.expectedFirma}
+                        <div className="text-[10px] text-[var(--text-muted)]">{r.firma_nom}</div>
+                      </td>
+                      <td>
+                        <div className="font-semibold text-[var(--text)]">{r.ism}</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {r.login} · {t(`role.${r.rol}`)}
+                        </div>
+                      </td>
+                      <td className="font-mono-num whitespace-nowrap">
+                        <div>{r.telegram_raqam || '—'}</div>
+                        {r.tg_chat && <div className="text-[10px] text-[var(--text-muted)]">Bot: {r.tg_chat}</div>}
+                      </td>
+                      <td className="font-mono-num whitespace-nowrap">
+                        {r.session ? (
+                          <>
+                            <div className="text-[var(--text)]">{r.session.file}</div>
+                            <div className="text-[10px] text-[var(--text-muted)]">{r.session.phone || '—'}</div>
+                          </>
+                        ) : (
+                          <span className="text-[var(--text-muted)]">—</span>
+                        )}
+                      </td>
+                      <td className="text-right font-mono-num">{r.totalTgChats}</td>
+                      <td>
+                        {hasIssue ? (
+                          <span className="inline-flex flex-col gap-0.5 text-[10px] font-bold text-[var(--danger)]">
+                            {r.mismatch && <span>{t('integ.audit_mismatch')}</span>}
+                            {r.duplicate && <span>{t('integ.audit_duplicate')}</span>}
+                            {r.wrongFirmaFile && <span>{t('integ.audit_wrong_firma')}</span>}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold text-[var(--success)]">{t('integ.audit_ok')}</span>
+                        )}
+                      </td>
+                      <td className="text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {r.session && (
+                            <button
+                              type="button"
+                              disabled={auditBusy}
+                              onClick={() => handleUnlinkSession(r.session!.firmaId, r.session!.userId)}
+                              className="gt-btn-secondary px-2 py-1 text-[10px] text-[var(--danger)] cursor-pointer"
+                            >
+                              {t('integ.audit_unlink')}
+                            </button>
+                          )}
+                          {r.totalTgChats > 0 && (
+                            <button
+                              type="button"
+                              disabled={auditBusy}
+                              onClick={() => handlePurgeChats({ userId: r.id })}
+                              className="gt-btn-secondary px-2 py-1 text-[10px] cursor-pointer"
+                            >
+                              {t('integ.audit_purge')}
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Other Connections */}
       <div className="gt-card p-6 space-y-4">

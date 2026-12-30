@@ -9,6 +9,7 @@
 Token sarfi: 0.
 """
 import asyncio
+import json
 import re
 import sqlite3
 from datetime import datetime
@@ -51,6 +52,11 @@ def norm_phone(raw):
     if not digits:
         return ''
     return '+' + digits
+
+
+def last9(raw):
+    digits = re.sub(r'\D', '', str(raw or ''))
+    return digits[-9:] if len(digits) >= 9 else digits
 
 
 def con():
@@ -143,10 +149,14 @@ def save_in(firma, user, tg_phone, peer, name, text, dt):
             (store_firma, user, 'tg', str(peer), name, text[:300], dt, dt, tg_phone, dt)
         )
         sid = cur.lastrowid
+    msg_firma = firma
+    if firma == 0:
+        row = c.execute('SELECT COALESCE(firma_id, 0) fid FROM users WHERE id=?', (user,)).fetchone()
+        msg_firma = int(row['fid']) if row else 0
     c.execute(
         "INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) "
         "VALUES (?,?,?,?,1,?,?)",
-        (firma, sid, 'mijoz', text[:2000], dt, 'tg')
+        (msg_firma, sid, 'mijoz', text[:2000], dt, 'tg')
     )
     c.commit()
     c.close()
@@ -220,6 +230,7 @@ async def main():
     clients = {}
     bases = {}
     tasks = []
+    seen_phones = {}
     for firma, user in juftlar:
         cl = TelegramClient(str(SESS / f'{firma}_{user}'), api_id, api_hash)
         await cl.connect()
@@ -228,27 +239,82 @@ async def main():
             continue
         me = await cl.get_me()
         my_phone = norm_phone(getattr(me, 'phone', ''))
-        clients[(firma, user)] = cl
+        p9 = last9(my_phone)
 
-        # Keep user's telegram_raqam aligned with the real authenticated Telegram session phone
-        if my_phone:
-            try:
-                c = con()
-                p9 = re.sub(r'\D', '', my_phone)[-9:]
-                other = c.execute(
-                    "SELECT id, telegram_raqam FROM users WHERE id != ?", (user,)
-                ).fetchall()
-                conflict = any(re.sub(r'\D', '', str(o['telegram_raqam'] or ''))[-9:] == p9 for o in other if p9)
-                if not conflict:
-                    c.execute(
-                        "UPDATE users SET telegram_raqam=? WHERE id=?",
-                        (my_phone, user)
+        # Persist real authenticated session metadata so CRM web UI can audit mismatches
+        try:
+            (SESS / f'{firma}_{user}.json').write_text(
+                json.dumps({
+                    'tg_user_id': me.id,
+                    'name': me.first_name or '',
+                    'username': getattr(me, 'username', '') or '',
+                    'phone': my_phone,
+                    'firma_id': firma,
+                    'user_id': user,
+                    'updated_at': now(),
+                }, ensure_ascii=False),
+                encoding='utf-8'
+            )
+        except Exception:
+            pass
+
+        # Guard 1: never allow the same Telegram phone in two different CRM user sessions
+        if len(p9) >= 9 and p9 in seen_phones:
+            prev_key = seen_phones[p9]
+            print(f'[{firma}/{user}] XATO: TELEFON TAKROR ({my_phone}) — allaqachon {prev_key} ga ulangan! Bloklandi.', flush=True)
+            await cl.disconnect()
+            continue
+
+        # Guard 2: verify against CRM user's saved telegram_raqam & other users before syncing!
+        skip_mismatch = False
+        try:
+            c = con()
+            u_row = c.execute(
+                "SELECT id, login, telegram_raqam, telefon FROM users WHERE id=?", (user,)
+            ).fetchone()
+            if not u_row:
+                print(f'[{firma}/{user}] XATO: user ID {user} bazada topilmadi! Bloklandi.', flush=True)
+                skip_mismatch = True
+            else:
+                saved_p9 = last9(u_row['telegram_raqam'])
+                if len(p9) >= 9 and len(saved_p9) >= 9 and saved_p9 != p9:
+                    print(
+                        f"[{firma}/{user}] XATO: TELEFON MOS EMAS! "
+                        f"CRM ({u_row['login']}): {u_row['telegram_raqam']} != Sessiya: {my_phone}. "
+                        f"Noto'g'ri chat tushmasligi uchun BLOKLANDI!",
+                        flush=True
                     )
-                    c.commit()
-                c.close()
-            except Exception:
-                pass
+                    skip_mismatch = True
+                elif len(p9) >= 9:
+                    others = c.execute(
+                        "SELECT id, login, telegram_raqam, telefon FROM users WHERE id != ?", (user,)
+                    ).fetchall()
+                    conflict = next(
+                        (o for o in others if last9(o['telegram_raqam']) == p9 or last9(o['telefon']) == p9),
+                        None
+                    )
+                    if conflict:
+                        print(
+                            f"[{firma}/{user}] XATO: Bu raqam ({my_phone}) boshqa akkauntga tegishli: "
+                            f"{conflict['login']} (ID {conflict['id']}). BLOKLANDI!",
+                            flush=True
+                        )
+                        skip_mismatch = True
+                    elif not saved_p9:
+                        c.execute("UPDATE users SET telegram_raqam=? WHERE id=?", (my_phone, user))
+                        c.commit()
+            c.close()
+        except Exception as e:
+            print(f'[{firma}/{user}] XATO tekshiruv:', e, flush=True)
+            skip_mismatch = True
 
+        if skip_mismatch:
+            await cl.disconnect()
+            continue
+
+        if len(p9) >= 9:
+            seen_phones[p9] = f'{firma}/{user}'
+        clients[(firma, user)] = cl
         print(f'[{firma}/{user}] ulandi: {me.first_name} (@{me.username}) tel:{my_phone}', flush=True)
 
         def make_handler(f, u, ph):
