@@ -32,6 +32,14 @@ import { Locale, normalizeLocale } from './src/shared/i18n-core';
 import { rankKpis } from './src/shared/kpi';
 import { isValidHex } from './src/shared/theme';
 import { chatMediaPreview, classifyChatMedia, isSafeMediaFilename } from './src/shared/chat-media';
+import {
+  decryptMailSecret,
+  encryptMailSecret,
+  normalizeAppPassword,
+  sendSmtpMail,
+  syncImapInbox,
+  testImapConnection,
+} from './server/mail';
 
 initDb();
 
@@ -3478,9 +3486,49 @@ app.get('/api/profile/tg-info', requireAuth, async (req, res) => {
 // 12C. POCHTA (EMAIL INBOX & COMPOSE)
 // ---------------------------------------------------------------------------
 
+function resolveMailFirmId(user: AuthUser, queryFirma?: unknown): number | null {
+  const fid = effectiveFirmId(user, queryFirma);
+  if (fid) {
+    const exists = db.prepare(`SELECT id FROM firmalar WHERE id = ?`).get(fid) as { id: number } | undefined;
+    if (exists) return exists.id;
+  }
+  const first = db.prepare(`SELECT id FROM firmalar ORDER BY id ASC LIMIT 1`).get() as { id: number } | undefined;
+  return first?.id ?? null;
+}
+
+function getMailFirmConfig(fid: number) {
+  return db
+    .prepare(
+      `SELECT id, nom, pochta_email, pochta_server, pochta_smtp, pochta_pass_enc, pochta_last_sync
+       FROM firmalar WHERE id = ?`
+    )
+    .get(fid) as
+    | {
+        id: number;
+        nom: string;
+        pochta_email: string;
+        pochta_server: string;
+        pochta_smtp: string;
+        pochta_pass_enc: string;
+        pochta_last_sync: string;
+      }
+    | undefined;
+}
+
 app.get('/api/mail', requireAuth, (req, res) => {
-  const { user, firm } = getReqUser(req);
-  const fid = effectiveFirmId(user, req.query.firma_id) ?? 1;
+  const { user } = getReqUser(req);
+  const fid = resolveMailFirmId(user, req.query.firma_id);
+  if (!fid) {
+    return res.json({
+      account: '',
+      server: 'imap.gmail.com',
+      smtpServer: 'smtp.gmail.com',
+      hasAppPassword: false,
+      lastSync: '',
+      counts: { inbox: 0, unread: 0, sent: 0 },
+      messages: [],
+    });
+  }
   const folder = String(req.query.folder || 'inbox');
   const q = String(req.query.q || '').trim().toLowerCase();
 
@@ -3493,7 +3541,7 @@ app.get('/api/mail', requireAuth, (req, res) => {
   } else {
     sql += ` AND papka = 'inbox'`;
   }
-  sql += ` ORDER BY id DESC`;
+  sql += ` ORDER BY vaqt DESC, id DESC`;
   let rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
   if (q) {
     rows = rows.filter((r) =>
@@ -3509,48 +3557,181 @@ app.get('/api/mail', requireAuth, (req, res) => {
     unread: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE firma_id = ? AND papka = 'inbox' AND oqildi = 0`).get(fid) as { c: number }).c,
     sent: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE firma_id = ? AND papka = 'sent'`).get(fid) as { c: number }).c,
   };
-  const fRow = firm || (db.prepare(`SELECT pochta_email, pochta_server FROM firmalar WHERE id = ?`).get(fid) as Record<string, unknown> | undefined);
+  const fRow = getMailFirmConfig(fid);
   res.json({
-    account: String((fRow as Record<string, unknown> | undefined)?.pochta_email || ''),
-    server: String((fRow as Record<string, unknown> | undefined)?.pochta_server || 'imap.gmail.com'),
+    account: String(fRow?.pochta_email || ''),
+    server: String(fRow?.pochta_server || 'imap.gmail.com'),
+    smtpServer: String(fRow?.pochta_smtp || 'smtp.gmail.com'),
+    hasAppPassword: Boolean(fRow?.pochta_pass_enc),
+    lastSync: String(fRow?.pochta_last_sync || ''),
     counts,
     messages: rows,
   });
 });
 
-app.post('/api/mail/send', requireAuth, requireWriteAllowed, (req, res) => {
-  const { user, firm } = getReqUser(req);
-  const fid = effectiveFirmId(user, req.body?.firma_id) ?? 1;
+app.post('/api/mail/sync', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = resolveMailFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'MAIL_NOT_CONNECTED' });
+  const cfg = getMailFirmConfig(fid);
+  const email = String(cfg?.pochta_email || '').trim();
+  const appPassword = decryptMailSecret(String(cfg?.pochta_pass_enc || ''), SESSION_SECRET);
+  if (!email || !appPassword) {
+    return res.status(400).json({ error: 'MAIL_NOT_CONNECTED' });
+  }
+  try {
+    const items = await syncImapInbox(
+      {
+        email,
+        appPassword,
+        host: String(cfg?.pochta_server || 'imap.gmail.com').trim(),
+      },
+      30
+    );
+    const existsStmt = db.prepare(`SELECT id FROM pochta_xatlari WHERE firma_id = ? AND ext_uid = ? LIMIT 1`);
+    const insertStmt = db.prepare(
+      `INSERT INTO pochta_xatlari (firma_id, papka, kimdan, kimdan_ism, kimga, mavzu, matn, oqildi, biriktirma, vaqt, ext_uid)
+       VALUES (?, 'inbox', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    let synced = 0;
+    for (const m of items) {
+      if (existsStmt.get(fid, m.uid)) continue;
+      insertStmt.run(
+        fid,
+        m.fromEmail,
+        m.fromName,
+        m.toEmail,
+        m.subject,
+        m.body,
+        m.seen ? 1 : 0,
+        m.attachmentNames,
+        m.dateIso,
+        m.uid
+      );
+      synced += 1;
+    }
+    const lastSync = nowIso().slice(0, 16);
+    db.prepare(`UPDATE firmalar SET pochta_last_sync = ? WHERE id = ?`).run(lastSync, fid);
+    res.json({ ok: true, synced, total: items.length, lastSync });
+  } catch (err) {
+    console.error('[mail sync]', err instanceof Error ? err.message : String(err));
+    res.status(502).json({ error: 'MAIL_AUTH_FAILED' });
+  }
+});
+
+app.post('/api/mail/send', requireAuth, requireWriteAllowed, async (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = resolveMailFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'MAIL_NOT_CONNECTED' });
   const { kimga, mavzu, matn } = req.body || {};
   if (!kimga || !mavzu) return res.status(400).json({ error: 'VALIDATION' });
-  const fromEmail = String((firm as unknown as Record<string, unknown> | null)?.pochta_email || '');
+
+  const cfg = getMailFirmConfig(fid);
+  const fromEmail = String(cfg?.pochta_email || '').trim();
+  const appPassword = decryptMailSecret(String(cfg?.pochta_pass_enc || ''), SESSION_SECRET);
+  if (!fromEmail || !appPassword) {
+    return res.status(400).json({ error: 'MAIL_NOT_CONNECTED' });
+  }
+
+  try {
+    await sendSmtpMail({
+      email: fromEmail,
+      appPassword,
+      smtpHost: String(cfg?.pochta_smtp || 'smtp.gmail.com').trim(),
+      fromName: user.ism || cfg?.nom || 'GrandTuran CRM',
+      to: String(kimga).trim(),
+      subject: String(mavzu).trim(),
+      text: String(matn || ''),
+    });
+  } catch (err) {
+    console.error('[mail send]', err instanceof Error ? err.message : String(err));
+    return res.status(502).json({ error: 'MAIL_SEND_FAILED' });
+  }
+
   const r = db.prepare(
     `INSERT INTO pochta_xatlari (firma_id, papka, kimdan, kimdan_ism, kimga, mavzu, matn, oqildi, biriktirma, vaqt)
      VALUES (?, 'sent', ?, ?, ?, ?, ?, 1, '', ?)`
-  ).run(fid, fromEmail, user.ism, String(kimga), String(mavzu), String(matn || ''), nowIso().slice(0, 16));
+  ).run(fid, fromEmail, user.ism, String(kimga).trim(), String(mavzu).trim(), String(matn || ''), nowIso().slice(0, 16));
   res.json({ ok: true, id: Number(r.lastInsertRowid) });
 });
 
 app.post('/api/mail/:id/read', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = effectiveFirmId(user) ?? 1;
+  const fid = resolveMailFirmId(user);
+  if (!fid) return res.json({ ok: true });
   db.prepare(`UPDATE pochta_xatlari SET oqildi = 1 WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
   res.json({ ok: true });
 });
 
 app.delete('/api/mail/:id', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = effectiveFirmId(user) ?? 1;
+  const fid = resolveMailFirmId(user);
+  if (!fid) return res.json({ ok: true });
   db.prepare(`DELETE FROM pochta_xatlari WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
   res.json({ ok: true });
 });
 
-app.post('/api/mail/connect', requireAuth, requireWriteAllowed, (req, res) => {
+app.post('/api/mail/connect', requireAuth, requireWriteAllowed, async (req, res) => {
   const { user } = getReqUser(req);
-  const fid = effectiveFirmId(user) ?? 1;
-  const { email, server } = req.body || {};
-  if (!email) return res.status(400).json({ error: 'VALIDATION' });
-  db.prepare(`UPDATE firmalar SET pochta_email = ?, pochta_server = ? WHERE id = ?`).run(String(email).trim(), String(server || 'imap.gmail.com').trim(), fid);
+  const fid = resolveMailFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'VALIDATION' });
+  const { email, server, smtpServer, appPassword } = req.body || {};
+  const cleanEmail = String(email || '').trim();
+  const cleanImap = String(server || 'imap.gmail.com').trim();
+  const cleanSmtp = String(smtpServer || 'smtp.gmail.com').trim();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return res.status(400).json({ error: 'VALIDATION' });
+  }
+
+  const existing = getMailFirmConfig(fid);
+  const newPass = normalizeAppPassword(String(appPassword || ''));
+  const finalPass = newPass || decryptMailSecret(String(existing?.pochta_pass_enc || ''), SESSION_SECRET);
+
+  if (newPass) {
+    try {
+      await testImapConnection({ email: cleanEmail, appPassword: newPass, host: cleanImap });
+    } catch (err) {
+      console.error('[mail connect test]', err instanceof Error ? err.message : String(err));
+      return res.status(400).json({ error: 'MAIL_AUTH_FAILED' });
+    }
+    const enc = encryptMailSecret(newPass, SESSION_SECRET);
+    db.prepare(
+      `UPDATE firmalar SET pochta_email = ?, pochta_server = ?, pochta_smtp = ?, pochta_pass_enc = ? WHERE id = ?`
+    ).run(cleanEmail, cleanImap, cleanSmtp, enc, fid);
+  } else {
+    db.prepare(`UPDATE firmalar SET pochta_email = ?, pochta_server = ?, pochta_smtp = ? WHERE id = ?`).run(
+      cleanEmail,
+      cleanImap,
+      cleanSmtp,
+      fid
+    );
+  }
+
+  logAudit({
+    firma_id: fid,
+    kim_id: user.id,
+    amal: 'mail_connect',
+    jadval: 'firmalar',
+    jadval_id: fid,
+    yangi: { email: cleanEmail, imap: cleanImap, smtp: cleanSmtp, verified: Boolean(finalPass) },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, hasAppPassword: Boolean(finalPass) });
+});
+
+app.delete('/api/mail/disconnect', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = resolveMailFirmId(user);
+  if (!fid) return res.json({ ok: true });
+  db.prepare(`UPDATE firmalar SET pochta_email = '', pochta_pass_enc = '', pochta_last_sync = '' WHERE id = ?`).run(fid);
+  logAudit({
+    firma_id: fid,
+    kim_id: user.id,
+    amal: 'mail_disconnect',
+    jadval: 'firmalar',
+    jadval_id: fid,
+    ip: clientIp(req),
+  });
   res.json({ ok: true });
 });
 
@@ -3674,7 +3855,10 @@ app.get('/api/integrations', requireAuth, (req, res) => {
     instagramAccount: firm?.ig_account || '',
     whatsappConnected: Boolean(firm?.wa_raqam),
     whatsappNumber: firm?.wa_raqam || '',
-    emailConnected: Boolean((firm as unknown as Record<string, unknown> | null)?.pochta_email),
+    emailConnected: Boolean(
+      (firm as unknown as Record<string, unknown> | null)?.pochta_email &&
+        (firm as unknown as Record<string, unknown> | null)?.pochta_pass_enc
+    ),
     emailAddress: String((firm as unknown as Record<string, unknown> | null)?.pochta_email || ''),
     departments,
   });

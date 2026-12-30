@@ -156,7 +156,13 @@ async def cmd_login(firma_id, user_id):
         print(f'OGOHLANTIRISH: Bu raqam ({real_phone}) allaqachon boshqa akkauntga boglangan: {conflict[1]} (ID {conflict[0]})!')
         await client.disconnect()
         con.close()
-        return
+        sess_file = SESS / f'{firma_id}_{user_id}.session'
+        if sess_file.exists() and not (SESS / f'{firma_id}_{user_id}.json').exists():
+            try:
+                sess_file.unlink()
+            except Exception:
+                pass
+        sys.exit(1)
 
     con.execute("UPDATE users SET telegram_raqam=? WHERE id=?", (real_phone, user_id))
     con.commit()
@@ -268,20 +274,21 @@ def cmd_digest(firma_id):
 
 
 def main():
+    import os
     if len(sys.argv) < 2:
         print('buyruqlar: login | sync | digest | send <peer_id> "matn"')
         return
     cmd = sys.argv[1]
-    raw_firma = env('UB_FIRMA', '')
-    raw_user = env('UB_USER', '')
+    raw_firma = os.environ.get('UB_FIRMA', '').strip()
+    raw_user = os.environ.get('UB_USER', '').strip()
     if cmd == 'digest':
-        firma = int(raw_firma or '1')
+        firma = int(raw_firma or env('UB_FIRMA', '') or '1')
         cmd_digest(firma)
         return
-    if raw_firma == '' or raw_user == '':
-        import os
-        raw_firma = os.environ.get('UB_FIRMA', raw_firma)
-        raw_user = os.environ.get('UB_USER', raw_user)
+    if raw_firma == '':
+        raw_firma = env('UB_FIRMA', '').strip()
+    if raw_user == '':
+        raw_user = env('UB_USER', '').strip()
     if raw_firma == '' or raw_user == '':
         print('XATO: UB_FIRMA va UB_USER korsatilmagan. Xavfsizlik uchun: bash ulash.sh dan foydalaning!')
         return

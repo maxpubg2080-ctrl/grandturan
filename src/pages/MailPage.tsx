@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ExternalLink,
+  Loader2,
   Mail,
   Paperclip,
   Plus,
@@ -33,6 +35,12 @@ export function MailPage() {
   const [q, setQ] = useState('');
   const [account, setAccount] = useState('');
   const [server, setServer] = useState('imap.gmail.com');
+  const [smtpServer, setSmtpServer] = useState('smtp.gmail.com');
+  const [hasAppPassword, setHasAppPassword] = useState(false);
+  const [lastSync, setLastSync] = useState('');
+  const [syncing, setSyncing] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [sending, setSending] = useState(false);
   const [counts, setCounts] = useState({ inbox: 0, unread: 0, sent: 0 });
   const [messages, setMessages] = useState<MailMsg[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,7 +50,12 @@ export function MailPage() {
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeForm, setComposeForm] = useState({ kimga: '', mavzu: '', matn: '' });
   const [connectOpen, setConnectOpen] = useState(false);
-  const [connectForm, setConnectForm] = useState({ email: '', server: 'imap.gmail.com' });
+  const [connectForm, setConnectForm] = useState({
+    email: '',
+    server: 'imap.gmail.com',
+    smtpServer: 'smtp.gmail.com',
+    appPassword: '',
+  });
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -50,11 +63,17 @@ export function MailPage() {
       const res = await apiFetch<{
         account: string;
         server: string;
+        smtpServer?: string;
+        hasAppPassword?: boolean;
+        lastSync?: string;
         counts: typeof counts;
         messages: MailMsg[];
       }>(`/api/mail?folder=${folder}&q=${encodeURIComponent(q)}`);
-      setAccount(res.account);
-      setServer(res.server);
+      setAccount(res.account || '');
+      setServer(res.server || 'imap.gmail.com');
+      setSmtpServer(res.smtpServer || 'smtp.gmail.com');
+      setHasAppPassword(Boolean(res.hasAppPassword));
+      setLastSync(res.lastSync || '');
       setCounts(res.counts);
       setMessages(res.messages || []);
     } catch {
@@ -67,6 +86,30 @@ export function MailPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  const handleSync = async () => {
+    if (!hasAppPassword) {
+      setConnectForm({ email: account, server, smtpServer, appPassword: '' });
+      setConnectOpen(true);
+      showToast(t('mail.not_connected'));
+      return;
+    }
+    setSyncing(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; synced: number; lastSync: string }>('/api/mail/sync', {
+        method: 'POST',
+      });
+      showToast(`${t('mail.sync_ok')}: ${res.synced}`);
+      await load();
+    } catch (err) {
+      const key = err instanceof Error ? err.message : '';
+      if (key === 'MAIL_AUTH_FAILED') showToast(t('mail.auth_failed'));
+      else if (key === 'MAIL_NOT_CONNECTED') showToast(t('mail.not_connected'));
+      else showToast(t('errors.server'));
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const openMessage = async (msg: MailMsg) => {
     setSelected(msg);
@@ -83,15 +126,27 @@ export function MailPage() {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasAppPassword) {
+      showToast(t('mail.not_connected'));
+      setConnectForm({ email: account, server, smtpServer, appPassword: '' });
+      setConnectOpen(true);
+      return;
+    }
+    setSending(true);
     try {
       await apiFetch('/api/mail/send', { method: 'POST', body: JSON.stringify(composeForm) });
-      showToast(t('common.saved'));
+      showToast(t('mail.sent_real'));
       setComposeOpen(false);
       setComposeForm({ kimga: '', mavzu: '', matn: '' });
       setFolder('sent');
       load();
-    } catch {
-      showToast(t('errors.server'));
+    } catch (err) {
+      const key = err instanceof Error ? err.message : '';
+      if (key === 'MAIL_NOT_CONNECTED') showToast(t('mail.not_connected'));
+      else if (key === 'MAIL_SEND_FAILED') showToast(t('mail.send_failed'));
+      else showToast(t('errors.server'));
+    } finally {
+      setSending(false);
     }
   };
 
@@ -108,23 +163,56 @@ export function MailPage() {
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
+    setConnecting(true);
     try {
       await apiFetch('/api/mail/connect', { method: 'POST', body: JSON.stringify(connectForm) });
       showToast(t('mail.connected_ok'));
       setConnectOpen(false);
-      load();
+      await load();
+      if (connectForm.appPassword.trim()) {
+        try {
+          const syncRes = await apiFetch<{ synced: number }>('/api/mail/sync', { method: 'POST' });
+          showToast(`${t('mail.sync_ok')}: ${syncRes.synced}`);
+          await load();
+        } catch {
+          // connected OK even if first sync failed
+        }
+      }
+    } catch (err) {
+      const key = err instanceof Error ? err.message : '';
+      if (key === 'MAIL_AUTH_FAILED') showToast(t('mail.auth_failed'));
+      else showToast(t('errors.server'));
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    setConnecting(true);
+    try {
+      await apiFetch('/api/mail/disconnect', { method: 'DELETE' });
+      showToast(t('mail.disconnected_ok'));
+      setConnectOpen(false);
+      await load();
     } catch {
       showToast(t('errors.server'));
+    } finally {
+      setConnecting(false);
     }
   };
 
   return (
     <div className="space-y-4">
-      {/* Top Action Bar matching image_bd0b29e0.png */}
+      {/* Top Action Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-secondary)]">
-          <User size={14} className="text-[var(--accent)]" />
-          <span className="font-mono-num">{account}</span>
+          <User size={14} className={hasAppPassword ? 'text-emerald-400' : 'text-[var(--text-muted)]'} />
+          <span className="font-mono-num">{account || t('mail.not_connected_badge')}</span>
+          {hasAppPassword && lastSync && (
+            <span className="text-[10px] text-[var(--text-muted)] hidden sm:inline">
+              · {t('mail.last_sync')}: {lastSync}
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 flex-1 justify-end min-w-[260px]">
@@ -150,16 +238,19 @@ export function MailPage() {
           </button>
           <button
             type="button"
-            onClick={load}
-            title="Refresh"
-            className="gt-btn-secondary p-2 cursor-pointer"
+            disabled={syncing}
+            onClick={handleSync}
+            title={t('mail.sync_btn')}
+            aria-label={t('mail.sync_btn')}
+            className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap cursor-pointer disabled:opacity-60"
           >
-            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            <RefreshCw size={14} className={syncing || loading ? 'animate-spin' : ''} />
+            <span className="hidden sm:inline">{t('mail.sync_btn')}</span>
           </button>
           <button
             type="button"
             onClick={() => {
-              setConnectForm({ email: account, server });
+              setConnectForm({ email: account, server, smtpServer, appPassword: '' });
               setConnectOpen(true);
             }}
             className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap cursor-pointer"
@@ -352,15 +443,20 @@ export function MailPage() {
               <button type="button" onClick={() => setComposeOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
                 {t('common.cancel')}
               </button>
-              <button type="submit" className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer">
-                <Send size={14} /> {t('mail.send')}
+              <button
+                type="submit"
+                disabled={sending}
+                className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+              >
+                {sending ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
+                <span>{t('mail.send')}</span>
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* Connect Email Modal */}
+      {/* Connect Gmail / IMAP / SMTP Modal */}
       {connectOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
           <form onSubmit={handleConnect} className="gt-popover w-full max-w-md p-6 space-y-4">
@@ -370,6 +466,22 @@ export function MailPage() {
                 <X size={16} />
               </button>
             </div>
+
+            <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] text-[11px] space-y-1 text-[var(--text-secondary)]">
+              <div className="font-semibold text-[var(--text)]">{t('mail.guide_title')}</div>
+              <div>{t('mail.guide_step1')}</div>
+              <div>{t('mail.guide_step2')}</div>
+              <div>{t('mail.guide_step3')}</div>
+              <a
+                href="https://myaccount.google.com/apppasswords"
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 pt-1 font-semibold text-[var(--accent)] hover:underline"
+              >
+                {t('mail.guide_link')} <ExternalLink size={11} />
+              </a>
+            </div>
+
             <label className="block space-y-1 text-xs text-[var(--text-muted)]">
               <span>{t('mail.email_addr')}</span>
               <input
@@ -377,26 +489,73 @@ export function MailPage() {
                 required
                 value={connectForm.email}
                 onChange={(e) => setConnectForm({ ...connectForm, email: e.target.value })}
+                placeholder="siz@gmail.com"
                 className="gt-input w-full px-3 py-2 text-xs"
               />
             </label>
+
             <label className="block space-y-1 text-xs text-[var(--text-muted)]">
-              <span>{t('mail.server')}</span>
+              <span>{t('mail.app_password')}</span>
               <input
-                type="text"
-                required
-                value={connectForm.server}
-                onChange={(e) => setConnectForm({ ...connectForm, server: e.target.value })}
+                type="password"
+                autoComplete="new-password"
+                required={!hasAppPassword}
+                value={connectForm.appPassword}
+                onChange={(e) => setConnectForm({ ...connectForm, appPassword: e.target.value })}
+                placeholder={hasAppPassword ? t('mail.app_password_saved') : t('mail.app_password_placeholder')}
                 className="gt-input w-full px-3 py-2 text-xs font-mono-num"
               />
             </label>
-            <div className="flex justify-end gap-2">
-              <button type="button" onClick={() => setConnectOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
-                {t('common.cancel')}
-              </button>
-              <button type="submit" className="gt-btn-primary px-4 py-2 text-xs cursor-pointer">
-                {t('common.save')}
-              </button>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+                <span>{t('mail.server')}</span>
+                <input
+                  type="text"
+                  required
+                  value={connectForm.server}
+                  onChange={(e) => setConnectForm({ ...connectForm, server: e.target.value })}
+                  className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+                />
+              </label>
+              <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+                <span>{t('mail.smtp_server')}</span>
+                <input
+                  type="text"
+                  required
+                  value={connectForm.smtpServer}
+                  onChange={(e) => setConnectForm({ ...connectForm, smtpServer: e.target.value })}
+                  className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+                />
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {hasAppPassword ? (
+                <button
+                  type="button"
+                  disabled={connecting}
+                  onClick={handleDisconnect}
+                  className="gt-btn-secondary px-3 py-2 text-xs text-[var(--danger)] cursor-pointer"
+                >
+                  {t('mail.disconnect')}
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setConnectOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={connecting}
+                  className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {connecting && <Loader2 size={13} className="animate-spin" />}
+                  <span>{t('common.save')}</span>
+                </button>
+              </div>
             </div>
           </form>
         </div>

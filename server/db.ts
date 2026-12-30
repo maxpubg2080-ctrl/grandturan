@@ -122,7 +122,12 @@ export function initDb() {
       tarif_id INTEGER DEFAULT 1,
       obuna_holati TEXT DEFAULT 'faol',
       obuna_tugashi TEXT DEFAULT '',
-      hujjat_checklist TEXT DEFAULT 'Pasport,Viza,Sug''urta,Shartnoma'
+      hujjat_checklist TEXT DEFAULT 'Pasport,Viza,Sug''urta,Shartnoma',
+      pochta_email TEXT DEFAULT '',
+      pochta_server TEXT DEFAULT 'imap.gmail.com',
+      pochta_smtp TEXT DEFAULT 'smtp.gmail.com',
+      pochta_pass_enc TEXT DEFAULT '',
+      pochta_last_sync TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS users (
@@ -348,7 +353,8 @@ export function initDb() {
       matn TEXT NOT NULL,
       oqildi INTEGER DEFAULT 0,
       biriktirma TEXT DEFAULT '',
-      vaqt TEXT DEFAULT ''
+      vaqt TEXT DEFAULT '',
+      ext_uid TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS aviabiletlar (
@@ -459,6 +465,10 @@ function runMigrations() {
     `ALTER TABLE firmalar ADD COLUMN radius INTEGER DEFAULT 14`,
     `ALTER TABLE firmalar ADD COLUMN pochta_email TEXT DEFAULT ''`,
     `ALTER TABLE firmalar ADD COLUMN pochta_server TEXT DEFAULT 'imap.gmail.com'`,
+    `ALTER TABLE firmalar ADD COLUMN pochta_smtp TEXT DEFAULT 'smtp.gmail.com'`,
+    `ALTER TABLE firmalar ADD COLUMN pochta_pass_enc TEXT DEFAULT ''`,
+    `ALTER TABLE firmalar ADD COLUMN pochta_last_sync TEXT DEFAULT ''`,
+    `ALTER TABLE pochta_xatlari ADD COLUMN ext_uid TEXT DEFAULT ''`,
     `ALTER TABLE firmalar ADD COLUMN xodim_qoshish_ruxsat INTEGER DEFAULT 0`,
     `ALTER TABLE suhbatlar ADD COLUMN kelgan_vaqt TEXT DEFAULT ''`,
     `ALTER TABLE suhbatlar ADD COLUMN tg_phone TEXT DEFAULT ''`,

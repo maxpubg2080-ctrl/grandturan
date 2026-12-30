@@ -100,6 +100,11 @@ fi
 
 UB_FIRMA="$F" UB_USER="$UID_" "$PY" ubot.py login
 
+if [ ! -f "sessions/${F}_${UID_}.json" ]; then
+  echo "XATO: Sessiya yaratilmadi. Yuqoridagi xabarlarni tekshiring."
+  exit 1
+fi
+
 echo ""
 echo "Sessiya tayyor: sessions/${F}_${UID_}.session"
 
