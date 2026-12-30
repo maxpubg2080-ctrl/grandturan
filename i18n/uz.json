@@ -787,6 +787,7 @@
   "mail.sync_btn": "Gmail yangilash",
   "mail.not_connected": "Gmail ulanmagan — Sozlamalardan App Password kiriting.",
   "mail.auth_failed": "Gmail login yoki App Password noto‘g‘ri.",
+  "mail.invalid_server": "IMAP/SMTP server manzili noto‘g‘ri (masalan: imap.gmail.com).",
   "mail.send_failed": "Xatni yuborib bo‘lmadi.",
   "mail.sent_real": "Xat Gmail orqali yuborildi!",
   "mail.last_sync": "Sinxron",

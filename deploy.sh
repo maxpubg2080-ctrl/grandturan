@@ -1,53 +1,48 @@
 #!/usr/bin/env bash
-# Grand Turan CRM — serverga yangilanish (deploy)
-# Ishlatish: bash deploy.sh
-set -e
-cd /var/www/grandturan
+# Grand Turan CRM — serverga xavfsiz yangilanish (deploy)
+# Ishlatish:  bash deploy.sh
+set -euo pipefail
+cd "$(dirname "$0")"
 
 SANA=$(date +%F_%H%M)
+echo "=================================================="
+echo "  Grand Turan CRM — Deploy ($SANA)"
+echo "=================================================="
 
-echo "1/7  Zaxira..."
+echo "1/6  Zaxira (DB va .env)..."
 mkdir -p /root/bk
-cp server.ts "/root/bk/server.ts.$SANA" 2>/dev/null || true
-cp data/gtcrm.db "/root/bk/gtcrm.db.$SANA" 2>/dev/null || true
+[ -f data/gtcrm.db ] && cp data/gtcrm.db "/root/bk/gtcrm.db.$SANA"
+[ -f .env ] && cp .env "/root/bk/.env.$SANA"
 
-echo "2/7  GitHub'dan olish..."
-git stash || true
-git pull
-
-echo "3/7  Patch: chatlar filtri (masul_id)..."
-if grep -q "masul_id = ?" server.ts; then
-  echo "  allaqachon bor"
-else
-  L=$(awk 'f && /const params/ {print NR; exit} /api\/chats/ {f=1}' server.ts)
-  printf "%s\n" "  sql += ' AND c.masul_id = ?'; params.push(user.id);" > /tmp/ins.txt
-  sed -i "${L}r /tmp/ins.txt" server.ts
-  echo "  qo'yildi: qator $L"
+echo "2/6  GitHub'dan oxirgi kodni olish..."
+if [ -n "$(git status --porcelain server.ts src/ ubot.py bridge.py ulash.sh 2>/dev/null || true)" ]; then
+  echo "  Lokal o'zgarishlar stash qilinmoqda..."
+  git stash push -m "auto-deploy-$SANA" -- server.ts src/ ubot.py bridge.py ulash.sh || true
 fi
+git pull --ff-only origin main
+echo "  Oxirgi commit: $(git log -1 --oneline)"
 
-echo "4/7  Patch: ZIP kod tekshiruvi..."
-if grep -q "submitted.trim()" server.ts; then
-  echo "  allaqachon bor"
-else
-  sed -i 's/^.*if (!submitted.*$/  if (submitted.trim() !== configuredCode) {/' server.ts
-  echo "  qo'yildi"
+echo "3/6  Muhim fayllarni tekshirish..."
+if ! grep -q "app_password" src/pages/MailPage.tsx; then
+  echo "OGOHLANTIRISH: src/pages/MailPage.tsx da yangi Gmail App Password kodi topilmadi!"
 fi
-
-echo "5/7  Patch: SupportPage default export..."
-if [ -f src/pages/SupportPage.tsx ] && ! grep -q "export default SupportPage" src/pages/SupportPage.tsx; then
-  printf "%s\n" "export default SupportPage;" >> src/pages/SupportPage.tsx
-  echo "  qo'yildi"
+if ! grep -q "os.environ.get('UB_FIRMA'" ubot.py; then
+  echo "OGOHLANTIRISH: ubot.py da yangi UB_FIRMA tuzatmasi topilmadi!"
 fi
+python3 -m py_compile ubot.py bridge.py tahlil.py eslat.py
+bash -n ulash.sh
 
-echo "6/7  npm install + build..."
+echo "4/6  Kutubxonalar va build..."
 npm install --legacy-peer-deps
-npm ls react-is >/dev/null 2>&1 || npm install react-is --legacy-peer-deps
 npm run build
 
-echo "7/7  Qayta yuklash..."
+echo "5/6  PM2 servislarni qayta yuklash..."
 pm2 restart gtcrm --update-env
-pm2 save
+pm2 restart gtbridge --update-env || true
+pm2 save >/dev/null 2>&1 || true
 
-echo ""
-echo "TAYYOR ✅  (zaxira: /root/bk/)"
+echo "6/6  Holat:"
 pm2 ls
+echo ""
+echo "TAYYOR! Zaxira: /root/bk/"
+echo "Agar Telegram sessiyani qayta ulash kerak bo'lsa: bash ulash.sh"

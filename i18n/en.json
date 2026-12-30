@@ -787,6 +787,7 @@
   "mail.sync_btn": "Sync Gmail",
   "mail.not_connected": "Gmail not connected — add your App Password first.",
   "mail.auth_failed": "Invalid email or App Password.",
+  "mail.invalid_server": "Invalid IMAP/SMTP server hostname (e.g. imap.gmail.com).",
   "mail.send_failed": "Failed to send email.",
   "mail.sent_real": "Email sent via Gmail!",
   "mail.last_sync": "Synced",

@@ -181,6 +181,8 @@ export function MailPage() {
     } catch (err) {
       const key = err instanceof Error ? err.message : '';
       if (key === 'MAIL_AUTH_FAILED') showToast(t('mail.auth_failed'));
+      else if (key === 'MAIL_INVALID_SERVER') showToast(t('mail.invalid_server'));
+      else if (key === 'MAIL_NOT_CONNECTED') showToast(t('mail.not_connected'));
       else showToast(t('errors.server'));
     } finally {
       setConnecting(false);

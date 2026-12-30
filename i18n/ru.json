@@ -787,6 +787,7 @@
   "mail.sync_btn": "Обновить Gmail",
   "mail.not_connected": "Gmail не подключён — укажите App Password.",
   "mail.auth_failed": "Неверный email или App Password.",
+  "mail.invalid_server": "Неверный адрес IMAP/SMTP сервера (например: imap.gmail.com).",
   "mail.send_failed": "Не удалось отправить письмо.",
   "mail.sent_real": "Письмо отправлено через Gmail!",
   "mail.last_sync": "Синхр.",
