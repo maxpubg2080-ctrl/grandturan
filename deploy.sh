@@ -42,9 +42,6 @@ rm -rf "$KEEP"
 echo "3/6  Kod va muhim fayllarni tekshirish..."
 python3 -m py_compile ubot.py ubot_auth.py bridge.py tahlil.py eslat.py
 bash -n ulash.sh deploy.sh
-if ! grep -q "FxRateBadge" src/components/Layout.tsx; then
-  echo "OGOHLANTIRISH: src/components/Layout.tsx da FxRateBadge topilmadi!"
-fi
 if ! grep -q "unpaid_title" src/pages/DealsPage.tsx; then
   echo "OGOHLANTIRISH: src/pages/DealsPage.tsx da yangi Savdolar dizayni topilmadi!"
 fi

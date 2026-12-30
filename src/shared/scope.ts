@@ -74,14 +74,33 @@ export function isChatOwnedByUser(
 }
 
 export function canAccessRoute(rol: Role, routeKey: string): boolean {
-  const bossOnly = new Set(['kassa', 'qarzlar', 'hisobot', 'eslatmalar', 'xodimlar', 'audit', 'import']);
-  const egaOnly = new Set(['firmalar', 'tariflar', 'bot']);
-  const shared = new Set(['dashboard', 'savdolar', 'mijozlar', 'vazifalar', 'kalendar', 'turlar', 'suhbatlar', 'reyting', 'tekshiruv', 'qollanma', 'pdf-tahrir', 'oquv', 'aviabilet', 'pochta', 'ulanishlar', 'profilim', 'arxiv', 'sozlama', 'support']);
+  const bossOrOwner = new Set(['kassa', 'qarzlar', 'eslatmalar', 'xodimlar', 'import']);
+  const egaOnly = new Set(['firmalar', 'tariflar', 'bot', 'audit']);
+  const shared = new Set([
+    'dashboard',
+    'savdolar',
+    'mijozlar',
+    'vazifalar',
+    'kalendar',
+    'turlar',
+    'suhbatlar',
+    'reyting',
+    'hisobot',
+    'tekshiruv',
+    'qollanma',
+    'pdf-tahrir',
+    'oquv',
+    'aviabilet',
+    'pochta',
+    'ulanishlar',
+    'profilim',
+    'arxiv',
+    'sozlama',
+    'support',
+  ]);
 
   if (shared.has(routeKey)) return true;
   if (egaOnly.has(routeKey)) return rol === 'ega';
-  if (routeKey === 'audit') return rol === 'ega';
-  if (routeKey === 'import') return rol === 'boshliq' || rol === 'ega';
-  if (bossOnly.has(routeKey)) return rol === 'boshliq';
+  if (bossOrOwner.has(routeKey)) return rol === 'boshliq' || rol === 'ega';
   return false;
 }

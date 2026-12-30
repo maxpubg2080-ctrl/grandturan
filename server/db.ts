@@ -481,6 +481,33 @@ export function initDb() {
       yaratilgan TEXT DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS rasxodlar (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      firma_id INTEGER NOT NULL,
+      masul_id INTEGER NOT NULL,
+      summa REAL NOT NULL DEFAULT 0,
+      valyuta TEXT DEFAULT 'UZS',
+      izoh TEXT DEFAULT '',
+      sana TEXT DEFAULT '',
+      yaratilgan TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS parvoz_eslatma (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      firma_id INTEGER NOT NULL,
+      masul_id INTEGER NOT NULL,
+      savdo_id INTEGER NOT NULL,
+      mijoz_ism TEXT DEFAULT '',
+      mijoz_tel TEXT DEFAULT '',
+      mijoz_tg TEXT DEFAULT '',
+      yonalish TEXT DEFAULT '',
+      uchish_sana TEXT DEFAULT '',
+      xabar TEXT DEFAULT '',
+      holat TEXT DEFAULT 'pending',
+      yaratilgan TEXT DEFAULT '',
+      javob_vaqt TEXT DEFAULT ''
+    );
+
     CREATE INDEX IF NOT EXISTS idx_savdolar_scope ON savdolar(firma_id, masul_id);
     CREATE INDEX IF NOT EXISTS idx_tolovlar_savdo ON tolovlar(savdo_id);
     CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat ON xabarlar(suhbat_id);
@@ -495,6 +522,8 @@ export function initDb() {
     CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id);
     CREATE INDEX IF NOT EXISTS idx_turlar_firma ON turlar(firma_id, faol);
     CREATE INDEX IF NOT EXISTS idx_sheets_firma ON google_sheets(firma_id);
+    CREATE INDEX IF NOT EXISTS idx_rasxod_scope ON rasxodlar(firma_id, masul_id, sana);
+    CREATE INDEX IF NOT EXISTS idx_parvoz_user ON parvoz_eslatma(firma_id, masul_id, holat);
   `);
 
   runMigrations();
@@ -522,6 +551,12 @@ function runMigrations() {
     `ALTER TABLE savdolar ADD COLUMN qarz_muddat TEXT DEFAULT ''`,
     `ALTER TABLE firmalar ADD COLUMN ig_token TEXT DEFAULT ''`,
     `ALTER TABLE firmalar ADD COLUMN wa_token TEXT DEFAULT ''`,
+    `ALTER TABLE firmalar ADD COLUMN tg_kanal TEXT DEFAULT ''`,
+    `ALTER TABLE firmalar ADD COLUMN fb_ads_id TEXT DEFAULT ''`,
+    `ALTER TABLE firmalar ADD COLUMN fb_ads_token TEXT DEFAULT ''`,
+    `ALTER TABLE support_messages ADD COLUMN media_url TEXT DEFAULT ''`,
+    `ALTER TABLE support_messages ADD COLUMN media_type TEXT DEFAULT ''`,
+    `ALTER TABLE support_messages ADD COLUMN media_name TEXT DEFAULT ''`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_owner ON suhbatlar(masul_id, kanal, oxirgi_vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_firma_ext ON suhbatlar(firma_id, tashqi_id)`,
     `CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat_id ON xabarlar(suhbat_id, id)`,

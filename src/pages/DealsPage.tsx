@@ -19,6 +19,8 @@ import { EmptyState, Modal, SegmentedTabs, StageText } from '../components/UI';
 import { fmtDate, fmtMoney } from '../shared/i18n-core';
 import { adjacentStage, PIPELINE_STAGES, summarizePipeline } from '../shared/pipeline';
 import { computeDealsSummary, convertDealAmount } from '../shared/fx';
+import { KpiPage } from './KpiPage';
+import { ExpensesPanel } from '../components/ExpensesPanel';
 
 interface DealRow {
   id: number;
@@ -86,6 +88,8 @@ function todayLocalIso(): string {
 export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path: string) => void; initialQuery?: string }) {
   const { t, user, apiFetch, showToast, readOnly, locale } = useApp();
   const isOwner = user?.rol === 'ega';
+  const canSeeKpi = user?.rol === 'boshliq' || user?.rol === 'ega';
+  const [pageTab, setPageTab] = useState<'deals' | 'kpi' | 'expenses'>('deals');
   const [deals, setDeals] = useState<DealRow[]>([]);
   const [allOwnerDeals, setAllOwnerDeals] = useState<DealRow[]>([]);
   const [clients, setClients] = useState<ClientOpt[]>([]);
@@ -355,8 +359,25 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const usdProfitOnly = summary.profitByCurrency.USD || 0;
   const usdBruttoOnly = summary.bruttoByCurrency.USD || 0;
 
+  const activeTab = pageTab === 'kpi' && !canSeeKpi ? 'deals' : pageTab;
+  const dealTabs = [
+    { value: 'deals', label: locale === 'ru' ? 'Продажи' : locale === 'en' ? 'Deals' : 'Savdolar' },
+    ...(canSeeKpi ? [{ value: 'kpi', label: locale === 'ru' ? 'Рейтинг' : locale === 'en' ? 'Ranking' : 'Reyting' }] : []),
+    { value: 'expenses', label: locale === 'ru' ? 'Расходы' : locale === 'en' ? 'Expenses' : 'Rasxod' },
+  ];
+
   return (
     <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedTabs value={activeTab} onChange={(v) => setPageTab(v as 'deals' | 'kpi' | 'expenses')} options={dealTabs} />
+      </div>
+
+      {activeTab === 'kpi' ? (
+        <KpiPage />
+      ) : activeTab === 'expenses' ? (
+        <ExpensesPanel />
+      ) : (
+        <>
       {/* Top date range & actions toolbar */}
       <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
         <div className="flex flex-wrap items-end gap-2.5">
@@ -1173,6 +1194,8 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
           </div>
         )}
       </Modal>
+        </>
+      )}
     </div>
   );
 }

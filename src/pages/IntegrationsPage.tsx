@@ -5,6 +5,7 @@ import {
   Building2,
   CheckCircle2,
   Copy,
+  Facebook,
   FileSpreadsheet,
   Globe,
   Instagram,
@@ -71,6 +72,10 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
     whatsappNumber: string;
     emailConnected: boolean;
     emailAddress: string;
+    telegramChannel?: string;
+    telegramChannelConnected?: boolean;
+    facebookAdsId?: string;
+    facebookAdsConnected?: boolean;
     departments: Dept[];
   }>({
     telegramConnected: false,
@@ -93,6 +98,10 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
     whatsappNumber: '',
     emailConnected: false,
     emailAddress: '',
+    telegramChannel: '',
+    telegramChannelConnected: false,
+    facebookAdsId: '',
+    facebookAdsConnected: false,
     departments: [],
   });
   const [audit, setAudit] = useState<{ rows: AuditRow[]; orphanSessions: Array<{ firmaId: number; userId: number; file: string; phone: string }>; serviceCount: number } | null>(null);
@@ -108,6 +117,14 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
   const [channelAccount, setChannelAccount] = useState('');
   const [channelToken, setChannelToken] = useState('');
   const [savingChannel, setSavingChannel] = useState(false);
+
+  // Telegram channel & Facebook Ads Manager state
+  const [tgChannelInput, setTgChannelInput] = useState('');
+  const [savingTgChannel, setSavingTgChannel] = useState(false);
+  const [fbModalOpen, setFbModalOpen] = useState(false);
+  const [fbAccountId, setFbAccountId] = useState('');
+  const [fbToken, setFbToken] = useState('');
+  const [savingFb, setSavingFb] = useState(false);
 
   // Google Sheets integration state
   const [sheets, setSheets] = useState<Array<{ id: number; nom: string; url: string; oxirgi_soni: number; oxirgi_sinx: string }>>([]);
@@ -133,6 +150,7 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       const res = await apiFetch<typeof data>('/api/integrations');
       setData(res);
       setPhoneInput(res.myTelegramPhone || '');
+      setTgChannelInput(res.telegramChannel || '');
       try {
         const sRows = await apiFetch<Array<{ id: number; nom: string; url: string; oxirgi_soni: number; oxirgi_sinx: string }>>('/api/integrations/sheets');
         setSheets(Array.isArray(sRows) ? sRows : []);
@@ -333,6 +351,74 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       showToast(t('errors.server'));
     } finally {
       setSavingChannel(false);
+    }
+  };
+
+  const handleSaveTgChannel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tgChannelInput.trim()) return;
+    setSavingTgChannel(true);
+    try {
+      await apiFetch('/api/integrations/telegram-channel', {
+        method: 'POST',
+        body: JSON.stringify({ channel: tgChannelInput.trim() }),
+      });
+      showToast(t('common.saved'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSavingTgChannel(false);
+    }
+  };
+
+  const handleDisconnectTgChannel = async () => {
+    setSavingTgChannel(true);
+    try {
+      await apiFetch('/api/integrations/telegram-channel', { method: 'DELETE' });
+      setTgChannelInput('');
+      showToast(t('integ.web_unlinked_ok'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSavingTgChannel(false);
+    }
+  };
+
+  const handleSaveFbAds = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!fbAccountId.trim()) return;
+    setSavingFb(true);
+    try {
+      await apiFetch('/api/integrations/facebook-ads', {
+        method: 'POST',
+        body: JSON.stringify({ accountId: fbAccountId.trim(), token: fbToken.trim() }),
+      });
+      showToast(t('common.saved'));
+      setFbModalOpen(false);
+      setFbToken('');
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSavingFb(false);
+    }
+  };
+
+  const handleDisconnectFbAds = async () => {
+    setSavingFb(true);
+    try {
+      await apiFetch('/api/integrations/facebook-ads', { method: 'DELETE' });
+      setFbAccountId('');
+      setFbToken('');
+      setFbModalOpen(false);
+      showToast(t('integ.web_unlinked_ok'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSavingFb(false);
     }
   };
 
@@ -646,16 +732,40 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
             <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
               <Megaphone size={13} /> {t('integ.tg_channel')}
             </div>
-            <Badge ok={false} />
+            <Badge ok={Boolean(data.telegramChannelConnected)} />
           </div>
-          <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('integ.tg_channel_desc')}</p>
-          <button
-            type="button"
-            onClick={() => onNavigate(isOwner ? '/bot' : '/support')}
-            className="gt-btn-primary w-full py-2.5 text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Send size={13} /> {isOwner ? t('integ.make_admin') : t('nav.support')}
-          </button>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            {t('integ.tg_channel_desc')}
+          </p>
+          <form onSubmit={handleSaveTgChannel} className="space-y-2.5">
+            <input
+              type="text"
+              value={tgChannelInput}
+              onChange={(e) => setTgChannelInput(e.target.value)}
+              placeholder="@grandturan_channel yoki https://t.me/..."
+              className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="submit"
+                disabled={savingTgChannel || !tgChannelInput.trim()}
+                className="gt-btn-primary flex-1 py-2 text-xs inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                {savingTgChannel ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+                <span>{t('common.save')}</span>
+              </button>
+              {data.telegramChannelConnected && (
+                <button
+                  type="button"
+                  disabled={savingTgChannel}
+                  onClick={handleDisconnectTgChannel}
+                  className="gt-btn-secondary px-3 py-2 text-xs text-[var(--danger)] cursor-pointer"
+                >
+                  {t('mail.disconnect')}
+                </button>
+              )}
+            </div>
+          </form>
         </div>
       </div>
 
@@ -906,7 +1016,7 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       {/* Other Connections */}
       <div className="gt-card p-6 space-y-4">
         <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">{t('integ.other')}</div>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <button
             type="button"
             onClick={() => openChannelModal('ig')}
@@ -936,6 +1046,25 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
               )}
             </div>
             <Badge ok={data.whatsappConnected} />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFbAccountId(data.facebookAdsId || '');
+              setFbToken('');
+              setFbModalOpen(true);
+            }}
+            className="p-4 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] flex items-center justify-between gap-2 cursor-pointer text-left"
+          >
+            <div className="min-w-0">
+              <div className="inline-flex items-center gap-2.5 text-xs font-semibold text-[var(--text)]">
+                <Facebook size={16} className="text-blue-400" /> Facebook Ads
+              </div>
+              {data.facebookAdsId && (
+                <div className="text-[10px] text-[var(--text-muted)] font-mono-num truncate mt-0.5">{data.facebookAdsId}</div>
+              )}
+            </div>
+            <Badge ok={Boolean(data.facebookAdsConnected)} />
           </button>
           <button
             type="button"
@@ -1095,27 +1224,10 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
               </button>
             </div>
 
-            <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] text-[11px] space-y-1.5 text-[var(--text-secondary)]">
-              <div className="font-semibold text-[var(--text)]">{t('integ.webhook_label')}</div>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 truncate px-2 py-1 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[10px]">
-                  {`${window.location.origin}/api/${channelModal === 'ig' ? 'instagram' : 'whatsapp'}/webhook`}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(
-                      `${window.location.origin}/api/${channelModal === 'ig' ? 'instagram' : 'whatsapp'}/webhook`
-                    );
-                    showToast(t('common.saved'));
-                  }}
-                  className="gt-btn-secondary p-1.5 cursor-pointer"
-                  aria-label="Copy webhook URL"
-                >
-                  <Copy size={12} />
-                </button>
-              </div>
-              <p className="text-[10px] text-[var(--text-muted)] leading-relaxed">{t('integ.ch_hint')}</p>
+            <div className="text-xs text-[var(--text-muted)] leading-relaxed">
+              {channelModal === 'wa'
+                ? 'Oson ulash: WhatsApp telefon raqamingizni kiriting. Token ixtiyoriy (Meta Cloud API ishlatsangiz).'
+                : 'Oson ulash: Instagram @username kiriting. Token ixtiyoriy (Meta Direct API ishlatsangiz).'}
             </div>
 
             <label className="block space-y-1 text-xs text-[var(--text-muted)]">
@@ -1142,6 +1254,28 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
               />
             </label>
 
+            <details className="text-[11px] text-[var(--text-muted)]">
+              <summary className="cursor-pointer hover:text-[var(--text)]">{t('integ.webhook_label')}</summary>
+              <div className="mt-2 flex items-center gap-2">
+                <code className="flex-1 truncate px-2 py-1 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[10px]">
+                  {`${window.location.origin}/api/${channelModal === 'ig' ? 'instagram' : 'whatsapp'}/webhook`}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(
+                      `${window.location.origin}/api/${channelModal === 'ig' ? 'instagram' : 'whatsapp'}/webhook`
+                    );
+                    showToast(t('common.saved'));
+                  }}
+                  className="gt-btn-secondary p-1.5 cursor-pointer"
+                  aria-label="Copy webhook URL"
+                >
+                  <Copy size={12} />
+                </button>
+              </div>
+            </details>
+
             <div className="flex items-center justify-between gap-2 pt-1">
               {(channelModal === 'ig' ? data.instagramConnected : data.whatsappConnected) ? (
                 <button
@@ -1165,6 +1299,74 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
                   className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
                 >
                   {savingChannel && <Loader2 size={13} className="animate-spin" />}
+                  <span>{t('common.save')}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Facebook Business / Ads Manager Modal */}
+      {fbModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={handleSaveFbAds} className="gt-popover w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[var(--text)] inline-flex items-center gap-2">
+                <Facebook size={16} className="text-blue-400" /> Facebook Business / Ads Manager
+              </h3>
+              <button type="button" onClick={() => setFbModalOpen(false)} aria-label="Close" className="p-1 text-[var(--text-muted)] cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+              Facebook reklama kabineti ID (act_...) va ixtiyoriy Access Token kiriting — reklama lidlari CRMga bog'lanadi.
+            </p>
+            <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+              <span>Ad Account ID / Business ID</span>
+              <input
+                type="text"
+                required
+                value={fbAccountId}
+                onChange={(e) => setFbAccountId(e.target.value)}
+                placeholder="act_123456789012345"
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+              />
+            </label>
+            <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+              <span>Access Token (ixtiyoriy)</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={fbToken}
+                onChange={(e) => setFbToken(e.target.value)}
+                placeholder={data.facebookAdsConnected ? 'Saqlangan (o‘zgartirish uchun yangisini kiriting)' : 'EAA...'}
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {data.facebookAdsConnected ? (
+                <button
+                  type="button"
+                  disabled={savingFb}
+                  onClick={handleDisconnectFbAds}
+                  className="gt-btn-secondary px-3 py-2 text-xs text-[var(--danger)] cursor-pointer"
+                >
+                  {t('mail.disconnect')}
+                </button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setFbModalOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingFb || !fbAccountId.trim()}
+                  className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {savingFb && <Loader2 size={13} className="animate-spin" />}
                   <span>{t('common.save')}</span>
                 </button>
               </div>

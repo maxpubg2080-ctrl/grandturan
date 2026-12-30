@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Layers, Palette, RotateCcw, Save, Sparkles, SunMoon, Upload } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { SegmentedTabs } from '../components/UI';
+import { ImportPage } from './AdminPages';
 import { ACCENT_PRESETS, BACKGROUND_PRESETS, DEFAULT_LOGO_BLUE, isValidHex, ThemeMode } from '../shared/theme';
 
 export function SettingsPage() {
   const { t, user, apiFetch, showToast, design, applyDesignPreview, saveDesignInstant, refreshAuth } = useApp();
   const isOwner = user?.rol === 'ega';
+  const canImport = user?.rol === 'ega' || user?.rol === 'boshliq';
   const [tab, setTab] = useState('design');
   const [firmForm, setFirmForm] = useState({
     bot_token: '',
@@ -130,21 +132,31 @@ export function SettingsPage() {
 
   return (
     <div className="space-y-5">
-      {isOwner && (
+      {canImport && (
         <div className="gt-card p-1.5 inline-flex max-w-full overflow-x-auto">
           <SegmentedTabs
             value={tab}
             onChange={setTab}
-            options={[
-              { value: 'design', label: t('settings.tab_design') },
-              { value: 'bot', label: t('settings.tab_bot') },
-              { value: 'docs', label: t('settings.tab_docs') },
-              { value: 'ai', label: t('settings.tab_ai') },
-              { value: 'portal', label: t('settings.tab_portal') },
-            ]}
+            options={
+              isOwner
+                ? [
+                    { value: 'design', label: t('settings.tab_design') },
+                    { value: 'import', label: t('nav.import') },
+                    { value: 'bot', label: t('settings.tab_bot') },
+                    { value: 'docs', label: t('settings.tab_docs') },
+                    { value: 'ai', label: t('settings.tab_ai') },
+                    { value: 'portal', label: t('settings.tab_portal') },
+                  ]
+                : [
+                    { value: 'design', label: t('settings.tab_design') },
+                    { value: 'import', label: t('nav.import') },
+                  ]
+            }
           />
         </div>
       )}
+
+      {canImport && tab === 'import' && <ImportPage />}
 
       {tab === 'design' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

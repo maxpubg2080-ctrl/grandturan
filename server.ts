@@ -27,6 +27,7 @@ import { buildSampleImportWorkbook, buildStyledWorkbook } from './server/excel';
 import { buildUserKpiSummary, handleBotCallback, handleBotTextMessage, verifyTelegramInitData } from './server/bot';
 import { broadcastToSubscribers, resolveTgBotToken, startBotPolling, syncBotMenuAndCommands, tgRouter, tgSendPlain } from './server/tg';
 import { startWatchers } from './server/watch';
+import { analyzeFirmMailFlightChanges } from './server/mail-ai';
 import { canAccessRoute, isChatOwnedByUser, personalChatScope, Role, scopeSql } from './src/shared/scope';
 import { Locale, normalizeLocale } from './src/shared/i18n-core';
 import { rankKpis } from './src/shared/kpi';
@@ -1926,15 +1927,87 @@ app.get('/api/cash', requireAuth, (req, res) => {
 app.post('/api/cash', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   if (!canAccessRoute(user.rol, 'kassa')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
   const b = req.body || {};
   const summa = Number(b.summa || 0);
   if (summa <= 0) return res.status(400).json({ error: 'INVALID_AMOUNT' });
   const r = db
     .prepare(`INSERT INTO kassa (firma_id, tur, summa, izoh, kim_id, sana, yaratilgan) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-    .run(user.firma_id!, b.tur === 'chiqim' ? 'chiqim' : 'kirim', summa, String(b.izoh || ''), user.id, String(b.sana || todayIso()), nowIso());
+    .run(fid, b.tur === 'chiqim' ? 'chiqim' : 'kirim', summa, String(b.izoh || ''), user.id, String(b.sana || todayIso()), nowIso());
   const id = Number(r.lastInsertRowid);
-  logAudit({ firma_id: user.firma_id, kim_id: user.id, amal: 'create', jadval: 'kassa', jadval_id: id, yangi: b, ip: clientIp(req) });
+  logAudit({ firma_id: fid, kim_id: user.id, amal: 'create', jadval: 'kassa', jadval_id: id, yangi: b, ip: clientIp(req) });
   res.status(201).json({ id });
+});
+
+// ---------------- DAILY EXPENSES (RASXODLAR) ----------------
+app.get('/api/expenses', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const sc = scopeSql('r', user);
+  const reqFirmId = user.rol === 'ega' ? Number(req.query.firma_id || 0) : 0;
+  const from = String(req.query.from || '').trim();
+  const to = String(req.query.to || '').trim();
+  let sql = `SELECT r.*, u.ism as masul_nom, f.nom as firma_nom
+             FROM rasxodlar r
+             LEFT JOIN users u ON u.id = r.masul_id
+             LEFT JOIN firmalar f ON f.id = r.firma_id
+             WHERE ${sc.sql}`;
+  const params: Array<string | number> = [...sc.params];
+  if (user.rol === 'ega' && reqFirmId > 0) {
+    sql += ` AND r.firma_id = ?`;
+    params.push(reqFirmId);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(from)) {
+    sql += ` AND r.sana >= ?`;
+    params.push(from);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+    sql += ` AND r.sana <= ?`;
+    params.push(to);
+  }
+  sql += ` ORDER BY r.sana DESC, r.id DESC LIMIT 300`;
+  const rows = db.prepare(sql).all(...params) as Array<{ summa: number; valyuta: string }>;
+  const totals: Record<string, number> = {};
+  for (const r of rows) {
+    const cur = r.valyuta === 'USD' ? 'USD' : 'UZS';
+    totals[cur] = (totals[cur] || 0) + Number(r.summa || 0);
+  }
+  res.json({ rows, totals });
+});
+
+app.post('/api/expenses', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const b = req.body || {};
+  const summa = Number(b.summa || 0);
+  const izoh = String(b.izoh || '').trim().slice(0, 300);
+  if (!Number.isFinite(summa) || summa <= 0 || !izoh) {
+    return res.status(400).json({ error: 'INVALID_INPUT' });
+  }
+  const valyuta = String(b.valyuta || 'UZS').toUpperCase() === 'USD' ? 'USD' : 'UZS';
+  const sana = /^\d{4}-\d{2}-\d{2}$/.test(String(b.sana || '')) ? String(b.sana) : todayIso();
+  const r = db
+    .prepare(
+      `INSERT INTO rasxodlar (firma_id, masul_id, summa, valyuta, izoh, sana, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(fid, user.id, summa, valyuta, izoh, sana, nowIso());
+  const id = Number(r.lastInsertRowid);
+  logAudit({ firma_id: fid, kim_id: user.id, amal: 'create', jadval: 'rasxodlar', jadval_id: id, yangi: { summa, valyuta, izoh, sana }, ip: clientIp(req) });
+  res.status(201).json({ id });
+});
+
+app.delete('/api/expenses/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const old = db.prepare(`SELECT id, firma_id FROM rasxodlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as
+    | { id: number; firma_id: number }
+    | undefined;
+  if (!old) return res.status(404).json({ error: 'NOT_FOUND' });
+  db.prepare(`DELETE FROM rasxodlar WHERE id = ? AND firma_id = ?`).run(id, old.firma_id);
+  res.json({ ok: true });
 });
 
 app.get('/api/debts', requireAuth, (req, res) => {
@@ -2005,12 +2078,54 @@ app.get('/api/tasks', requireAuth, (req, res) => {
 app.post('/api/tasks', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
   const b = req.body || {};
   if (!String(b.matn || '').trim()) return res.status(400).json({ error: 'common.required' });
+  let assignId = user.id;
+  if (user.rol !== 'xodim' && b.masul_id) {
+    const candidate = db
+      .prepare('SELECT id FROM users WHERE id = ? AND firma_id = ? AND faol = 1')
+      .get(Number(b.masul_id), fid) as { id: number } | undefined;
+    if (candidate) assignId = candidate.id;
+    else if (user.rol === 'ega') assignId = Number(b.masul_id);
+  }
   const r = db
     .prepare(`INSERT INTO vazifalar (firma_id, masul_id, mijoz_id, matn, muddat, bajarildi, yaratilgan) VALUES (?, ?, ?, ?, ?, 0, ?)`)
-    .run(fid!, user.rol === 'xodim' ? user.id : Number(b.masul_id || user.id), b.mijoz_id ? Number(b.mijoz_id) : null, String(b.matn).trim(), String(b.muddat || todayIso()), nowIso());
+    .run(fid, assignId, b.mijoz_id ? Number(b.mijoz_id) : null, String(b.matn).trim(), String(b.muddat || todayIso()), nowIso());
   res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+app.put('/api/tasks/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const task = db.prepare(`SELECT * FROM vazifalar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!task) return res.status(404).json({ error: 'NOT_FOUND' });
+  const b = req.body || {};
+  let assignId = Number(task.masul_id);
+  if (user.rol !== 'xodim' && b.masul_id !== undefined) {
+    const cand = db
+      .prepare('SELECT id FROM users WHERE id = ? AND firma_id = ? AND faol = 1')
+      .get(Number(b.masul_id), Number(task.firma_id)) as { id: number } | undefined;
+    if (cand) assignId = cand.id;
+  }
+  db.prepare(`UPDATE vazifalar SET matn = ?, muddat = ?, masul_id = ?, bajarildi = ? WHERE id = ? AND firma_id = ?`).run(
+    String(b.matn ?? task.matn).trim().slice(0, 500),
+    String(b.muddat ?? task.muddat).slice(0, 20),
+    assignId,
+    b.bajarildi !== undefined ? (b.bajarildi ? 1 : 0) : Number(task.bajarildi || 0),
+    id,
+    Number(task.firma_id)
+  );
+  res.json({ ok: true });
+});
+
+app.delete('/api/tasks/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  db.prepare(`DELETE FROM vazifalar WHERE id = ? AND ${sc.sql}`).run(id, ...sc.params);
+  res.json({ ok: true });
 });
 
 app.put('/api/tasks/:id/toggle', requireAuth, requireWriteAllowed, (req, res) => {
@@ -2563,6 +2678,7 @@ app.get('/api/kpi', requireAuth, (req, res) => {
   const fid = effectiveFirmId(user, req.query.firma_id);
   if (!fid) return res.json({ rows: [], myRank: null, total: 0 });
   const period = String(req.query.period || 'month');
+  const sortKey = String(req.query.sort || 'ball');
   const today = todayIso();
   const dateFilter = period === 'last_month'
     ? (() => {
@@ -2576,12 +2692,30 @@ app.get('/api/kpi', requireAuth, (req, res) => {
     .prepare(`SELECT id, ism, rol, oylik_maqsad, bonus_foiz FROM users WHERE firma_id = ? AND faol = 1 AND rol IN ('xodim','boshliq')`)
     .all(fid) as Array<{ id: number; ism: string; rol: string; oylik_maqsad: number; bonus_foiz: number }>;
 
+  const extraByUser = new Map<number, { revenue: number; clientsCount: number; tasksDone: number; tasksTotal: number }>();
+
   const inputs = employees.map((emp) => {
     const deals = db
       .prepare(`SELECT bosqich, summa, xarajat FROM savdolar WHERE firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?`)
       .all(fid, emp.id, `${dateFilter}%`) as Array<{ bosqich: string; summa: number; xarajat: number }>;
     const closed = deals.filter((d) => d.bosqich === 'yopildi');
     const profit = closed.reduce((s, d) => s + (d.summa - d.xarajat), 0);
+    const revenue = closed.reduce((s, d) => s + Number(d.summa || 0), 0);
+    const clientsCount = (
+      db
+        .prepare(`SELECT COUNT(*) as c FROM mijozlar WHERE firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?`)
+        .get(fid, emp.id, `${dateFilter}%`) as { c: number }
+    ).c;
+    const taskRow = db
+      .prepare(`SELECT COUNT(*) as total, SUM(CASE WHEN bajarildi = 1 THEN 1 ELSE 0 END) as done FROM vazifalar WHERE firma_id = ? AND masul_id = ? AND muddat LIKE ?`)
+      .get(fid, emp.id, `${dateFilter}%`) as { total: number; done: number | null };
+    extraByUser.set(emp.id, {
+      revenue,
+      clientsCount: Number(clientsCount || 0),
+      tasksDone: Number(taskRow.done || 0),
+      tasksTotal: Number(taskRow.total || 0),
+    });
+
     const aiRows = db
       .prepare(
         `SELECT x.ball FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id
@@ -2608,7 +2742,17 @@ app.get('/api/kpi', requireAuth, (req, res) => {
     };
   });
 
-  const ranked = rankKpis(inputs);
+  const ranked = rankKpis(inputs).map((r) => ({
+    ...r,
+    ...(extraByUser.get(r.userId) || { revenue: 0, clientsCount: 0, tasksDone: 0, tasksTotal: 0 }),
+  }));
+
+  if (sortKey === 'foyda') ranked.sort((a, b) => b.profit - a.profit);
+  else if (sortKey === 'savdo') ranked.sort((a, b) => b.closedDeals - a.closedDeals || b.totalDeals - a.totalDeals);
+  else if (sortKey === 'aylanma') ranked.sort((a, b) => b.revenue - a.revenue);
+  else if (sortKey === 'mijoz') ranked.sort((a, b) => b.clientsCount - a.clientsCount);
+  else if (sortKey === 'vazifa') ranked.sort((a, b) => b.tasksDone - a.tasksDone);
+
   if (user.rol === 'xodim') {
     const mine = ranked.filter((r) => r.userId === user.id);
     return res.json({ rows: mine, myRank: mine[0]?.rank ?? null, total: ranked.length, period: dateFilter });
@@ -2618,22 +2762,31 @@ app.get('/api/kpi', requireAuth, (req, res) => {
 
 app.get('/api/reports', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
-  if (!canAccessRoute(user.rol, 'hisobot')) return res.status(403).json({ error: 'FORBIDDEN' });
-  const fid = user.firma_id!;
+  if (user.rol === 'xodim') return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid = effectiveFirmId(user, req.query.firma_id);
   const period = String(req.query.period || 'month');
   let start = `${todayIso().slice(0, 7)}-01`;
   if (period === 'today') start = todayIso();
   else if (period === 'last7') start = addDaysIso(-7);
   else if (period === 'all') start = '2000-01-01';
 
-  const deals = db
-    .prepare(
-      `SELECT s.*, u.ism as masul_nom,
-              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
-       FROM savdolar s LEFT JOIN users u ON u.id = s.masul_id
-       WHERE s.firma_id = ? AND substr(s.yaratilgan, 1, 10) >= ?`
-    )
-    .all(fid, start) as Array<Record<string, unknown>>;
+  const deals = (fid
+    ? db
+        .prepare(
+          `SELECT s.*, u.ism as masul_nom,
+                  COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+           FROM savdolar s LEFT JOIN users u ON u.id = s.masul_id
+           WHERE s.firma_id = ? AND substr(s.yaratilgan, 1, 10) >= ?`
+        )
+        .all(fid, start)
+    : db
+        .prepare(
+          `SELECT s.*, u.ism as masul_nom,
+                  COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+           FROM savdolar s LEFT JOIN users u ON u.id = s.masul_id
+           WHERE substr(s.yaratilgan, 1, 10) >= ?`
+        )
+        .all(start)) as Array<Record<string, unknown>>;
 
   const revenue = deals.reduce((s, d) => s + Number(d.summa || 0), 0);
   const cost = deals.reduce((s, d) => s + Number(d.xarajat || 0), 0);
@@ -3835,9 +3988,10 @@ app.post('/api/mail/sync', requireAuth, async (req, res) => {
        VALUES (?, 'inbox', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     let synced = 0;
+    const insertedIds: number[] = [];
     for (const m of items) {
       if (existsStmt.get(fid, m.uid)) continue;
-      insertStmt.run(
+      const ir = insertStmt.run(
         fid,
         m.fromEmail,
         m.fromName,
@@ -3849,14 +4003,31 @@ app.post('/api/mail/sync', requireAuth, async (req, res) => {
         m.dateIso,
         m.uid
       );
+      insertedIds.push(Number(ir.lastInsertRowid));
       synced += 1;
     }
     const lastSync = nowIso().slice(0, 16);
     saveMailFirmConfig(fid, { pochta_last_sync: lastSync });
+    // Best-effort AI flight change analysis -> sends alert strictly to this firm's bot chat
+    if (insertedIds.length > 0 && fid > 0) {
+      void analyzeFirmMailFlightChanges(fid, { onlyMailIds: insertedIds }).catch(() => undefined);
+    }
     res.json({ ok: true, synced, total: items.length, lastSync });
   } catch (err) {
     console.error('[mail sync]', err instanceof Error ? err.message : String(err));
     res.status(502).json({ error: 'MAIL_AUTH_FAILED' });
+  }
+});
+
+app.post('/api/mail/analyze-flights', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = resolveMailFirmId(user, req.body?.firma_id);
+  if (fid === null || fid <= 0) return res.json({ ok: true, checked: 0, alerts: [] });
+  try {
+    const out = await analyzeFirmMailFlightChanges(fid, { limit: 15 });
+    res.json({ ok: true, ...out });
+  } catch {
+    res.status(500).json({ ok: false, error: 'AI_ANALYSIS_FAILED' });
   }
 });
 
@@ -4091,6 +4262,15 @@ app.get('/api/integrations', requireAuth, (req, res) => {
   const igCfg = readChannelConfig(user, 'ig');
   const waCfg = readChannelConfig(user, 'wa');
 
+  const extraFirm = fid
+    ? (db.prepare(`SELECT tg_kanal, fb_ads_id, fb_ads_token FROM firmalar WHERE id = ?`).get(fid) as
+        | { tg_kanal?: string; fb_ads_id?: string; fb_ads_token?: string }
+        | undefined)
+    : undefined;
+  const tgChannel = String(extraFirm?.tg_kanal || '');
+  const fbAdsId = String(extraFirm?.fb_ads_id || '');
+  const fbAdsConnected = Boolean(fbAdsId);
+
   res.json({
     // Personal Telegram is strictly per-account (never marked connected merely because firm has a bot token)
     telegramConnected: Boolean(myPhone || user.tg_chat),
@@ -4115,6 +4295,10 @@ app.get('/api/integrations', requireAuth, (req, res) => {
     whatsappConnected: Boolean(waCfg.account),
     whatsappNumber: waCfg.account,
     whatsappHasToken: Boolean(waCfg.hasToken),
+    telegramChannel: tgChannel,
+    telegramChannelConnected: Boolean(tgChannel),
+    facebookAdsId: fbAdsId,
+    facebookAdsConnected: fbAdsConnected,
     emailConnected: Boolean(mailCfg?.pochta_email && mailCfg?.pochta_pass_enc),
     emailAddress: String(mailCfg?.pochta_email || ''),
     departments,
@@ -4636,6 +4820,48 @@ app.post('/api/integrations/whatsapp', requireAuth, requireWriteAllowed, (req, r
 app.delete('/api/integrations/whatsapp', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   saveChannelConfig(user, 'wa', '');
+  res.json({ ok: true });
+});
+
+app.post('/api/integrations/telegram-channel', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const raw = String(req.body?.channel || '').trim();
+  if (!raw) return res.status(400).json({ error: 'VALIDATION' });
+  const clean = raw.startsWith('@') || /^-?\d+$/.test(raw) ? raw : `@${raw.replace(/^https?:\/\/t\.me\//i, '').replace(/\/.*/, '')}`;
+  db.prepare(`UPDATE firmalar SET tg_kanal = ? WHERE id = ?`).run(clean.slice(0, 120), fid);
+  res.json({ ok: true, channel: clean });
+});
+
+app.delete('/api/integrations/telegram-channel', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.query.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  db.prepare(`UPDATE firmalar SET tg_kanal = '' WHERE id = ?`).run(fid);
+  res.json({ ok: true });
+});
+
+app.post('/api/integrations/facebook-ads', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.body?.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const adId = String(req.body?.accountId || '').trim().slice(0, 120);
+  const token = String(req.body?.token || '').trim();
+  if (!adId) return res.status(400).json({ error: 'VALIDATION' });
+  if (token) {
+    db.prepare(`UPDATE firmalar SET fb_ads_id = ?, fb_ads_token = ? WHERE id = ?`).run(adId, encryptMailSecret(token, SESSION_SECRET), fid);
+  } else {
+    db.prepare(`UPDATE firmalar SET fb_ads_id = ? WHERE id = ?`).run(adId, fid);
+  }
+  res.json({ ok: true, accountId: adId });
+});
+
+app.delete('/api/integrations/facebook-ads', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const fid = effectiveFirmId(user, req.query.firma_id);
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  db.prepare(`UPDATE firmalar SET fb_ads_id = '', fb_ads_token = '' WHERE id = ?`).run(fid);
   res.json({ ok: true });
 });
 
@@ -6054,10 +6280,56 @@ app.get('/api/support/threads/:id/messages', requireAuth, (req, res) => {
   res.json({ thread, messages });
 });
 
+const SUPPORT_MEDIA_DIR = path.resolve(process.cwd(), 'data', 'uploads', 'support');
+fs.mkdirSync(SUPPORT_MEDIA_DIR, { recursive: true });
+const supportUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, SUPPORT_MEDIA_DIR),
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin';
+      cb(null, `sup_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`);
+    },
+  }),
+  limits: { fileSize: 12 * 1024 * 1024 },
+});
+
+app.post('/api/support/upload', requireAuth, supportUpload.single('file'), (req, res) => {
+  const f = req.file;
+  if (!f) return res.status(400).json({ error: 'NO_FILE' });
+  const mime = String(f.mimetype || '').toLowerCase();
+  const isImage = mime.startsWith('image/');
+  const isAudio = mime.startsWith('audio/') || /\.(webm|ogg|opus|mp3|m4a|wav)$/i.test(f.originalname || '');
+  if (!isImage && !isAudio) {
+    try { fs.unlinkSync(f.path); } catch { /* ignore */ }
+    return res.status(400).json({ error: 'UNSUPPORTED_MEDIA' });
+  }
+  res.json({
+    ok: true,
+    media_url: `/api/support/media/${f.filename}`,
+    media_type: isImage ? 'image' : 'voice',
+    media_name: String(f.originalname || f.filename).slice(0, 120),
+  });
+});
+
+app.get('/api/support/media/:filename', requireAuth, (req, res) => {
+  const filename = String(req.params.filename || '');
+  if (!isSafeMediaFilename(filename)) return res.status(400).json({ error: 'INVALID_FILENAME' });
+  const fullPath = path.resolve(SUPPORT_MEDIA_DIR, filename);
+  if (!fullPath.startsWith(SUPPORT_MEDIA_DIR + path.sep) || !fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  return res.sendFile(fullPath);
+});
+
 app.post('/api/support/threads/:id/messages', requireAuth, (req, res) => {
   const { user, firm } = getReqUser(req);
   const id = Number(req.params.id);
-  const text = String(req.body?.text || '').trim().slice(0, 3000);
+  const mediaUrl = String(req.body?.media_url || '').trim();
+  const mediaType = ['image', 'voice'].includes(String(req.body?.media_type || '')) ? String(req.body.media_type) : '';
+  const mediaName = String(req.body?.media_name || '').trim().slice(0, 120);
+  const rawText = String(req.body?.text || '').trim().slice(0, 3000);
+  const text = rawText || (mediaType === 'image' ? '📷 Rasm' : mediaType === 'voice' ? '🎤 Ovozli xabar' : '');
   if (!Number.isFinite(id) || id <= 0 || !text) return res.status(400).json({ error: 'INVALID_INPUT' });
 
   const thread = db.prepare(`SELECT * FROM support_threads WHERE id = ?`).get(id) as
@@ -6068,13 +6340,14 @@ app.post('/api/support/threads/:id/messages', requireAuth, (req, res) => {
     return res.status(403).json({ error: 'FORBIDDEN' });
   }
 
+  const safeMediaUrl = mediaUrl.startsWith('/api/support/media/') ? mediaUrl : '';
   const now = new Date().toISOString();
   const info = db
     .prepare(
-      `INSERT INTO support_messages (thread_id, sender_id, sender_role, text, created_at)
-       VALUES (?, ?, ?, ?, ?)`
+      `INSERT INTO support_messages (thread_id, sender_id, sender_role, text, media_url, media_type, media_name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(id, user.id, user.rol, text, now);
+    .run(id, user.id, user.rol, text, safeMediaUrl, safeMediaUrl ? mediaType : '', safeMediaUrl ? mediaName : '', now);
 
   if (user.rol === 'ega') {
     db.prepare(
@@ -6083,7 +6356,6 @@ app.post('/api/support/threads/:id/messages', requireAuth, (req, res) => {
        WHERE id = ?`
     ).run(text.slice(0, 200), now, id);
 
-    // Optional instant Telegram bot delivery to the user if linked
     const recipient = db
       .prepare(`SELECT tg_chat, firma_id FROM users WHERE id = ?`)
       .get(thread.user_id) as { tg_chat: string; firma_id: number | null } | undefined;

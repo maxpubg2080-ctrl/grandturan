@@ -3,7 +3,6 @@ import { ArrowRight, BookOpen, FileEdit, Lock, Phone, ShieldCheck, Sparkles, Use
 import { useApp } from '../lib/context';
 import { BrandMark } from '../components/UI';
 import { LanguageSwitcher, ThemeModeAndPalette } from '../components/ThemeToolbar';
-import { FxRateBadge } from '../components/FxRateBadge';
 
 export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
   const { t, locale, hydrateAuth, authHeaders } = useApp();
@@ -239,7 +238,6 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <FxRateBadge />
           <LanguageSwitcher />
           <ThemeModeAndPalette compact={false} />
         </div>

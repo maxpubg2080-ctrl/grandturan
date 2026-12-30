@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Headphones, Plus, RotateCcw, Search, Send } from 'lucide-react';
+import { CheckCircle2, Headphones, ImagePlus, Loader2, Mic, Plus, RotateCcw, Search, Send, Square, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { EmptyState, Modal, SegmentedTabs } from '../components/UI';
 import { fmtDateTime } from '../shared/i18n-core';
@@ -28,11 +28,20 @@ interface SupportMessage {
   sender_role: string;
   sender_name?: string;
   text: string;
+  media_url?: string;
+  media_type?: string;
+  media_name?: string;
   created_at: string;
 }
 
+interface PendingMedia {
+  url: string;
+  type: 'image' | 'audio';
+  name: string;
+}
+
 export function SupportPage() {
-  const { t, user, apiFetch, showToast } = useApp();
+  const { t, user, locale, apiFetch, showToast } = useApp();
   const isOwner = user?.rol === 'ega';
 
   const [threads, setThreads] = useState<SupportThread[]>([]);
@@ -45,6 +54,10 @@ export function SupportPage() {
 
   const [reply, setReply] = useState('');
   const [sending, setSending] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [pendingMedia, setPendingMedia] = useState<PendingMedia | null>(null);
+  const [recording, setRecording] = useState(false);
+  const [recordSecs, setRecordSecs] = useState(0);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [newSubject, setNewSubject] = useState('');
@@ -53,6 +66,28 @@ export function SupportPage() {
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const threadSeqRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+
+  const stopRecordTimer = () => {
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopRecordTimer();
+      try {
+        mediaRecorderRef.current?.stop();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   const loadThreads = useCallback(
     async (opts?: { keepSelection?: boolean }) => {
@@ -109,6 +144,7 @@ export function SupportPage() {
       setActiveThread(null);
       setMessages([]);
     }
+    setPendingMedia(null);
   }, [selectedId, loadMessages]);
 
   // Gentle live refresh while Support page is open
@@ -123,6 +159,110 @@ export function SupportPage() {
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length]);
+
+  const uploadMediaFile = async (file: File) => {
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const res = await fetch('/api/support/upload', {
+        method: 'POST',
+        body: fd,
+        credentials: 'same-origin',
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        url?: string;
+        type?: 'image' | 'audio';
+        name?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.url) {
+        throw new Error(data.error || 'UPLOAD_FAILED');
+      }
+      setPendingMedia({
+        url: data.url,
+        type: data.type === 'audio' ? 'audio' : 'image',
+        name: data.name || file.name,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(
+        msg === 'INVALID_FILE_TYPE'
+          ? locale === 'ru'
+            ? 'Только фото или аудио'
+            : locale === 'en'
+            ? 'Images or audio only'
+            : 'Faqat rasm yoki ovozli xabar yuklash mumkin'
+          : t('errors.server')
+      );
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    uploadMediaFile(file);
+  };
+
+  const startRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      showToast(
+        locale === 'ru'
+          ? 'Браузер не поддерживает запись голоса'
+          : locale === 'en'
+          ? 'Browser does not support voice recording'
+          : "Brauzer ovoz yozishni qo'llab-quvvatlamaydi"
+      );
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stopRecordTimer();
+        setRecording(false);
+        setRecordSecs(0);
+        stream.getTracks().forEach((tr) => tr.stop());
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 200) return;
+        const ext = (recorder.mimeType || '').includes('ogg') ? 'ogg' : 'webm';
+        const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: blob.type });
+        await uploadMediaFile(file);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setRecordSecs(0);
+      recordTimerRef.current = window.setInterval(() => setRecordSecs((s) => s + 1), 1000);
+    } catch {
+      showToast(
+        locale === 'ru'
+          ? 'Нет доступа к микрофону'
+          : locale === 'en'
+          ? 'Microphone access denied'
+          : 'Mikrofonga ruxsat berilmadi'
+      );
+    }
+  };
+
+  const stopRecording = () => {
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+    } catch {
+      stopRecordTimer();
+      setRecording(false);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -148,14 +288,24 @@ export function SupportPage() {
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedId || !reply.trim()) return;
+    if (!selectedId || (!reply.trim() && !pendingMedia)) return;
     setSending(true);
     try {
       await apiFetch(`/api/support/threads/${selectedId}/messages`, {
         method: 'POST',
-        body: JSON.stringify({ text: reply.trim() }),
+        body: JSON.stringify({
+          text: reply.trim(),
+          ...(pendingMedia
+            ? {
+                media_url: pendingMedia.url,
+                media_type: pendingMedia.type,
+                media_name: pendingMedia.name,
+              }
+            : {}),
+        }),
       });
       setReply('');
+      setPendingMedia(null);
       await loadMessages(selectedId);
       loadThreads({ keepSelection: true });
     } catch (err) {
@@ -179,6 +329,9 @@ export function SupportPage() {
       showToast(err instanceof Error ? t(err.message) : t('errors.server'));
     }
   };
+
+  const imgLabel = locale === 'ru' ? 'Фото' : locale === 'en' ? 'Image' : 'Rasm';
+  const voiceLabel = locale === 'ru' ? 'Голосовое' : locale === 'en' ? 'Voice' : 'Ovozli xabar';
 
   return (
     <div className="space-y-4">
@@ -331,13 +484,25 @@ export function SupportPage() {
                           {isFromOwner ? t('support.owner_label') : m.sender_name || t(`role.${m.sender_role}`)}
                         </div>
                         <div
-                          className={`max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm whitespace-pre-wrap ${
+                          className={`max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm space-y-2 ${
                             isMine
                               ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
                               : 'bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)]'
                           }`}
                         >
-                          {m.text}
+                          {m.media_url && m.media_type === 'image' && (
+                            <a href={m.media_url} target="_blank" rel="noreferrer" className="block">
+                              <img
+                                src={m.media_url}
+                                alt={m.media_name || imgLabel}
+                                className="max-h-64 rounded-[var(--radius-sm)] object-contain"
+                              />
+                            </a>
+                          )}
+                          {m.media_url && m.media_type === 'audio' && (
+                            <audio controls src={m.media_url} className="w-56 sm:w-64 h-9" />
+                          )}
+                          {m.text && <div className="whitespace-pre-wrap">{m.text}</div>}
                         </div>
                         <span className="mt-1 text-[10px] font-mono-num text-[var(--text-muted)]">
                           {fmtDateTime(m.created_at)}
@@ -348,7 +513,76 @@ export function SupportPage() {
                   <div ref={endRef} />
                 </div>
 
+                {/* Pending media preview */}
+                {(pendingMedia || uploading || recording) && (
+                  <div className="px-4 py-2 border-t border-[var(--border)] bg-[var(--surface-subtle)] flex items-center justify-between gap-2 text-xs">
+                    {recording ? (
+                      <div className="inline-flex items-center gap-2 text-rose-400 font-semibold font-mono-num">
+                        <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+                        <span>
+                          {voiceLabel}... {String(Math.floor(recordSecs / 60)).padStart(2, '0')}:{String(recordSecs % 60).padStart(2, '0')}
+                        </span>
+                      </div>
+                    ) : uploading ? (
+                      <div className="inline-flex items-center gap-2 text-[var(--text-muted)]">
+                        <Loader2 size={13} className="animate-spin" />
+                        <span>{t('common.loading')}</span>
+                      </div>
+                    ) : pendingMedia ? (
+                      <div className="inline-flex items-center gap-2 min-w-0">
+                        {pendingMedia.type === 'image' ? (
+                          <img src={pendingMedia.url} alt={pendingMedia.name} className="w-10 h-10 rounded object-cover border border-[var(--border)]" />
+                        ) : (
+                          <audio controls src={pendingMedia.url} className="h-8 w-48" />
+                        )}
+                        <span className="truncate text-[var(--text-secondary)]">{pendingMedia.name}</span>
+                      </div>
+                    ) : null}
+                    {pendingMedia && !recording && !uploading && (
+                      <button
+                        type="button"
+                        onClick={() => setPendingMedia(null)}
+                        className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                        aria-label={t('common.delete')}
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <form onSubmit={handleSend} className="p-4 border-t border-[var(--border)] flex items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*,audio/*"
+                    className="hidden"
+                    onChange={handleFileChange}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploading || recording}
+                    onClick={() => fileInputRef.current?.click()}
+                    title={imgLabel}
+                    aria-label={imgLabel}
+                    className="gt-btn-secondary p-2 shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <ImagePlus size={16} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={recording ? stopRecording : startRecording}
+                    title={voiceLabel}
+                    aria-label={voiceLabel}
+                    className={`p-2 rounded-[var(--radius-sm)] border shrink-0 cursor-pointer transition disabled:opacity-50 ${
+                      recording
+                        ? 'border-rose-500 bg-rose-500/20 text-rose-400'
+                        : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {recording ? <Square size={16} /> : <Mic size={16} />}
+                  </button>
                   <input
                     type="text"
                     value={reply}
@@ -358,7 +592,7 @@ export function SupportPage() {
                   />
                   <button
                     type="submit"
-                    disabled={sending || !reply.trim()}
+                    disabled={sending || uploading || recording || (!reply.trim() && !pendingMedia)}
                     className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs shrink-0 cursor-pointer disabled:opacity-60"
                   >
                     <Send size={14} /> {t('support.send')}

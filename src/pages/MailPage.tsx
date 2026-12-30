@@ -4,6 +4,7 @@ import {
   Loader2,
   Mail,
   Paperclip,
+  Plane,
   Plus,
   RefreshCw,
   Reply,
@@ -30,7 +31,7 @@ interface MailMsg {
 }
 
 export function MailPage() {
-  const { t, apiFetch, showToast } = useApp();
+  const { t, locale, apiFetch, showToast } = useApp();
   const [folder, setFolder] = useState<'inbox' | 'unread' | 'sent'>('inbox');
   const [q, setQ] = useState('');
   const [account, setAccount] = useState('');
@@ -39,6 +40,8 @@ export function MailPage() {
   const [hasAppPassword, setHasAppPassword] = useState(false);
   const [lastSync, setLastSync] = useState('');
   const [syncing, setSyncing] = useState(false);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [flightAnalysisMsg, setFlightAnalysisMsg] = useState<string>('');
   const [connecting, setConnecting] = useState(false);
   const [sending, setSending] = useState(false);
   const [counts, setCounts] = useState({ inbox: 0, unread: 0, sent: 0 });
@@ -108,6 +111,31 @@ export function MailPage() {
       else showToast(t('errors.server'));
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleAnalyzeFlights = async () => {
+    setAnalyzing(true);
+    setFlightAnalysisMsg('');
+    try {
+      const res = await apiFetch<{ ok: boolean; checked?: number; alertsSent?: number; summary?: string }>(
+        '/api/mail/analyze-flights',
+        { method: 'POST' }
+      );
+      const count = res.alertsSent || 0;
+      const checked = res.checked || 0;
+      const msg =
+        locale === 'ru'
+          ? `Проверено писем: ${checked}. Отправлено уведомлений в Telegram: ${count}.`
+          : locale === 'en'
+          ? `Checked emails: ${checked}. Telegram alerts sent: ${count}.`
+          : `Tekshirilgan xatlar: ${checked} ta. Telegramga yuborilgan ogohlantirishlar: ${count} ta.`;
+      setFlightAnalysisMsg(res.summary ? `${msg} ${res.summary}` : msg);
+      showToast(msg);
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setAnalyzing(false);
     }
   };
 
@@ -251,6 +279,17 @@ export function MailPage() {
           </button>
           <button
             type="button"
+            disabled={analyzing}
+            onClick={handleAnalyzeFlights}
+            className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap cursor-pointer disabled:opacity-60"
+          >
+            {analyzing ? <Loader2 size={14} className="animate-spin" /> : <Plane size={14} className="text-sky-400" />}
+            <span>
+              {locale === 'ru' ? 'AI проверка рейсов' : locale === 'en' ? 'AI Flight Check' : 'AI reys tekshirish'}
+            </span>
+          </button>
+          <button
+            type="button"
             onClick={() => {
               setConnectForm({ email: account, server, smtpServer, appPassword: '' });
               setConnectOpen(true);
@@ -261,6 +300,20 @@ export function MailPage() {
           </button>
         </div>
       </div>
+
+      {flightAnalysisMsg && (
+        <div className="gt-card px-4 py-2.5 border-[var(--accent-border)] bg-[var(--accent-weak)] flex items-center justify-between gap-2 text-xs text-[var(--text)]">
+          <span>{flightAnalysisMsg}</span>
+          <button
+            type="button"
+            onClick={() => setFlightAnalysisMsg('')}
+            className="text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+            aria-label={t('common.close')}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* Main Mail List Card matching image_bd0b29e0.png */}
       <div className="gt-card overflow-hidden">

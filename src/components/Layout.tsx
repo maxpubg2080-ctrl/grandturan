@@ -39,7 +39,7 @@ import { canAccessRoute } from '../shared/scope';
 import { BrandMark } from './UI';
 import { LanguageSwitcher, NotificationsBell, ThemeModeAndPalette } from './ThemeToolbar';
 import { AiChatWidget } from './AiChatWidget';
-import { FxRateBadge } from './FxRateBadge';
+import { QuickExpenseButton } from './ExpensesPanel';
 
 export type NavKey =
   | 'dashboard'
@@ -88,24 +88,17 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'turlar', path: '/turlar', labelKey: 'nav.tours', icon: Compass, scopeKey: 'turlar' },
   { key: 'aviabilet', path: '/aviabilet', labelKey: 'nav.tickets', icon: Plane, scopeKey: 'aviabilet' },
   { key: 'oquv', path: '/oquv', labelKey: 'nav.course', icon: GraduationCap, scopeKey: 'oquv' },
-  { key: 'pdf-tahrir', path: '/pdf-tahrir', labelKey: 'nav.pdf_editor', icon: FileEdit, scopeKey: 'pdf-tahrir' },
-  { key: 'pochta', path: '/pochta', labelKey: 'nav.mail', icon: Mail, scopeKey: 'pochta' },
-  { key: 'ulanishlar', path: '/ulanishlar', labelKey: 'nav.integrations', icon: PlugZap, scopeKey: 'ulanishlar' },
-  { key: 'bot', path: '/bot', labelKey: 'nav.bot_sim', icon: Bot, scopeKey: 'bot' },
-  { key: 'reyting', path: '/reyting', labelKey: 'nav.kpi', icon: Award, scopeKey: 'reyting' },
-  { key: 'kassa', path: '/kassa', labelKey: 'nav.cash', icon: Wallet, scopeKey: 'kassa' },
-  { key: 'qarzlar', path: '/qarzlar', labelKey: 'nav.debts', icon: AlertCircle, scopeKey: 'qarzlar' },
   { key: 'hisobot', path: '/hisobot', labelKey: 'nav.reports', icon: BarChart3, scopeKey: 'hisobot' },
   { key: 'eslatmalar', path: '/eslatmalar', labelKey: 'nav.reminders', icon: Bell, scopeKey: 'eslatmalar' },
-  { key: 'tekshiruv', path: '/tekshiruv', labelKey: 'nav.health', icon: Activity, scopeKey: 'tekshiruv' },
   { key: 'xodimlar', path: '/xodimlar', labelKey: 'nav.employees', icon: Users, scopeKey: 'xodimlar' },
+  { key: 'arxiv', path: '/arxiv', labelKey: 'nav.archive', icon: Archive, scopeKey: 'arxiv' },
+  { key: 'support', path: '/support', labelKey: 'nav.support', icon: Headphones, scopeKey: 'support' },
+  { key: 'pochta', path: '/pochta', labelKey: 'nav.mail', icon: Mail, scopeKey: 'pochta' },
+  { key: 'ulanishlar', path: '/ulanishlar', labelKey: 'nav.integrations', icon: PlugZap, scopeKey: 'ulanishlar' },
+  { key: 'sozlama', path: '/sozlama', labelKey: 'nav.settings', icon: Settings, scopeKey: 'sozlama' },
   { key: 'firmalar', path: '/firmalar', labelKey: 'nav.firms', icon: Building2, scopeKey: 'firmalar' },
   { key: 'tariflar', path: '/tariflar', labelKey: 'nav.tariffs', icon: CreditCard, scopeKey: 'tariflar' },
   { key: 'audit', path: '/audit', labelKey: 'nav.audit', icon: History, scopeKey: 'audit' },
-  { key: 'arxiv', path: '/arxiv', labelKey: 'nav.archive', icon: Archive, scopeKey: 'arxiv' },
-  { key: 'import', path: '/import', labelKey: 'nav.import', icon: FileSpreadsheet, scopeKey: 'import' },
-  { key: 'support', path: '/support', labelKey: 'nav.support', icon: Headphones, scopeKey: 'support' },
-  { key: 'sozlama', path: '/sozlama', labelKey: 'nav.settings', icon: Settings, scopeKey: 'sozlama' },
 ];
 
 export function Layout({
@@ -351,7 +344,7 @@ export function Layout({
               </button>
             )}
 
-            <FxRateBadge />
+            <QuickExpenseButton />
             <NotificationsBell onNavigate={onNavigate} />
             <LanguageSwitcher />
             <ThemeModeAndPalette compact={false} />

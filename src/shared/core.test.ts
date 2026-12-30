@@ -141,7 +141,12 @@ test('scopeSql enforces strict multi-tenant isolation', () => {
   assert.equal(canAccessRoute('boshliq', 'audit'), false);
   assert.equal(canAccessRoute('ega', 'audit'), true);
   assert.equal(canAccessRoute('boshliq', 'firmalar'), false);
-  assert.equal(canAccessRoute('ega', 'kassa'), false);
+  assert.equal(canAccessRoute('ega', 'kassa'), true);
+  assert.equal(canAccessRoute('xodim', 'kassa'), false);
+  assert.equal(canAccessRoute('xodim', 'qarzlar'), false);
+  assert.equal(canAccessRoute('xodim', 'import'), false);
+  assert.equal(canAccessRoute('xodim', 'hisobot'), true);
+  assert.equal(canAccessRoute('boshliq', 'kassa'), true);
   assert.equal(canAccessRoute('ega', 'firmalar'), true);
   assert.equal(canAccessRoute('ega', 'sozlama'), true);
   assert.equal(canAccessRoute('boshliq', 'sozlama'), true);

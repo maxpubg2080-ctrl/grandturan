@@ -188,7 +188,29 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
     const chatId = String(cb.message?.chat?.id || '');
     const u = findUser(firmaId, chatId);
     if (!u) return;
-    const parts = String(cb.data || '').split(':');
+    const cbData = String(cb.data || '');
+    if (cbData.startsWith('fl_xa:') || cbData.startsWith('fl_yoq:')) {
+      const approve = cbData.startsWith('fl_xa:');
+      const rid = Number(cbData.split(':')[1] || 0);
+      const rem = db
+        .prepare('SELECT * FROM parvoz_eslatma WHERE id = ? AND masul_id = ?')
+        .get(rid, u.id) as
+        | { id: number; mijoz_ism: string; mijoz_tel: string; mijoz_tg: string; yonalish: string; uchish_sana: string }
+        | undefined;
+      if (!rem) {
+        await tgApi(token, 'answerCallbackQuery', { callback_query_id: cb.id, text: 'Topilmadi' });
+        return;
+      }
+      db.prepare('UPDATE parvoz_eslatma SET holat = ?, javob_vaqt = ? WHERE id = ?').run(approve ? 'xa' : 'yoq', nowIso(), rem.id);
+      await tgApi(token, 'answerCallbackQuery', { callback_query_id: cb.id, text: approve ? '✅ Tasdiqlandi' : '❌ Bekor qilindi' });
+      const contactLine = [rem.mijoz_tel, rem.mijoz_tg].filter(Boolean).join(' · ') || 'aloqa kiritilmagan';
+      const outMsg = approve
+        ? `✅ <b>Tasdiqlandi!</b>\n${rem.mijoz_ism}\n${rem.yonalish} · ${rem.uchish_sana}\nMijozga eslatma tayyorlandi (${contactLine}).`
+        : `❌ Bekor qilindi: ${rem.mijoz_ism} (${rem.yonalish}) ga eslatma yuborilmaydi.`;
+      await tgSend(token, chatId, outMsg);
+      return;
+    }
+    const parts = cbData.split(':');
     const res = handleBotCallback({
       firmaId: u.firma_id ?? firmaId,
       userId: u.id,
@@ -286,6 +308,32 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
   if (text === '/ai' || text === '/ai on') {
     db.prepare('DELETE FROM sozlamalar WHERE firma_id = ? AND kalit = ?').run(scopeFirmId, `ai_off_${user.id}`);
     await tgSend(token, chatId, "▶️ <b>AI yoqildi.</b> Erkin savollaringizga javob beraman.\nTo'xtatish: /stop");
+    return;
+  }
+
+  // /xa and /yoq — approve or skip latest pending 1-day-before flight reminder
+  if (/^\/(xa|ha|yes)\b/i.test(text) || /^\/(yoq|yo'q|no)\b/i.test(text)) {
+    const approve = /^\/(xa|ha|yes)\b/i.test(text);
+    const pending = db
+      .prepare("SELECT * FROM parvoz_eslatma WHERE firma_id = ? AND masul_id = ? AND holat = 'pending' ORDER BY id DESC LIMIT 1")
+      .get(scopeFirmId, user.id) as
+      | { id: number; mijoz_ism: string; mijoz_tel: string; mijoz_tg: string; yonalish: string; uchish_sana: string }
+      | undefined;
+    if (!pending) {
+      await tgSendPlain(token, chatId, 'Hozircha tasdiqlash kutilayotgan uchish eslatmasi yo‘q.');
+      return;
+    }
+    db.prepare('UPDATE parvoz_eslatma SET holat = ?, javob_vaqt = ? WHERE id = ?').run(approve ? 'xa' : 'yoq', nowIso(), pending.id);
+    if (approve) {
+      const contactLine = [pending.mijoz_tel, pending.mijoz_tg].filter(Boolean).join(' · ') || 'aloqa kiritilmagan';
+      await tgSendPlain(
+        token,
+        chatId,
+        `✅ Tasdiqlandi!\n${pending.mijoz_ism}\n${pending.yonalish} · ${pending.uchish_sana}\nMijozga eslatma yuborish uchun tayyor (${contactLine}).`
+      );
+    } else {
+      await tgSendPlain(token, chatId, `❌ Bekor qilindi: ${pending.mijoz_ism} (${pending.yonalish}) ga eslatma yuborilmaydi.`);
+    }
     return;
   }
 
@@ -411,6 +459,74 @@ export function startBotDailyScheduler(): void {
     const token = resolveTgBotToken(0);
     if (!token) return;
     const { dateStr, hour, minute } = tashkentNowParts();
+
+    // 09:00 — 1-day-before flight reminders asking manager /xa or /yoq (strictly per user/firm)
+    if (hour >= 9 && hour < 21) {
+      const tomorrowDt = new Date(`${dateStr}T12:00:00Z`);
+      tomorrowDt.setUTCDate(tomorrowDt.getUTCDate() + 1);
+      const tomorrowStr = tomorrowDt.toISOString().slice(0, 10);
+      const key = `bot_flight_1d_${dateStr}`;
+      if (!alreadySentSchedule(key)) {
+        markSentSchedule(key);
+        const flights = db
+          .prepare(
+            `SELECT s.id, s.firma_id, s.masul_id, s.yonalish, s.muddat, s.nom,
+                    COALESCE(m.ism, s.mijoz_tg, 'Mijoz') as mijoz_ism,
+                    COALESCE(m.telefon, '') as mijoz_tel,
+                    COALESCE(s.mijoz_tg, m.telegram, '') as mijoz_tg,
+                    u.tg_chat
+             FROM savdolar s
+             LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+             JOIN users u ON u.id = s.masul_id
+             WHERE s.bosqich = 'yopildi'
+               AND s.muddat LIKE ?
+               AND u.faol = 1
+               AND TRIM(COALESCE(u.tg_chat,'')) != ''`
+          )
+          .all(`${tomorrowStr}%`) as Array<{
+          id: number;
+          firma_id: number;
+          masul_id: number;
+          yonalish: string;
+          muddat: string;
+          nom: string;
+          mijoz_ism: string;
+          mijoz_tel: string;
+          mijoz_tg: string;
+          tg_chat: string;
+        }>;
+        for (const fl of flights) {
+          const exists = db
+            .prepare('SELECT id FROM parvoz_eslatma WHERE savdo_id = ? AND uchish_sana = ? LIMIT 1')
+            .get(fl.id, tomorrowStr);
+          if (exists) continue;
+          const timeHint = fl.nom || fl.yonalish || '';
+          const msgText =
+            `✈️ <b>Ertaga uchish eslatmasi!</b>\n` +
+            `<b>${fl.mijoz_ism}</b>\n` +
+            `Ertaga (${tomorrowStr})\n` +
+            `${timeHint}\n\n` +
+            `Mijozni ogohlantirib eslatma yuboraymi?\n` +
+            `✅ /xa — ha, tasdiqlayman\n` +
+            `❌ /yoq — hozircha shart emas`;
+          const ins = db
+            .prepare(
+              `INSERT INTO parvoz_eslatma (firma_id, masul_id, savdo_id, mijoz_ism, mijoz_tel, mijoz_tg, yonalish, uchish_sana, xabar, holat, yaratilgan)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+            )
+            .run(fl.firma_id, fl.masul_id, fl.id, fl.mijoz_ism, fl.mijoz_tel, fl.mijoz_tg, fl.yonalish || fl.nom, tomorrowStr, msgText, nowIso());
+          const remId = Number(ins.lastInsertRowid);
+          await tgSend(token, fl.tg_chat, msgText, {
+            reply_markup: {
+              inline_keyboard: [[
+                { text: '✅ Ha (/xa)', callback_data: `fl_xa:${remId}` },
+                { text: '❌ Yo‘q (/yoq)', callback_data: `fl_yoq:${remId}` },
+              ]],
+            },
+          });
+        }
+      }
+    }
 
     // 18:00 — Reminder to linked staff with 0 deals today + unanswered count
     if (hour === 18 && minute < 5) {

@@ -113,7 +113,7 @@ function Router() {
     content = canAccessRoute(user.rol, 'qarzlar') ? <DebtsPage onNavigate={navigate} /> : deny;
   } else if (pathname === '/hisobot') {
     pageTitle = t('reports.title');
-    content = canAccessRoute(user.rol, 'hisobot') ? <ReportsPage /> : deny;
+    content = canAccessRoute(user.rol, 'hisobot') ? <ReportsPage onNavigate={navigate} /> : deny;
   } else if (pathname === '/eslatmalar') {
     pageTitle = t('reminders.title');
     content = canAccessRoute(user.rol, 'eslatmalar') ? <RemindersPage /> : deny;

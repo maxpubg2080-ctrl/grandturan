@@ -3,6 +3,7 @@ import { Bell, CheckSquare, FileSpreadsheet, Plus, Sparkles, Square } from 'luci
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid } from 'recharts';
 import { useApp } from '../lib/context';
 import { MetricCard, Modal, SegmentedTabs } from '../components/UI';
+import { ExpensesPanel } from '../components/ExpensesPanel';
 import { fmtDate, fmtMoney } from '../shared/i18n-core';
 
 // ---------------- CASH ----------------
@@ -177,10 +178,14 @@ export function DebtsPage({ onNavigate }: { onNavigate: (path: string) => void }
   );
 }
 
-// ---------------- TASKS ----------------
+// ---------------- TASKS (+ TEKSHIRUV TAB) ----------------
 export function TasksPage() {
-  const { t, apiFetch, showToast, readOnly } = useApp();
+  const { t, user, apiFetch, showToast, readOnly } = useApp();
+  const canAssign = user?.rol === 'boshliq' || user?.rol === 'ega';
+  const [subTab, setSubTab] = useState<'tasks' | 'health'>('tasks');
   const [tasks, setTasks] = useState<Array<{ id: number; matn: string; muddat: string; bajarildi: number; mijoz_nom: string; masul_nom: string }>>([]);
+  const [employees, setEmployees] = useState<Array<{ id: number; ism: string; rol: string }>>([]);
+  const [assignId, setAssignId] = useState('');
   const [matn, setMatn] = useState('');
   const [muddat, setMuddat] = useState(new Date().toISOString().slice(0, 10));
   const today = new Date().toISOString().slice(0, 10);
@@ -189,13 +194,25 @@ export function TasksPage() {
     apiFetch<typeof tasks>('/api/tasks').then(setTasks).catch(() => undefined);
   }, [apiFetch]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    if (canAssign) {
+      apiFetch<Array<{ id: number; ism: string; rol: string }>>('/api/employees')
+        .then((rows) => {
+          if (Array.isArray(rows)) setEmployees(rows);
+        })
+        .catch(() => undefined);
+    }
+  }, [apiFetch, canAssign, load]);
 
   const addTask = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!matn.trim()) return;
     try {
-      await apiFetch('/api/tasks', { method: 'POST', body: JSON.stringify({ matn, muddat }) });
+      await apiFetch('/api/tasks', {
+        method: 'POST',
+        body: JSON.stringify({ matn, muddat, masul_id: assignId ? Number(assignId) : undefined }),
+      });
       setMatn('');
       showToast(t('common.created'));
       load();
@@ -215,44 +232,78 @@ export function TasksPage() {
 
   return (
     <div className="space-y-4">
-      <form onSubmit={addTask} className="gt-card p-4 flex flex-col sm:flex-row gap-2.5">
-        <input type="text" required value={matn} onChange={(e) => setMatn(e.target.value)} placeholder={t('tasks.text')} className="gt-input flex-1 px-3 py-2 text-sm" />
-        <input type="date" value={muddat} onChange={(e) => setMuddat(e.target.value)} className="gt-input px-3 py-2 text-sm font-mono-num" />
-        <button type="submit" disabled={readOnly} className="gt-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs whitespace-nowrap cursor-pointer">
-          <Plus size={14} /> {t('tasks.new')}
-        </button>
-      </form>
-
-      <div className="gt-card divide-y divide-[var(--border)]">
-        {tasks.length === 0 ? (
-          <div className="p-8 text-center text-sm text-[var(--text-muted)]">{t('common.empty')}</div>
-        ) : (
-          tasks.map((tk) => {
-            const overdue = !tk.bajarildi && tk.muddat && tk.muddat < today;
-            return (
-              <div key={tk.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                <button type="button" onClick={() => toggle(tk.id)} className="flex items-center gap-3 text-left min-w-0 cursor-pointer">
-                  {tk.bajarildi ? <CheckSquare size={18} className="text-[var(--success)] shrink-0" /> : <Square size={18} className="text-[var(--text-muted)] shrink-0" />}
-                  <div className="min-w-0">
-                    <div className={`text-sm truncate ${tk.bajarildi ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)] font-medium'}`}>{tk.matn}</div>
-                    <div className="text-xs text-[var(--text-muted)]">{tk.mijoz_nom || '—'} · {tk.masul_nom || '—'}</div>
-                  </div>
-                </button>
-                <span className={`font-mono-num text-xs whitespace-nowrap ${overdue ? 'text-[var(--danger)] font-semibold' : 'text-[var(--text-muted)]'}`}>
-                  {fmtDate(tk.muddat)} {overdue ? `· ${t('tasks.overdue')}` : ''}
-                </span>
-              </div>
-            );
-          })
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedTabs
+          value={subTab}
+          onChange={(v) => setSubTab(v as 'tasks' | 'health')}
+          options={[
+            { value: 'tasks', label: t('nav.tasks') },
+            { value: 'health', label: t('nav.health') },
+          ]}
+        />
       </div>
+
+      {subTab === 'health' ? (
+        <HealthPage />
+      ) : (
+        <>
+          <form onSubmit={addTask} className="gt-card p-4 flex flex-col sm:flex-row gap-2.5">
+            <input type="text" required value={matn} onChange={(e) => setMatn(e.target.value)} placeholder={t('tasks.text')} className="gt-input flex-1 px-3 py-2 text-sm" />
+            {canAssign && employees.length > 0 && (
+              <select
+                value={assignId}
+                onChange={(e) => setAssignId(e.target.value)}
+                aria-label="Xodimni tanlang"
+                className="gt-input px-3 py-2 text-sm"
+              >
+                <option value="">O'zim</option>
+                {employees.map((emp) => (
+                  <option key={emp.id} value={String(emp.id)}>
+                    {emp.ism}
+                  </option>
+                ))}
+              </select>
+            )}
+            <input type="date" value={muddat} onChange={(e) => setMuddat(e.target.value)} className="gt-input px-3 py-2 text-sm font-mono-num" />
+            <button type="submit" disabled={readOnly} className="gt-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs whitespace-nowrap cursor-pointer">
+              <Plus size={14} /> {t('tasks.new')}
+            </button>
+          </form>
+
+          <div className="gt-card divide-y divide-[var(--border)]">
+            {tasks.length === 0 ? (
+              <div className="p-8 text-center text-sm text-[var(--text-muted)]">{t('common.empty')}</div>
+            ) : (
+              tasks.map((tk) => {
+                const overdue = !tk.bajarildi && tk.muddat && tk.muddat < today;
+                return (
+                  <div key={tk.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                    <button type="button" onClick={() => toggle(tk.id)} className="flex items-center gap-3 text-left min-w-0 cursor-pointer">
+                      {tk.bajarildi ? <CheckSquare size={18} className="text-[var(--success)] shrink-0" /> : <Square size={18} className="text-[var(--text-muted)] shrink-0" />}
+                      <div className="min-w-0">
+                        <div className={`text-sm truncate ${tk.bajarildi ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text)] font-medium'}`}>{tk.matn}</div>
+                        <div className="text-xs text-[var(--text-muted)]">{tk.mijoz_nom || '—'} · {tk.masul_nom || '—'}</div>
+                      </div>
+                    </button>
+                    <span className={`font-mono-num text-xs whitespace-nowrap ${overdue ? 'text-[var(--danger)] font-semibold' : 'text-[var(--text-muted)]'}`}>
+                      {fmtDate(tk.muddat)} {overdue ? `· ${t('tasks.overdue')}` : ''}
+                    </span>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }
 
-// ---------------- REPORTS ----------------
-export function ReportsPage() {
-  const { t, apiFetch } = useApp();
+// ---------------- REPORTS (+ QARZLAR, KASSA, RASXOD) ----------------
+export function ReportsPage({ onNavigate }: { onNavigate?: (path: string) => void }) {
+  const { t, user, apiFetch } = useApp();
+  const isStaff = user?.rol === 'xodim';
+  const [subTab, setSubTab] = useState<'overview' | 'debts' | 'cash' | 'expenses'>(isStaff ? 'expenses' : 'overview');
   const [period, setPeriod] = useState('month');
   const [data, setData] = useState<{
     summary: { revenue: number; cost: number; profit: number; debts: number; conversion: number; dealCount: number };
@@ -262,22 +313,48 @@ export function ReportsPage() {
   } | null>(null);
 
   useEffect(() => {
+    if (isStaff || subTab !== 'overview') return;
     apiFetch<typeof data>(`/api/reports?period=${period}`).then(setData).catch(() => undefined);
-  }, [apiFetch, period]);
+  }, [apiFetch, isStaff, period, subTab]);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedTabs
-          value={period}
-          onChange={setPeriod}
-          options={[
-            { value: 'today', label: t('common.today') },
-            { value: 'last7', label: t('common.last7') },
-            { value: 'month', label: t('common.month') },
-            { value: 'all', label: t('common.all') },
-          ]}
+          value={subTab}
+          onChange={(v) => setSubTab(v as 'overview' | 'debts' | 'cash' | 'expenses')}
+          options={
+            isStaff
+              ? [{ value: 'expenses', label: 'Rasxod' }]
+              : [
+                  { value: 'overview', label: t('nav.reports') },
+                  { value: 'debts', label: t('nav.debts') },
+                  { value: 'cash', label: t('nav.cash') },
+                  { value: 'expenses', label: 'Rasxod' },
+                ]
+          }
         />
+      </div>
+
+      {subTab === 'debts' && !isStaff ? (
+        <DebtsPage onNavigate={onNavigate || (() => undefined)} />
+      ) : subTab === 'cash' && !isStaff ? (
+        <CashPage />
+      ) : subTab === 'expenses' ? (
+        <ExpensesPanel />
+      ) : (
+        <div className="space-y-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SegmentedTabs
+              value={period}
+              onChange={setPeriod}
+              options={[
+                { value: 'today', label: t('common.today') },
+                { value: 'last7', label: t('common.last7') },
+                { value: 'month', label: t('common.month') },
+                { value: 'all', label: t('common.all') },
+              ]}
+            />
         <a href="/api/export/deals.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs">
           <FileSpreadsheet size={14} /> Excel
         </a>
@@ -331,6 +408,8 @@ export function ReportsPage() {
           </table>
         </div>
       </div>
+      </div>
+      )}
     </div>
   );
 }

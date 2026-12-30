@@ -5,22 +5,41 @@ import { SegmentedTabs } from '../components/UI';
 import { fmtMoney } from '../shared/i18n-core';
 import { KpiResult } from '../shared/kpi';
 
+interface KpiExtendedRow extends KpiResult {
+  revenue?: number;
+  clientsCount?: number;
+  tasksDone?: number;
+  tasksTotal?: number;
+}
+
+const SORT_OPTIONS = [
+  { value: 'ball', label: 'Umumiy ball' },
+  { value: 'foyda', label: 'Foyda' },
+  { value: 'savdo', label: 'Savdo soni' },
+  { value: 'aylanma', label: 'Pul aylanmasi' },
+  { value: 'mijoz', label: 'Mijozlar' },
+  { value: 'vazifa', label: 'Vazifalar' },
+];
+
 export function KpiPage() {
   const { t, apiFetch } = useApp();
   const [period, setPeriod] = useState('month');
-  const [rows, setRows] = useState<KpiResult[]>([]);
+  const [sortBy, setSortBy] = useState('ball');
+  const [rows, setRows] = useState<KpiExtendedRow[]>([]);
   const [myRank, setMyRank] = useState<number | null>(null);
   const [total, setTotal] = useState(0);
 
   useEffect(() => {
-    apiFetch<{ rows: KpiResult[]; myRank: number | null; total: number }>(`/api/kpi?period=${period}`)
+    apiFetch<{ rows: KpiExtendedRow[]; myRank: number | null; total: number }>(
+      `/api/kpi?period=${encodeURIComponent(period)}&sort=${encodeURIComponent(sortBy)}`
+    )
       .then((res) => {
         setRows(res.rows);
         setMyRank(res.myRank);
         setTotal(res.total);
       })
       .catch(() => undefined);
-  }, [apiFetch, period]);
+  }, [apiFetch, period, sortBy]);
 
   return (
     <div className="space-y-4">
@@ -43,20 +62,38 @@ export function KpiPage() {
         />
       </div>
 
+      {/* Filter / sort chips by client, deals, profit, turnover, tasks */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {SORT_OPTIONS.map((opt) => (
+          <button
+            key={opt.value}
+            type="button"
+            onClick={() => setSortBy(opt.value)}
+            className={`px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border cursor-pointer transition ${
+              sortBy === opt.value
+                ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
+                : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-muted)] hover:text-[var(--text)]'
+            }`}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+
       <div className="gt-card overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full gt-table">
+          <table className="w-full gt-table text-xs">
             <thead>
               <tr>
                 <th>{t('kpi.rank')}</th>
                 <th>{t('kpi.employee')}</th>
                 <th className="text-right">{t('kpi.profit')}</th>
-                <th className="text-right">{t('kpi.target')}</th>
-                <th>{t('kpi.progress')}</th>
+                <th className="text-right">Aylanma</th>
                 <th className="text-right">{t('kpi.deals')}</th>
+                <th className="text-right">Mijozlar</th>
+                <th className="text-right">Vazifalar</th>
+                <th>{t('kpi.progress')}</th>
                 <th className="text-right">{t('kpi.ai_score')}</th>
-                <th className="text-right">{t('kpi.reply_speed')}</th>
-                <th className="text-right">{t('kpi.conversion')}</th>
                 <th className="text-right">{t('kpi.final_score')}</th>
                 <th className="text-right">{t('kpi.bonus')}</th>
               </tr>
@@ -67,29 +104,29 @@ export function KpiPage() {
                   <td colSpan={11} className="text-center py-8 text-[var(--text-muted)]">{t('common.empty')}</td>
                 </tr>
               ) : (
-                rows.map((r) => (
+                rows.map((r, idx) => (
                   <tr key={r.userId}>
                     <td className="font-mono-num font-semibold">
                       <span className="inline-flex items-center gap-1.5">
-                        {r.rank <= 3 && <Award size={14} className={r.rank === 1 ? 'text-[#D97706]' : 'text-[var(--text-muted)]'} />}
-                        #{r.rank}
+                        {idx < 3 && <Award size={14} className={idx === 0 ? 'text-[#D97706]' : 'text-[var(--text-muted)]'} />}
+                        #{idx + 1}
                       </span>
                     </td>
                     <td className="font-medium text-[var(--text)]">{r.name}</td>
                     <td className="text-right font-mono-num text-[var(--success)] font-medium">{fmtMoney(r.profit, 'USD')}</td>
-                    <td className="text-right font-mono-num text-[var(--text-muted)]">{fmtMoney(r.target, 'USD')}</td>
-                    <td className="w-36">
+                    <td className="text-right font-mono-num text-[var(--text)]">{fmtMoney(r.revenue || 0, 'USD')}</td>
+                    <td className="text-right font-mono-num">{r.closedDeals}/{r.totalDeals}</td>
+                    <td className="text-right font-mono-num">{r.clientsCount ?? 0}</td>
+                    <td className="text-right font-mono-num">{r.tasksDone ?? 0}/{r.tasksTotal ?? 0}</td>
+                    <td className="w-32">
                       <div className="flex items-center gap-2">
                         <div className="flex-1 h-2 rounded-full bg-[var(--surface-subtle)] overflow-hidden">
                           <div className="h-full bg-[var(--accent)]" style={{ width: `${Math.min(100, r.targetProgressPct)}%` }} />
                         </div>
-                        <span className="font-mono-num text-xs text-[var(--text-muted)] w-9 text-right">{r.targetProgressPct}%</span>
+                        <span className="font-mono-num text-[11px] text-[var(--text-muted)] w-8 text-right">{r.targetProgressPct}%</span>
                       </div>
                     </td>
-                    <td className="text-right font-mono-num">{r.closedDeals}/{r.totalDeals}</td>
                     <td className="text-right font-mono-num">{r.aiBall}</td>
-                    <td className="text-right font-mono-num">{r.replyMedianMin} {t('common.min')}</td>
-                    <td className="text-right font-mono-num">{r.conversionPct}%</td>
                     <td className="text-right font-mono-num font-bold text-[var(--accent)]">{r.finalScore}</td>
                     <td className="text-right font-mono-num">{fmtMoney(r.suggestedBonus, 'USD')}</td>
                   </tr>
