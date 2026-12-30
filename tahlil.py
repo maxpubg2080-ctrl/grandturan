@@ -5,8 +5,8 @@
   tahlil.py hisobot       - har xodim va ega uchun o'z chatlari tahlili + tayyor tahrir javobini botga yuboradi
   tahlil.py hisobot --dry - faqat ekranga chiqaradi (Telegramga yubormaydi)
 
-Tejamkor OpenRouter sozlamasi (~$0.10 / 1M kirish tokeni, $1 = oyiga ~9 000 so'rov):
-  Standart model: google/gemini-2.5-flash-lite (zaxira: openai/gpt-4.1-nano)
+OpenRouter sozlamasi ($10/oy byudjetga mos yuqori sifatli tahlil):
+  Standart model: google/gemini-2.5-flash (zaxira: google/gemini-2.5-flash-lite)
 """
 import json
 import re
@@ -74,8 +74,8 @@ def or_key():
 
 
 def or_models():
-    primary = ENV.get('OR_MODEL_ANALIZ') or ENV.get('OR_MODEL') or 'google/gemini-2.5-flash-lite'
-    fallback = ENV.get('OR_MODEL_FALLBACK') or 'openai/gpt-4.1-nano'
+    primary = ENV.get('OR_MODEL_ANALIZ') or ENV.get('OR_MODEL') or 'google/gemini-2.5-flash'
+    fallback = ENV.get('OR_MODEL_FALLBACK') or 'google/gemini-2.5-flash-lite'
     return [primary] if fallback == primary else [primary, fallback]
 
 
@@ -95,7 +95,7 @@ def ai(prompt):
         body = json.dumps({
             'model': model,
             'temperature': 0.2,
-            'max_tokens': 850,
+            'max_tokens': 1200,
             'messages': [
                 {'role': 'system', 'content': SYS},
                 {'role': 'user', 'content': prompt},

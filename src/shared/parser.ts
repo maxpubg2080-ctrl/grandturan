@@ -71,40 +71,63 @@ function extractPhone(line: string): string {
   if (!m) return '';
   const digits = m[0].replace(/\D/g, '');
   if (digits.length >= 9 && digits.length <= 15) {
+    if (digits.length === 9) return `+998${digits}`;
     return digits.startsWith('998') ? `+${digits}` : m[0].trim();
   }
   return '';
 }
 
-function parsePureNumber(line: string): { value: number; hasDollar: boolean; hasSom: boolean } | null {
-  const raw = line.trim();
-  if (!raw) return null;
-  // Must not look like a date (e.g. 19.12) or phone (+998...)
-  if (raw.includes('+') || /\d{1,2}[./]\d{1,2}/.test(raw) && !raw.includes(' ') && !raw.includes('$')) {
-    return null;
-  }
-  const hasDollar = /\$|\busd\b/i.test(raw);
-  const hasSom = /so'?m|сум|uzs/i.test(raw);
+function detectCurrencyFlags(raw: string): { hasDollar: boolean; hasSom: boolean } {
+  return {
+    hasDollar: /\$|\busd\b/i.test(raw),
+    hasSom: /so'?m|сум|uzs/i.test(raw),
+  };
+}
+
+function parseAmountToken(raw: string): { value: number; hasDollar: boolean; hasSom: boolean } | null {
+  const { hasDollar, hasSom } = detectCurrencyFlags(raw);
   const cleaned = raw
     .replace(/\$|\busd\b|so'?m|сум|uzs/gi, '')
     .replace(/\s+/g, '')
     .replace(/,/g, '');
-
   if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
   const value = Number(cleaned);
   if (!Number.isFinite(value) || value < 0) return null;
   return { value, hasDollar, hasSom };
 }
 
+function parsePureNumber(line: string): { value: number; hasDollar: boolean; hasSom: boolean } | null {
+  const raw = line.trim();
+  if (!raw) return null;
+  // Must not look like a date (e.g. 19.12) or phone (+998...)
+  if (raw.includes('+') || (/\d{1,2}[./]\d{1,2}/.test(raw) && !raw.includes(' ') && !raw.includes('$'))) {
+    return null;
+  }
+  return parseAmountToken(raw);
+}
+
+const BRUTTO_LABEL_RE = /^(?:brutto|bruto|брутто|gross|sotish|sotuv|продажа|narx|цена)\s*[:=\-]?\s*(.+)$/i;
+const NETTO_LABEL_RE = /^(?:netto|neto|нетто|net|tannarx|olish|sebestoimost|себест(?:оимость)?)\s*[:=\-]?\s*(.+)$/i;
+const PAX_LABEL_RE = /^(?:odam|pax|kishi|чел|люди|passajir|yo'?lovchi)\s*[:=\-]?\s*(\d{1,2})$/i;
+const INLINE_PAX_RE = /\b(\d{1,2})\s*(?:ta|kishi|pax|чел\.?|нафар|nafar)\b/i;
+
+const DEAL_TYPE_LABELS: Record<Locale, Record<DealType, string>> = {
+  uz: { avia: 'Avia', tur: 'Tur', viza: 'Viza', transfer: 'Transfer', mehmonxona: 'Mehmonxona' },
+  ru: { avia: 'Авиа', tur: 'Тур', viza: 'Виза', transfer: 'Трансфер', mehmonxona: 'Отель' },
+  en: { avia: 'Flight', tur: 'Tour', viza: 'Visa', transfer: 'Transfer', mehmonxona: 'Hotel' },
+};
+
 /**
- * Deterministic 6-line Telegram accounting note parser (ZERO AI).
- * Example:
- * Route
- * DD.MM
- * Pax count
- * Net price
- * Gross price
- * @username / +998...
+ * Deterministic Telegram accounting note parser (ZERO AI).
+ * Supports BOTH:
+ * 1) Classic 6-line format:
+ *    Route / DD.MM / Pax / Net / Gross / @username or +998...
+ * 2) Labeled short format:
+ *    1ta saudia visa
+ *    brutto 115$
+ *    netto 108$
+ *    @Biletchi_Amaki
+ *    +998507000500
  */
 export function parseAccountingNote(text: string, refDate: Date = new Date()): ParsedDealNote | null {
   if (!text || typeof text !== 'string') return null;
@@ -113,7 +136,7 @@ export function parseAccountingNote(text: string, refDate: Date = new Date()): P
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
 
-  if (lines.length < 5) return null;
+  if (lines.length < 3) return null;
 
   let sana: string | null = null;
   let mijoz_tg = '';
@@ -121,6 +144,10 @@ export function parseAccountingNote(text: string, refDate: Date = new Date()): P
   let valyuta: Currency = 'UZS';
   let sawDollar = false;
   let sawSom = false;
+
+  let labeledBrutto: number | null = null;
+  let labeledNetto: number | null = null;
+  let labeledPax: number | null = null;
 
   const numericValues: number[] = [];
   const textCandidates: string[] = [];
@@ -144,7 +171,39 @@ export function parseAccountingNote(text: string, refDate: Date = new Date()): P
       if (!remaining) continue;
     }
 
-    // 3. Date
+    // 3. Labeled brutto / netto / pax (e.g. "brutto 115$", "netto 108$")
+    const bm = remaining.match(BRUTTO_LABEL_RE);
+    if (bm && labeledBrutto === null) {
+      const amt = parseAmountToken(bm[1]);
+      if (amt !== null) {
+        if (amt.hasDollar) sawDollar = true;
+        if (amt.hasSom) sawSom = true;
+        labeledBrutto = amt.value;
+        continue;
+      }
+    }
+
+    const nm = remaining.match(NETTO_LABEL_RE);
+    if (nm && labeledNetto === null) {
+      const amt = parseAmountToken(nm[1]);
+      if (amt !== null) {
+        if (amt.hasDollar) sawDollar = true;
+        if (amt.hasSom) sawSom = true;
+        labeledNetto = amt.value;
+        continue;
+      }
+    }
+
+    const pm = remaining.match(PAX_LABEL_RE);
+    if (pm && labeledPax === null) {
+      const pv = parseInt(pm[1], 10);
+      if (pv > 0 && pv < 60) {
+        labeledPax = pv;
+        continue;
+      }
+    }
+
+    // 4. Date
     if (!sana && /^\s*(\d{1,2}[./]\d{1,2}(?:[./]\d{2,4})?|\d{4}-\d{2}-\d{2})\s*$/.test(remaining)) {
       const parsed = parseDateToken(remaining, refDate);
       if (parsed) {
@@ -153,7 +212,7 @@ export function parseAccountingNote(text: string, refDate: Date = new Date()): P
       }
     }
 
-    // 4. Numeric line (pax, netto, brutto)
+    // 5. Numeric line (pax, netto, brutto)
     const numParsed = parsePureNumber(remaining);
     if (numParsed !== null) {
       if (numParsed.hasDollar) sawDollar = true;
@@ -162,7 +221,7 @@ export function parseAccountingNote(text: string, refDate: Date = new Date()): P
       continue;
     }
 
-    // 5. Fallback inline date inside a route line
+    // 6. Fallback inline date inside a route line
     if (!sana) {
       const inlineDate = parseDateToken(remaining, refDate);
       if (inlineDate) {
@@ -176,19 +235,36 @@ export function parseAccountingNote(text: string, refDate: Date = new Date()): P
     textCandidates.push(remaining);
   }
 
-  if (numericValues.length < 2) return null;
-
-  let odam = 1;
+  let odam = labeledPax ?? 1;
   let netto = 0;
   let brutto = 0;
+  const hasLabeledAmounts = labeledBrutto !== null || labeledNetto !== null;
 
-  if (numericValues.length >= 3 && Number.isInteger(numericValues[0]) && numericValues[0] > 0 && numericValues[0] < 60) {
-    odam = numericValues[0];
-    netto = numericValues[1];
-    brutto = numericValues[2];
+  // Classic unlabeled format still requires at least 5 non-empty lines to avoid false positives on casual chats
+  if (!hasLabeledAmounts && lines.length < 5) return null;
+
+  if (labeledBrutto !== null && labeledNetto !== null) {
+    brutto = labeledBrutto;
+    netto = labeledNetto;
+    if (labeledPax === null && numericValues.length === 1 && Number.isInteger(numericValues[0]) && numericValues[0] > 0 && numericValues[0] < 60) {
+      odam = numericValues[0];
+    }
+  } else if (labeledBrutto !== null && numericValues.length >= 1) {
+    brutto = labeledBrutto;
+    netto = numericValues[numericValues.length - 1];
+  } else if (labeledNetto !== null && numericValues.length >= 1) {
+    netto = labeledNetto;
+    brutto = numericValues[numericValues.length - 1];
   } else {
-    netto = numericValues[0];
-    brutto = numericValues[1];
+    if (numericValues.length < 2) return null;
+    if (numericValues.length >= 3 && Number.isInteger(numericValues[0]) && numericValues[0] > 0 && numericValues[0] < 60) {
+      odam = numericValues[0];
+      netto = numericValues[1];
+      brutto = numericValues[2];
+    } else {
+      netto = numericValues[0];
+      brutto = numericValues[1];
+    }
   }
 
   if (brutto < netto) {
@@ -210,8 +286,17 @@ export function parseAccountingNote(text: string, refDate: Date = new Date()): P
 
   const yonalish =
     textCandidates.sort((a, b) => b.length - a.length)[0] ||
-    lines.find((l) => /[A-Za-zА-Яа-яЎўҚқҒғҲҳ]/.test(l) && !l.startsWith('@')) ||
+    lines.find((l) => /[A-Za-zА-Яа-яЎўҚқҒғҲҳ]/.test(l) && !l.startsWith('@') && !BRUTTO_LABEL_RE.test(l) && !NETTO_LABEL_RE.test(l)) ||
     'Route';
+
+  // Extract inline pax count like "1ta saudia visa" or "2ta shrilanka visa" if no explicit pax line was provided
+  if (labeledPax === null && numericValues.length < 3) {
+    const inlinePax = yonalish.match(INLINE_PAX_RE);
+    if (inlinePax) {
+      const pv = parseInt(inlinePax[1], 10);
+      if (pv > 0 && pv < 60) odam = pv;
+    }
+  }
 
   if (!sana) {
     const pad = (n: number) => String(n).padStart(2, '0');
@@ -237,6 +322,8 @@ export function formatDealCard(
   deal: {
     id: number;
     sana: string;
+    tur?: DealType | string;
+    yonalish?: string;
     odam: number;
     netto: number;
     brutto: number;
@@ -252,6 +339,12 @@ export function formatDealCard(
   const netStr = fmtMoney(deal.netto, deal.valyuta);
   const grossStr = fmtMoney(deal.brutto, deal.valyuta);
   const profitStr = fmtMoney(deal.foyda, deal.valyuta);
+  const turKey = (['avia', 'tur', 'viza', 'transfer', 'mehmonxona'].includes(String(deal.tur || '')) ? String(deal.tur) : '') as DealType | '';
+  const serviceLabel = turKey ? DEAL_TYPE_LABELS[locale][turKey] : '';
+  const serviceLine =
+    serviceLabel && deal.yonalish
+      ? `${serviceLabel} · ${deal.yonalish}`
+      : deal.yonalish || serviceLabel;
 
   const lines: string[] = [];
   if (deal.voice_transcript) {
@@ -264,6 +357,7 @@ export function formatDealCard(
   if (locale === 'ru') {
     const phonePart = deal.mijoz_tel ? deal.mijoz_tel : 'телефона нет';
     lines.push(`✅ #${deal.id} сохранено (${deal.sana})`);
+    if (serviceLine) lines.push(serviceLine);
     lines.push(`${deal.odam} чел. · Нетто ${netStr} · Брутто ${grossStr}`);
     lines.push(`Прибыль: ${profitStr}`);
     lines.push(`Клиент: ${clientLabel} · ${phonePart}`);
@@ -271,6 +365,7 @@ export function formatDealCard(
   } else if (locale === 'en') {
     const phonePart = deal.mijoz_tel ? deal.mijoz_tel : 'no phone';
     lines.push(`✅ #${deal.id} saved (${deal.sana})`);
+    if (serviceLine) lines.push(serviceLine);
     lines.push(`${deal.odam} pax · Net ${netStr} · Gross ${grossStr}`);
     lines.push(`Profit: ${profitStr}`);
     lines.push(`Client: ${clientLabel} · ${phonePart}`);
@@ -278,6 +373,7 @@ export function formatDealCard(
   } else {
     const phonePart = deal.mijoz_tel ? deal.mijoz_tel : "telefon yo'q";
     lines.push(`✅ #${deal.id} saqlandi (${deal.sana})`);
+    if (serviceLine) lines.push(serviceLine);
     lines.push(`${deal.odam} kishi · Netto ${netStr} · Brutto ${grossStr}`);
     lines.push(`Foyda: ${profitStr}`);
     lines.push(`Mijoz: ${clientLabel} · ${phonePart}`);

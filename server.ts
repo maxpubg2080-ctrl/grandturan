@@ -1301,8 +1301,10 @@ app.get('/api/deals', requireAuth, (req, res) => {
   const sc = scopeSql('s', user);
   const stage = String(req.query.stage || '').trim();
   const q = String(req.query.q || '').trim().toLowerCase();
+  const fromDate = String(req.query.from || '').trim();
+  const toDate = String(req.query.to || '').trim();
 
-  let sql = `SELECT s.*, m.ism as mijoz_nom, m.telefon as mijoz_tel, u.ism as masul_nom,
+  let sql = `SELECT s.*, m.ism as mijoz_nom, m.telefon as mijoz_tel, m.telegram as mijoz_telegram, u.ism as masul_nom,
                     COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
              FROM savdolar s
              LEFT JOIN mijozlar m ON m.id = s.mijoz_id
@@ -1313,7 +1315,15 @@ app.get('/api/deals', requireAuth, (req, res) => {
     sql += ` AND s.bosqich = ?`;
     params.push(stage);
   }
-  sql += ` ORDER BY s.id DESC`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
+    sql += ` AND COALESCE(NULLIF(s.muddat, ''), substr(s.yaratilgan, 1, 10)) >= ?`;
+    params.push(fromDate);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+    sql += ` AND COALESCE(NULLIF(s.muddat, ''), substr(s.yaratilgan, 1, 10)) <= ?`;
+    params.push(toDate);
+  }
+  sql += ` ORDER BY COALESCE(NULLIF(s.muddat, ''), substr(s.yaratilgan, 1, 10)) DESC, s.id DESC`;
 
   let rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
   if (q) {
@@ -1322,6 +1332,7 @@ app.get('/api/deals', requireAuth, (req, res) => {
         String(r.yonalish || '').toLowerCase().includes(q) ||
         String(r.mijoz_nom || '').toLowerCase().includes(q) ||
         String(r.mijoz_tel || '').toLowerCase().includes(q) ||
+        String(r.mijoz_telegram || '').toLowerCase().includes(q) ||
         String(r.masul_nom || '').toLowerCase().includes(q) ||
         String(r.mijoz_tg || '').toLowerCase().includes(q) ||
         String(r.id).includes(q)
@@ -1329,6 +1340,7 @@ app.get('/api/deals', requireAuth, (req, res) => {
   }
   const enriched = rows.map((r) => ({
     ...r,
+    mijoz_tg: String(r.mijoz_tg || r.mijoz_telegram || ''),
     foyda: Number(r.summa || 0) - Number(r.xarajat || 0),
     qarz: Math.max(0, Number(r.summa || 0) - Number(r.tolangan || 0)),
   }));
@@ -1388,12 +1400,17 @@ app.post('/api/deals', requireAuth, requireWriteAllowed, (req, res) => {
   if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
 
   const b = req.body || {};
+  const summa = Number(b.summa || 0);
+  const xarajat = Number(b.xarajat || 0);
+  if (!Number.isFinite(summa) || summa < 0 || !Number.isFinite(xarajat) || xarajat < 0) {
+    return res.status(400).json({ error: 'INVALID_AMOUNT' });
+  }
   const now = nowIso();
   const portalToken = `gt_${randomToken(24)}`;
   const r = db
     .prepare(
-      `INSERT INTO savdolar (firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, mijoz_tg, summa, xarajat, valyuta, bosqich, muddat, oxirgi_harakat, tasdiq, kanal, portal_token, portal_tugashi, yaratilgan)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'crm', ?, ?, ?)`
+      `INSERT INTO savdolar (firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, mijoz_tg, summa, xarajat, valyuta, bosqich, muddat, oxirgi_harakat, tasdiq, kanal, portal_token, portal_tugashi, qarz_muddat, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'crm', ?, ?, ?, ?)`
     )
     .run(
       fid,
@@ -1404,18 +1421,33 @@ app.post('/api/deals', requireAuth, requireWriteAllowed, (req, res) => {
       String(b.yonalish || ''),
       Math.max(1, Number(b.odam || 1)),
       String(b.mijoz_tg || ''),
-      Number(b.summa || 0),
-      Number(b.xarajat || 0),
+      summa,
+      xarajat,
       String(b.valyuta || 'USD'),
       String(b.bosqich || 'yangi'),
       String(b.muddat || todayIso()),
       now,
       portalToken,
       addDaysIso(firm?.portal_kun || 30),
+      String(b.qarz_muddat || ''),
       now
     );
 
   const id = Number(r.lastInsertRowid);
+  const paidInit = b.tolangan !== undefined && b.tolangan !== '' ? Number(b.tolangan) : summa;
+  if (Number.isFinite(paidInit) && paidInit > 0) {
+    const payDate = String(b.muddat || todayIso());
+    const pr = db
+      .prepare(
+        `INSERT INTO tolovlar (firma_id, savdo_id, summa, sana, tur, izoh, kim_id, migratsiya, yaratilgan)
+         VALUES (?, ?, ?, ?, 'naqd', 'CRM initial payment', ?, 0, ?)`
+      )
+      .run(fid, id, Math.min(paidInit, summa > 0 ? summa : paidInit), payDate, user.id, now);
+    db.prepare(
+      `INSERT INTO kassa (firma_id, tur, summa, izoh, savdo_id, tolov_id, kim_id, sana, yaratilgan)
+       VALUES (?, 'kirim', ?, ?, ?, ?, ?, ?, ?)`
+    ).run(fid, Math.min(paidInit, summa > 0 ? summa : paidInit), `Savdo #${id} — ${String(b.yonalish || '')}`, id, Number(pr.lastInsertRowid), user.id, payDate, now);
+  }
   logAudit({ firma_id: fid, kim_id: user.id, amal: 'create', jadval: 'savdolar', jadval_id: id, yangi: b, ip: clientIp(req) });
   res.status(201).json({ id, portal_token: portalToken });
 });
@@ -1428,9 +1460,14 @@ app.put('/api/deals/:id', requireAuth, requireWriteAllowed, (req, res) => {
   if (!old) return res.status(404).json({ error: 'NOT_FOUND' });
 
   const b = req.body || {};
+  const nextSumma = b.summa !== undefined ? Number(b.summa) : Number(old.summa);
+  const nextXarajat = b.xarajat !== undefined ? Number(b.xarajat) : Number(old.xarajat);
+  if (!Number.isFinite(nextSumma) || nextSumma < 0 || !Number.isFinite(nextXarajat) || nextXarajat < 0) {
+    return res.status(400).json({ error: 'INVALID_AMOUNT' });
+  }
   db.prepare(
     `UPDATE savdolar
-     SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, summa = ?, xarajat = ?, valyuta = ?, bosqich = ?, muddat = ?, oxirgi_harakat = ?
+     SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, summa = ?, xarajat = ?, valyuta = ?, bosqich = ?, muddat = ?, qarz_muddat = ?, oxirgi_harakat = ?
      WHERE id = ? AND firma_id = ?`
   ).run(
     b.mijoz_id !== undefined ? (b.mijoz_id ? Number(b.mijoz_id) : null) : (old.mijoz_id as number | null),
@@ -1439,17 +1476,61 @@ app.put('/api/deals/:id', requireAuth, requireWriteAllowed, (req, res) => {
     String(b.nom ?? b.yonalish ?? old.nom),
     Math.max(1, Number(b.odam ?? old.odam)),
     String(b.mijoz_tg ?? old.mijoz_tg),
-    Number(b.summa ?? old.summa),
-    Number(b.xarajat ?? old.xarajat),
+    nextSumma,
+    nextXarajat,
     String(b.valyuta ?? old.valyuta),
     String(b.bosqich ?? old.bosqich),
     String(b.muddat ?? old.muddat),
+    String(b.qarz_muddat ?? old.qarz_muddat ?? ''),
     nowIso(),
     id,
     Number(old.firma_id)
   );
   logAudit({ firma_id: Number(old.firma_id), kim_id: user.id, amal: 'update', jadval: 'savdolar', jadval_id: id, eski: old, yangi: b, ip: clientIp(req) });
   res.json({ ok: true });
+});
+
+// Direct payment / debt adjustment from Savdolar row modal
+app.post('/api/deals/:id/debt', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const dealId = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const deal = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND ${sc.sql}`).get(dealId, ...sc.params) as Record<string, unknown> | undefined;
+  if (!deal) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const fid = Number(deal.firma_id);
+  const paidTarget = Number(req.body?.tolangan);
+  const dueDate = String(req.body?.qarz_muddat || '').trim();
+  const maxTotal = Math.max(0, Number(deal.summa || 0));
+  if (!Number.isFinite(paidTarget) || paidTarget < 0) return res.status(400).json({ error: 'INVALID_AMOUNT' });
+  const clampedPaid = Math.min(paidTarget, maxTotal);
+
+  db.prepare(`DELETE FROM kassa WHERE savdo_id = ? AND firma_id = ? AND tur = 'kirim'`).run(dealId, fid);
+  db.prepare(`DELETE FROM tolovlar WHERE savdo_id = ? AND firma_id = ?`).run(dealId, fid);
+
+  const now = nowIso();
+  const payDate = todayIso();
+  if (clampedPaid > 0) {
+    const pr = db
+      .prepare(
+        `INSERT INTO tolovlar (firma_id, savdo_id, summa, sana, tur, izoh, kim_id, migratsiya, yaratilgan)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`
+      )
+      .run(fid, dealId, clampedPaid, payDate, String(req.body?.tur || 'naqd'), String(req.body?.izoh || 'To‘lov / qarz yangilandi'), user.id, now);
+    db.prepare(
+      `INSERT INTO kassa (firma_id, tur, summa, izoh, savdo_id, tolov_id, kim_id, sana, yaratilgan)
+       VALUES (?, 'kirim', ?, ?, ?, ?, ?, ?, ?)`
+    ).run(fid, clampedPaid, `Savdo #${dealId} — ${String(deal.yonalish || '')}`, dealId, Number(pr.lastInsertRowid), user.id, payDate, now);
+  }
+
+  db.prepare(`UPDATE savdolar SET qarz_muddat = ?, oxirgi_harakat = ? WHERE id = ? AND firma_id = ?`).run(
+    clampedPaid >= maxTotal ? '' : dueDate,
+    now,
+    dealId,
+    fid
+  );
+  logAudit({ firma_id: fid, kim_id: user.id, amal: 'update', jadval: 'savdolar', jadval_id: dealId, yangi: { tolangan: clampedPaid, qarz: maxTotal - clampedPaid, qarz_muddat: dueDate }, ip: clientIp(req) });
+  res.json({ ok: true, tolangan: clampedPaid, qarz: Math.max(0, maxTotal - clampedPaid) });
 });
 
 app.delete('/api/deals/:id', requireAuth, requireWriteAllowed, (req, res) => {
@@ -4777,6 +4858,109 @@ app.get('/api/owner/project-zip/download', requireAuth, (req, res) => {
 // ---------------------------------------------------------------------------
 // 12B. NAV BADGES (amoCRM-style live counts) & OWNER SUPPORT MODE CHAT
 // ---------------------------------------------------------------------------
+
+// Live online USD/UZS rate (Central Bank of Uzbekistan official JSON + ER-API fallback + 30m DB cache)
+let fxMemCache: { rate: number; diff: number; date: string; source: 'CBU' | 'ER-API' | 'cache' | 'fallback'; updatedAt: string; ts: number } | null = null;
+
+app.get('/api/fx/usd-uzs', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1';
+  const TTL_MS = 30 * 60 * 1000;
+  if (!forceRefresh && fxMemCache && Date.now() - fxMemCache.ts < TTL_MS) {
+    return res.json({ pair: 'USD/UZS', ...fxMemCache });
+  }
+
+  let dbCached: { rate: number; diff: number; date: string; source: 'CBU' | 'ER-API' | 'cache'; updatedAt: string } | null = null;
+  try {
+    const row = db.prepare(`SELECT qiymat FROM sozlamalar WHERE firma_id = 0 AND kalit = 'fx_usd_uzs'`).get() as { qiymat: string } | undefined;
+    if (row?.qiymat) {
+      const parsed = JSON.parse(row.qiymat) as { rate?: number; diff?: number; date?: string; source?: string; updatedAt?: string };
+      if (parsed.rate && Number(parsed.rate) > 1000) {
+        dbCached = {
+          rate: Number(parsed.rate),
+          diff: Number(parsed.diff || 0),
+          date: String(parsed.date || ''),
+          source: 'cache',
+          updatedAt: String(parsed.updatedAt || ''),
+        };
+        if (!forceRefresh && dbCached.updatedAt) {
+          const age = Date.now() - new Date(dbCached.updatedAt).getTime();
+          if (Number.isFinite(age) && age >= 0 && age < TTL_MS) {
+            fxMemCache = { ...dbCached, ts: Date.now() };
+            return res.json({ pair: 'USD/UZS', ...dbCached });
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt cache
+  }
+
+  const saveCache = (payload: { rate: number; diff: number; date: string; source: 'CBU' | 'ER-API'; updatedAt: string }) => {
+    fxMemCache = { ...payload, ts: Date.now() };
+    try {
+      db.prepare(`INSERT OR REPLACE INTO sozlamalar (firma_id, kalit, qiymat) VALUES (0, 'fx_usd_uzs', ?)`).run(JSON.stringify(payload));
+    } catch {
+      // ignore db cache write issue
+    }
+  };
+
+  try {
+    const cbuRes = await fetch('https://cbu.uz/uz/arkhiv-kursov-valyut/json/USD/', { signal: AbortSignal.timeout(4500) });
+    if (cbuRes.ok) {
+      const arr = (await cbuRes.json()) as Array<{ Rate?: string; Diff?: string; Date?: string }>;
+      const usd = Array.isArray(arr) ? arr[0] : null;
+      const rate = Number(usd?.Rate || 0);
+      if (Number.isFinite(rate) && rate > 1000) {
+        const payload = {
+          rate,
+          diff: Number(usd?.Diff || 0),
+          date: String(usd?.Date || todayIso()),
+          source: 'CBU' as const,
+          updatedAt: new Date().toISOString(),
+        };
+        saveCache(payload);
+        return res.json({ pair: 'USD/UZS', ...payload });
+      }
+    }
+  } catch {
+    // fall through to ER-API
+  }
+
+  try {
+    const erRes = await fetch('https://open.er-api.com/v6/latest/USD', { signal: AbortSignal.timeout(4500) });
+    if (erRes.ok) {
+      const data = (await erRes.json()) as { rates?: { UZS?: number }; time_last_update_utc?: string };
+      const rate = Number(data?.rates?.UZS || 0);
+      if (Number.isFinite(rate) && rate > 1000) {
+        const payload = {
+          rate: Math.round(rate * 100) / 100,
+          diff: 0,
+          date: todayIso(),
+          source: 'ER-API' as const,
+          updatedAt: new Date().toISOString(),
+        };
+        saveCache(payload);
+        return res.json({ pair: 'USD/UZS', ...payload });
+      }
+    }
+  } catch {
+    // fall through to cached value
+  }
+
+  if (dbCached) {
+    fxMemCache = { ...dbCached, ts: Date.now() };
+    return res.json({ pair: 'USD/UZS', ...dbCached });
+  }
+
+  return res.json({
+    pair: 'USD/UZS',
+    rate: 12850,
+    diff: 0,
+    date: todayIso(),
+    source: 'fallback',
+    updatedAt: new Date().toISOString(),
+  });
+});
 
 app.get('/api/nav/badges', requireAuth, (req, res) => {
   const { user } = getReqUser(req);

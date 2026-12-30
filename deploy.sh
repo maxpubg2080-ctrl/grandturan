@@ -15,9 +15,9 @@ mkdir -p /root/bk
 [ -f .env ] && cp .env "/root/bk/.env.$SANA"
 
 echo "2/6  GitHub'dan oxirgi kodni olish..."
-if [ -n "$(git status --porcelain server.ts src/ ubot.py bridge.py ulash.sh 2>/dev/null || true)" ]; then
+if [ -n "$(git status --porcelain server.ts src/ ubot.py bridge.py ulash.sh package.json package-lock.json 2>/dev/null || true)" ]; then
   echo "  Lokal o'zgarishlar stash qilinmoqda..."
-  git stash push -m "auto-deploy-$SANA" -- server.ts src/ ubot.py bridge.py ulash.sh || true
+  git stash push -m "auto-deploy-$SANA" -- server.ts src/ ubot.py bridge.py ulash.sh package.json package-lock.json || true
 fi
 git pull --ff-only origin main
 echo "  Oxirgi commit: $(git log -1 --oneline)"

@@ -1,15 +1,30 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, Columns3, Copy, FileSpreadsheet, FileText, List, Pencil, Plus, Trash2 } from 'lucide-react';
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+  Copy,
+  FileSpreadsheet,
+  FileText,
+  Info,
+  List,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import { useApp } from '../lib/context';
 import { EmptyState, Modal, SegmentedTabs, StageText } from '../components/UI';
 import { fmtDate, fmtMoney } from '../shared/i18n-core';
 import { adjacentStage, PIPELINE_STAGES, summarizePipeline } from '../shared/pipeline';
+import { computeDealsSummary, convertDealAmount } from '../shared/fx';
 
 interface DealRow {
   id: number;
   mijoz_id: number | null;
   mijoz_nom: string;
   mijoz_tg: string;
+  mijoz_tel?: string;
   tur: string;
   yonalish: string;
   odam: number;
@@ -18,6 +33,7 @@ interface DealRow {
   valyuta: string;
   tolangan: number;
   qarz: number;
+  qarz_muddat?: string;
   foyda: number;
   bosqich: string;
   muddat: string;
@@ -44,11 +60,29 @@ function formatCurrencyTotals(totals: Record<string, number>): string {
   return entries.map(([cur, val]) => fmtMoney(val, cur)).join(' · ');
 }
 
+function defaultMonthStart(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}-01`;
+}
+
+function todayLocalIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path: string) => void; initialQuery?: string }) {
   const { t, apiFetch, showToast, readOnly, locale } = useApp();
   const [deals, setDeals] = useState<DealRow[]>([]);
   const [clients, setClients] = useState<ClientOpt[]>([]);
+  const [fxRate, setFxRate] = useState<number>(0);
   const [stage, setStage] = useState('all');
+  const [fromDate, setFromDate] = useState(() => defaultMonthStart());
+  const [toDate, setToDate] = useState(() => todayLocalIso());
   const [viewMode, setViewMode] = useState<'list' | 'kanban'>(() => {
     try {
       return localStorage.getItem('gt_deals_view') === 'kanban' ? 'kanban' : 'list';
@@ -62,6 +96,8 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const [loading, setLoading] = useState(true);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<DealRow | null>(null);
+  const [debtDeal, setDebtDeal] = useState<DealRow | null>(null);
+  const [debtForm, setDebtForm] = useState({ tolangan: '', qarz_muddat: '', tur: 'naqd' });
   const [proposalDeal, setProposalDeal] = useState<DealRow | null>(null);
   const [propLang, setPropLang] = useState(locale);
   const [propTerms, setPropTerms] = useState('');
@@ -69,6 +105,19 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   useEffect(() => {
     setQuery(initialQuery);
   }, [initialQuery]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/fx/usd-uzs')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { rate?: number } | null) => {
+        if (active && d?.rate && d.rate > 0) setFxRate(Number(d.rate));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const changeViewMode = (mode: 'list' | 'kanban') => {
     setViewMode(mode);
@@ -83,25 +132,34 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   };
 
   const pipelineSummary = useMemo(() => summarizePipeline(deals), [deals]);
+  const summary = useMemo(() => computeDealsSummary(deals), [deals]);
+  const unpaidDeals = useMemo(() => deals.filter((d) => Number(d.qarz || 0) > 0), [deals]);
 
   const [form, setForm] = useState({
     mijoz_id: '',
-    tur: 'avia',
+    tur: 'viza',
     yonalish: '',
     odam: '1',
     xarajat: '',
     summa: '',
     valyuta: 'USD',
-    bosqich: 'yangi',
-    muddat: new Date().toISOString().slice(0, 10),
+    bosqich: 'yopildi',
+    muddat: todayLocalIso(),
     mijoz_tg: '',
+    tolangan: '',
+    qarz_muddat: '',
   });
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const qs = new URLSearchParams();
+      qs.set('stage', stage);
+      qs.set('q', query);
+      if (fromDate) qs.set('from', fromDate);
+      if (toDate) qs.set('to', toDate);
       const [d, c] = await Promise.all([
-        apiFetch<DealRow[]>(`/api/deals?stage=${encodeURIComponent(stage)}&q=${encodeURIComponent(query)}`),
+        apiFetch<DealRow[]>(`/api/deals?${qs.toString()}`),
         apiFetch<ClientOpt[]>('/api/clients'),
       ]);
       setDeals(d);
@@ -111,7 +169,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, stage, query]);
+  }, [apiFetch, stage, query, fromDate, toDate]);
 
   useEffect(() => {
     load();
@@ -120,16 +178,18 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const openCreate = () => {
     setEditing(null);
     setForm({
-      mijoz_id: clients[0]?.id ? String(clients[0].id) : '',
-      tur: 'avia',
+      mijoz_id: '',
+      tur: 'viza',
       yonalish: '',
       odam: '1',
       xarajat: '',
       summa: '',
       valyuta: 'USD',
-      bosqich: 'yangi',
-      muddat: new Date().toISOString().slice(0, 10),
+      bosqich: 'yopildi',
+      muddat: todayLocalIso(),
       mijoz_tg: '',
+      tolangan: '',
+      qarz_muddat: '',
     });
     setModalOpen(true);
   };
@@ -147,8 +207,19 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
       bosqich: d.bosqich,
       muddat: d.muddat || '',
       mijoz_tg: d.mijoz_tg || '',
+      tolangan: String(d.tolangan ?? d.summa ?? 0),
+      qarz_muddat: d.qarz_muddat || '',
     });
     setModalOpen(true);
+  };
+
+  const openDebtModal = (d: DealRow) => {
+    setDebtDeal(d);
+    setDebtForm({
+      tolangan: String(d.tolangan ?? 0),
+      qarz_muddat: d.qarz_muddat || '',
+      tur: 'naqd',
+    });
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -157,9 +228,10 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
       const payload = {
         ...form,
         mijoz_id: form.mijoz_id ? Number(form.mijoz_id) : null,
-        odam: Number(form.odam || 1),
-        xarajat: Number(form.xarajat || 0),
-        summa: Number(form.summa || 0),
+        odam: Math.max(1, Number(form.odam || 1)),
+        xarajat: Math.max(0, Number(form.xarajat || 0)),
+        summa: Math.max(0, Number(form.summa || 0)),
+        tolangan: form.tolangan !== '' ? Math.max(0, Number(form.tolangan)) : undefined,
       };
       if (editing) {
         await apiFetch(`/api/deals/${editing.id}`, { method: 'PUT', body: JSON.stringify(payload) });
@@ -169,6 +241,26 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
         showToast(t('common.created'));
       }
       setModalOpen(false);
+      load();
+    } catch (err) {
+      showToast(err instanceof Error ? t(err.message) : t('errors.server'));
+    }
+  };
+
+  const handleSaveDebt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!debtDeal) return;
+    try {
+      await apiFetch(`/api/deals/${debtDeal.id}/debt`, {
+        method: 'POST',
+        body: JSON.stringify({
+          tolangan: Math.max(0, Number(debtForm.tolangan || 0)),
+          qarz_muddat: debtForm.qarz_muddat,
+          tur: debtForm.tur,
+        }),
+      });
+      showToast(t('common.updated'));
+      setDebtDeal(null);
       load();
     } catch (err) {
       showToast(err instanceof Error ? t(err.message) : t('errors.server'));
@@ -201,9 +293,160 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
     showToast(t('deals.portal_copied'));
   };
 
+  const kpiProfitMain = formatCurrencyTotals(summary.profitByCurrency);
+  const kpiBruttoMain = formatCurrencyTotals(summary.bruttoByCurrency);
+  const usdProfitOnly = summary.profitByCurrency.USD || 0;
+  const usdBruttoOnly = summary.bruttoByCurrency.USD || 0;
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      {/* Top date range & actions toolbar */}
+      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-3">
+        <div className="flex flex-wrap items-end gap-2.5">
+          <label className="block">
+            <span className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">{t('deals.from')}</span>
+            <input
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              className="gt-input px-2.5 py-1.5 text-xs font-mono-num"
+            />
+          </label>
+          <label className="block">
+            <span className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">{t('deals.to')}</span>
+            <input
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              className="gt-input px-2.5 py-1.5 text-xs font-mono-num"
+            />
+          </label>
+          {(fromDate || toDate) && (
+            <button
+              type="button"
+              onClick={() => {
+                setFromDate('');
+                setToDate('');
+              }}
+              className="gt-btn-secondary px-2.5 py-1.5 text-xs cursor-pointer"
+            >
+              {t('deals.all_dates')}
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('common.search')}
+            aria-label={t('common.search')}
+            className="gt-input px-3 py-1.5 text-xs w-44 sm:w-52"
+          />
+          <a href="/api/export/deals.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap">
+            <FileSpreadsheet size={14} /> Excel
+          </a>
+          <button
+            type="button"
+            disabled={readOnly}
+            onClick={openCreate}
+            className="gt-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap cursor-pointer"
+          >
+            <Plus size={14} /> {t('deals.new')}
+          </button>
+        </div>
+      </div>
+
+      {/* 4 KPI Summary Cards (matching reference layout) */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="gt-card px-5 py-4">
+          <div className="text-[28px] leading-tight font-bold font-mono-num text-[var(--text)]">{summary.count}</div>
+          <div className="mt-1 text-xs font-medium text-[var(--text-muted)]">{t('deals.kpi_deals')}</div>
+        </div>
+        <div className="gt-card px-5 py-4">
+          <div
+            className={`text-[28px] leading-tight font-bold font-mono-num ${
+              usdProfitOnly < 0 ? 'text-[var(--danger)]' : 'text-[var(--text)]'
+            }`}
+          >
+            {kpiProfitMain}
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <span className="font-medium">{t('deals.kpi_profit')}</span>
+            {fxRate > 0 && usdProfitOnly !== 0 && (
+              <span className="font-mono-num text-[11px] truncate">{convertDealAmount(usdProfitOnly, 'USD', fxRate)}</span>
+            )}
+          </div>
+        </div>
+        <div className="gt-card px-5 py-4">
+          <div className="text-[28px] leading-tight font-bold font-mono-num text-[var(--text)]">{kpiBruttoMain}</div>
+          <div className="mt-1 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <span className="font-medium">{t('deals.kpi_brutto')}</span>
+            {fxRate > 0 && usdBruttoOnly !== 0 && (
+              <span className="font-mono-num text-[11px] truncate">{convertDealAmount(usdBruttoOnly, 'USD', fxRate)}</span>
+            )}
+          </div>
+        </div>
+        <div className="gt-card px-5 py-4">
+          <div className="text-[28px] leading-tight font-bold font-mono-num text-[var(--text)]">{summary.passengers}</div>
+          <div className="mt-1 text-xs font-medium text-[var(--text-muted)]">{t('deals.kpi_pax')}</div>
+        </div>
+      </div>
+
+      {/* Unpaid Debts Banner / Panel */}
+      <div className="gt-card px-4 py-3.5 space-y-2.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+            {unpaidDeals.length > 0 ? (
+              <AlertCircle size={15} className="text-[var(--danger)] shrink-0" />
+            ) : (
+              <Info size={15} className="shrink-0" />
+            )}
+            <span className="font-medium text-[var(--text-secondary)]">
+              {unpaidDeals.length > 0
+                ? `${unpaidDeals.length} ${t('deals.pipeline_count')} · ${formatCurrencyTotals(summary.debtByCurrency)}`
+                : t('deals.unpaid_empty')}
+            </span>
+          </div>
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] whitespace-nowrap shrink-0">
+            {t('deals.unpaid_title')}
+          </span>
+        </div>
+
+        {unpaidDeals.length > 0 && (
+          <div className="divide-y divide-[var(--border)] border-t border-[var(--border)] pt-1">
+            {unpaidDeals.slice(0, 6).map((d) => (
+              <div key={d.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono-num text-[var(--text-muted)]">#{d.id}</span>
+                  <span className="font-semibold text-[var(--text)] truncate">{d.mijoz_tg || d.mijoz_nom || '—'}</span>
+                  {d.mijoz_tel && <span className="font-mono-num text-[var(--text-muted)]">{d.mijoz_tel}</span>}
+                  <span className="text-[var(--text-muted)] truncate hidden sm:inline">· {d.yonalish}</span>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  {d.qarz_muddat && (
+                    <span className="font-mono-num text-[11px] text-[var(--text-muted)]">{d.qarz_muddat}</span>
+                  )}
+                  <span className="font-mono-num font-bold text-[var(--danger)]">{fmtMoney(d.qarz, d.valyuta)}</span>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => openDebtModal(d)}
+                      className="gt-btn-secondary px-2.5 py-1 text-[11px] cursor-pointer"
+                    >
+                      {t('deals.debt_modal_title')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* View mode & stage tabs */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] p-0.5 shrink-0">
             <button
@@ -249,31 +492,16 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
             </div>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('common.search')}
-            aria-label={t('common.search')}
-            className="gt-input px-3 py-1.5 text-xs w-44 sm:w-52"
-          />
-          <a href="/api/export/deals.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap">
-            <FileSpreadsheet size={14} /> Excel
-          </a>
-          <button type="button" disabled={readOnly} onClick={openCreate} className="gt-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap cursor-pointer">
-            <Plus size={14} /> {t('deals.new')}
-          </button>
-        </div>
       </div>
 
+      {/* Main Content: Empty / Kanban / Spacious Table */}
       {!loading && deals.length === 0 ? (
         <EmptyState title={t('dash.no_deals')} actionLabel={t('deals.new')} onAction={openCreate} />
       ) : viewMode === 'kanban' ? (
         <div className="overflow-x-auto pb-2">
           <div className="grid grid-cols-5 gap-3 min-w-[980px]">
             {PIPELINE_STAGES.map((st) => {
-              const summary = pipelineSummary.stages.find((s) => s.stage === st);
+              const stSummary = pipelineSummary.stages.find((s) => s.stage === st);
               const colDeals = deals.filter((d) => d.bosqich === st);
               const isDropTarget = dragOverStage === st;
               return (
@@ -304,7 +532,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                       {t(`deals.stage.${st}`)}
                     </div>
                     <div className="mt-0.5 text-[11px] font-mono-num text-[var(--text-muted)]">
-                      {summary?.count || 0} {t('deals.pipeline_count')} · {formatCurrencyTotals(summary?.totalsByCurrency || {})}
+                      {stSummary?.count || 0} {t('deals.pipeline_count')} · {formatCurrencyTotals(stSummary?.totalsByCurrency || {})}
                     </div>
                   </div>
                   <div className="space-y-2 flex-1">
@@ -331,7 +559,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                                 onClick={() => onNavigate(`/savdolar/${d.id}`)}
                                 className="text-xs font-semibold text-[var(--text)] hover:text-[var(--accent)] text-left leading-snug cursor-pointer truncate"
                               >
-                                {d.mijoz_nom || d.mijoz_tg || `#${d.id}`}
+                                {d.mijoz_tg || d.mijoz_nom || `#${d.id}`}
                               </button>
                               <span className="font-mono-num text-[10px] text-[var(--text-muted)] shrink-0">#{d.id}</span>
                             </div>
@@ -384,75 +612,222 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
           <div className="overflow-x-auto">
             <table className="w-full gt-table">
               <thead>
-                <tr>
+                <tr className="uppercase text-[11px] tracking-wider">
                   <th>{t('common.date')}</th>
+                  <th>{t('deals.col_seller')}</th>
+                  <th>{t('deals.col_service')}</th>
                   <th>{t('deals.client')}</th>
-                  <th>{t('deals.route')}</th>
-                  <th className="text-right">{t('deals.pax')}</th>
                   <th className="text-right">{t('deals.netto')}</th>
                   <th className="text-right">{t('deals.brutto')}</th>
-                  <th className="text-right">{t('deals.debt')}</th>
                   <th className="text-right">{t('deals.profit')}</th>
-                  <th>{t('deals.stage')}</th>
                   <th className="text-right">{t('common.actions')}</th>
                 </tr>
               </thead>
               <tbody>
-                {deals.map((d) => (
-                  <tr key={d.id}>
-                    <td className="font-mono-num text-xs text-[var(--text-muted)] whitespace-nowrap">{fmtDate(d.muddat)}</td>
-                    <td className="truncate max-w-[150px]">
-                      <button type="button" onClick={() => onNavigate(`/savdolar/${d.id}`)} className="text-[var(--text)] font-medium hover:text-[var(--accent)] cursor-pointer text-left">
-                        {d.mijoz_nom || d.mijoz_tg || `#${d.id}`}
-                      </button>
-                    </td>
-                    <td className="truncate max-w-[200px]">
-                      <div className="text-[var(--text)]">{d.yonalish}</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">{t(`deals.type.${d.tur}`)} · {d.masul_nom || '—'}</div>
-                    </td>
-                    <td className="text-right font-mono-num">{d.odam}</td>
-                    <td className="text-right font-mono-num text-[var(--text-muted)] whitespace-nowrap">{fmtMoney(d.xarajat, d.valyuta)}</td>
-                    <td className="text-right font-mono-num whitespace-nowrap">{fmtMoney(d.summa, d.valyuta)}</td>
-                    <td className={`text-right font-mono-num whitespace-nowrap ${d.qarz > 0 ? 'text-[var(--danger)] font-semibold' : 'text-[var(--text-muted)]'}`}>
-                      {d.qarz > 0 ? fmtMoney(d.qarz, d.valyuta) : '—'}
-                    </td>
-                    <td className="text-right font-mono-num text-[var(--success)] font-medium whitespace-nowrap">{fmtMoney(d.foyda, d.valyuta)}</td>
-                    <td>
-                      <select
-                        aria-label={`${t('deals.stage')} #${d.id}`}
-                        disabled={readOnly}
-                        value={d.bosqich}
-                        onChange={(e) => handleStageChange(d, e.target.value)}
-                        className="gt-input text-xs py-1 px-2"
+                {deals.map((d) => {
+                  const clientPrimary = d.mijoz_tg || d.mijoz_nom || `#${d.id}`;
+                  const serviceLabel = t(`deals.type.${d.tur}`);
+                  return (
+                    <tr
+                      key={d.id}
+                      onClick={() => !readOnly && openDebtModal(d)}
+                      className={!readOnly ? 'cursor-pointer' : undefined}
+                    >
+                      <td className="font-mono-num text-xs text-[var(--text-muted)] whitespace-nowrap">
+                        {d.muddat || fmtDate(d.muddat)}
+                      </td>
+                      <td className="font-semibold text-[var(--text)] whitespace-nowrap max-w-[180px] truncate">
+                        {d.masul_nom || '—'}
+                      </td>
+                      <td className="max-w-[260px]">
+                        <div className="text-[var(--text)] truncate">
+                          <span className="text-[var(--text-muted)]">{serviceLabel}</span>
+                          {d.yonalish ? ` · ${d.yonalish}` : ''}
+                        </div>
+                        {d.qarz > 0 && (
+                          <div className="text-[11px] font-mono-num text-[var(--danger)] font-medium mt-0.5">
+                            {t('deals.debt')}: {fmtMoney(d.qarz, d.valyuta)}
+                            {d.qarz_muddat ? ` (${d.qarz_muddat})` : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td className="max-w-[190px]">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNavigate(`/savdolar/${d.id}`);
+                          }}
+                          className="text-[var(--text)] font-medium hover:text-[var(--accent)] cursor-pointer text-left block truncate max-w-full"
+                        >
+                          {clientPrimary}
+                        </button>
+                        {d.mijoz_tel && (
+                          <div className="text-[11px] font-mono-num text-[var(--text-muted)] leading-tight">
+                            {d.mijoz_tel}
+                          </div>
+                        )}
+                      </td>
+                      <td className="text-right font-mono-num text-[var(--text-secondary)] whitespace-nowrap">
+                        {fmtMoney(d.xarajat, d.valyuta)}
+                      </td>
+                      <td className="text-right font-mono-num text-[var(--text)] whitespace-nowrap">
+                        {fmtMoney(d.summa, d.valyuta)}
+                      </td>
+                      <td
+                        className={`text-right font-mono-num font-bold whitespace-nowrap ${
+                          d.foyda < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
+                        }`}
                       >
-                        {['yangi', 'jarayonda', 'taklif', 'yopildi', 'sotilmadi'].map((st) => (
-                          <option key={st} value={st}>{t(`deals.stage.${st}`)}</option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      <div className="flex items-center justify-end gap-1">
-                        <button type="button" onClick={() => setProposalDeal(d)} title={t('deals.pdf')} aria-label={`${t('deals.pdf')} #${d.id}`} className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer">
-                          <FileText size={15} />
-                        </button>
-                        <button type="button" onClick={() => copyPortalLink(d.portal_token)} title={t('deals.portal')} aria-label={`${t('deals.portal')} #${d.id}`} className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer">
-                          <Copy size={15} />
-                        </button>
-                        <button type="button" disabled={readOnly} onClick={() => openEdit(d)} title={t('common.edit')} aria-label={`${t('common.edit')} #${d.id}`} className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer">
-                          <Pencil size={15} />
-                        </button>
-                        <button type="button" disabled={readOnly} onClick={() => handleDelete(d)} title={t('common.delete')} aria-label={`${t('common.delete')} #${d.id}`} className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--danger)] cursor-pointer">
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                        {fmtMoney(d.foyda, d.valyuta)}
+                      </td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setProposalDeal(d)}
+                            title={t('deals.pdf')}
+                            aria-label={`${t('deals.pdf')} #${d.id}`}
+                            className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
+                          >
+                            <FileText size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => copyPortalLink(d.portal_token)}
+                            title={t('deals.portal')}
+                            aria-label={`${t('deals.portal')} #${d.id}`}
+                            className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
+                          >
+                            <Copy size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={readOnly}
+                            onClick={() => openEdit(d)}
+                            title={t('common.edit')}
+                            aria-label={`${t('common.edit')} #${d.id}`}
+                            className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={readOnly}
+                            onClick={() => handleDelete(d)}
+                            title={t('common.delete')}
+                            aria-label={`${t('common.delete')} #${d.id}`}
+                            className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--danger)] cursor-pointer"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         </div>
       )}
+
+      {/* Payment / Debt Modal (opened by clicking any deal row) */}
+      <Modal open={Boolean(debtDeal)} title={t('deals.debt_modal_title')} onClose={() => setDebtDeal(null)}>
+        {debtDeal && (
+          <form onSubmit={handleSaveDebt} className="space-y-4">
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-xs space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--text)]">
+                  #{debtDeal.id} · {t(`deals.type.${debtDeal.tur}`)} · {debtDeal.yonalish}
+                </span>
+                <StageText stage={debtDeal.bosqich} label={t(`deals.stage.${debtDeal.bosqich}`)} />
+              </div>
+              <div className="text-[var(--text-muted)]">
+                {debtDeal.mijoz_tg || debtDeal.mijoz_nom || '—'}
+                {debtDeal.mijoz_tel ? ` · ${debtDeal.mijoz_tel}` : ''}
+              </div>
+              <div className="flex items-center justify-between font-mono-num pt-1 border-t border-[var(--border)]">
+                <span>
+                  {t('deals.brutto')}: <strong className="text-[var(--text)]">{fmtMoney(debtDeal.summa, debtDeal.valyuta)}</strong>
+                </span>
+                <span>
+                  {t('deals.profit')}: <strong className="text-[var(--success)]">{fmtMoney(debtDeal.foyda, debtDeal.valyuta)}</strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  {t('deals.paid')} ({debtDeal.valyuta})
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={Math.max(0, debtDeal.summa)}
+                  step="any"
+                  required
+                  value={debtForm.tolangan}
+                  onChange={(e) => setDebtForm({ ...debtForm, tolangan: e.target.value })}
+                  className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.debt_due')}</label>
+                <input
+                  type="date"
+                  value={debtForm.qarz_muddat}
+                  onChange={(e) => setDebtForm({ ...debtForm, qarz_muddat: e.target.value })}
+                  className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[var(--text-muted)]">
+                {t('deals.remaining_debt')}:{' '}
+                <strong
+                  className={`font-mono-num ${
+                    Math.max(0, debtDeal.summa - Number(debtForm.tolangan || 0)) > 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
+                  }`}
+                >
+                  {fmtMoney(Math.max(0, debtDeal.summa - Number(debtForm.tolangan || 0)), debtDeal.valyuta)}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setDebtForm({ ...debtForm, tolangan: String(debtDeal.summa), qarz_muddat: '' })}
+                className="text-[var(--accent)] hover:underline font-medium cursor-pointer"
+              >
+                {t('deals.paid_full')}
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between pt-3 border-t border-[var(--border)]">
+              <button
+                type="button"
+                onClick={() => {
+                  const current = debtDeal;
+                  setDebtDeal(null);
+                  openEdit(current);
+                }}
+                className="gt-btn-secondary px-3 py-1.5 text-xs cursor-pointer"
+              >
+                {t('common.edit')}
+              </button>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setDebtDeal(null)} className="gt-btn-secondary px-3.5 py-1.5 text-xs cursor-pointer">
+                  {t('common.cancel')}
+                </button>
+                <button type="submit" className="gt-btn-primary px-4 py-1.5 text-xs cursor-pointer">
+                  {t('deals.debt_save')}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       {/* Create / Edit Modal */}
       <Modal open={modalOpen} title={editing ? t('deals.edit') : t('deals.new')} onClose={() => setModalOpen(false)}>
@@ -462,60 +837,142 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.client')}</label>
               <select className="gt-input w-full px-3 py-2 text-sm" value={form.mijoz_id} onChange={(e) => setForm({ ...form, mijoz_id: e.target.value })}>
                 <option value="">—</option>
-                {clients.map((c) => <option key={c.id} value={c.id}>{c.ism}</option>)}
+                {clients.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.ism}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.type')}</label>
               <select className="gt-input w-full px-3 py-2 text-sm" value={form.tur} onChange={(e) => setForm({ ...form, tur: e.target.value })}>
-                {['avia', 'tur', 'viza', 'transfer', 'mehmonxona'].map((ty) => <option key={ty} value={ty}>{t(`deals.type.${ty}`)}</option>)}
+                {['viza', 'avia', 'tur', 'transfer', 'mehmonxona'].map((ty) => (
+                  <option key={ty} value={ty}>
+                    {t(`deals.type.${ty}`)}
+                  </option>
+                ))}
               </select>
             </div>
           </div>
-          <div>
-            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.route')}</label>
-            <input required className="gt-input w-full px-3 py-2 text-sm" value={form.yonalish} onChange={(e) => setForm({ ...form, yonalish: e.target.value })} placeholder={t('deals.route')} />
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.route')}</label>
+              <input
+                required
+                className="gt-input w-full px-3 py-2 text-sm"
+                value={form.yonalish}
+                onChange={(e) => setForm({ ...form, yonalish: e.target.value })}
+                placeholder="1ta saudia visa brutto"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">Telegram @username</label>
+              <input
+                className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+                value={form.mijoz_tg}
+                onChange={(e) => setForm({ ...form, mijoz_tg: e.target.value })}
+                placeholder={t('deals.client_tg_placeholder')}
+              />
+            </div>
           </div>
+
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.pax')}</label>
-              <input type="number" min={1} className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={form.odam} onChange={(e) => setForm({ ...form, odam: e.target.value })} />
+              <input
+                type="number"
+                min={1}
+                className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+                value={form.odam}
+                onChange={(e) => setForm({ ...form, odam: e.target.value })}
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.netto')}</label>
-              <input type="number" required className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={form.xarajat} onChange={(e) => setForm({ ...form, xarajat: e.target.value })} />
+              <input
+                type="number"
+                min={0}
+                step="any"
+                required
+                className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+                value={form.xarajat}
+                onChange={(e) => setForm({ ...form, xarajat: e.target.value })}
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.brutto')}</label>
-              <input type="number" required className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={form.summa} onChange={(e) => setForm({ ...form, summa: e.target.value })} />
+              <input
+                type="number"
+                min={0}
+                step="any"
+                required
+                className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+                value={form.summa}
+                onChange={(e) => setForm({ ...form, summa: e.target.value })}
+              />
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('common.currency')}</label>
-              <select className="gt-input w-full px-3 py-2 text-sm" value={form.valyuta} onChange={(e) => setForm({ ...form, valyuta: e.target.value })}>
+              <select
+                className="gt-input w-full px-3 py-2 text-sm"
+                value={form.valyuta}
+                onChange={(e) => setForm({ ...form, valyuta: e.target.value })}
+              >
                 <option value="USD">USD</option>
                 <option value="UZS">UZS</option>
               </select>
             </div>
           </div>
+
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.stage')}</label>
-              <select className="gt-input w-full px-3 py-2 text-sm" value={form.bosqich} onChange={(e) => setForm({ ...form, bosqich: e.target.value })}>
-                {['yangi', 'jarayonda', 'taklif', 'yopildi', 'sotilmadi'].map((st) => <option key={st} value={st}>{t(`deals.stage.${st}`)}</option>)}
+              <select
+                className="gt-input w-full px-3 py-2 text-sm"
+                value={form.bosqich}
+                onChange={(e) => setForm({ ...form, bosqich: e.target.value })}
+              >
+                {['yangi', 'jarayonda', 'taklif', 'yopildi', 'sotilmadi'].map((st) => (
+                  <option key={st} value={st}>
+                    {t(`deals.stage.${st}`)}
+                  </option>
+                ))}
               </select>
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.deadline')}</label>
-              <input type="date" className="gt-input w-full px-3 py-2 text-sm font-mono-num" value={form.muddat} onChange={(e) => setForm({ ...form, muddat: e.target.value })} />
+              <input
+                type="date"
+                className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+                value={form.muddat}
+                onChange={(e) => setForm({ ...form, muddat: e.target.value })}
+              />
             </div>
           </div>
-          <div className="flex items-center justify-between pt-3 border-t border-[var(--border)]">
-            <span className="text-xs text-[var(--text-muted)]">
-              {t('deals.profit')}: <span className="font-mono-num font-semibold text-[var(--success)]">{fmtMoney(Number(form.summa || 0) - Number(form.xarajat || 0), form.valyuta)}</span>
-            </span>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--border)]">
+            <div className="text-xs text-[var(--text-muted)] space-y-0.5">
+              <div>
+                {t('deals.profit')}:{' '}
+                <span className="font-mono-num font-semibold text-[var(--success)]">
+                  {fmtMoney(Number(form.summa || 0) - Number(form.xarajat || 0), form.valyuta)}
+                </span>
+              </div>
+              {fxRate > 0 && Number(form.summa || 0) > 0 && (
+                <div className="font-mono-num text-[11px]">
+                  {t('deals.amount_hint')}: {convertDealAmount(Number(form.summa || 0), form.valyuta, fxRate)}
+                </div>
+              )}
+            </div>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => setModalOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">{t('common.cancel')}</button>
-              <button type="submit" className="gt-btn-primary px-4 py-2 text-xs cursor-pointer">{t('common.save')}</button>
+              <button type="button" onClick={() => setModalOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                {t('common.cancel')}
+              </button>
+              <button type="submit" className="gt-btn-primary px-4 py-2 text-xs cursor-pointer">
+                {t('common.save')}
+              </button>
             </div>
           </div>
         </form>
@@ -526,12 +983,18 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
         {proposalDeal && (
           <div className="space-y-4">
             <div className="text-sm text-[var(--text-secondary)] flex items-center justify-between">
-              <span>{proposalDeal.yonalish} · {fmtMoney(proposalDeal.summa, proposalDeal.valyuta)}</span>
+              <span>
+                {proposalDeal.yonalish} · {fmtMoney(proposalDeal.summa, proposalDeal.valyuta)}
+              </span>
               <StageText stage={proposalDeal.bosqich} label={t(`deals.stage.${proposalDeal.bosqich}`)} />
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('proposal.doc_lang')}</label>
-              <select className="gt-input w-full px-3 py-2 text-sm" value={propLang} onChange={(e) => setPropLang(e.target.value as 'uz' | 'ru' | 'en')}>
+              <select
+                className="gt-input w-full px-3 py-2 text-sm"
+                value={propLang}
+                onChange={(e) => setPropLang(e.target.value as 'uz' | 'ru' | 'en')}
+              >
                 <option value="uz">O‘zbek (UZ)</option>
                 <option value="ru">Русский (RU)</option>
                 <option value="en">English (EN)</option>
@@ -539,10 +1002,17 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
             </div>
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('proposal.terms')}</label>
-              <textarea rows={3} className="gt-input w-full px-3 py-2 text-sm" value={propTerms} onChange={(e) => setPropTerms(e.target.value)} />
+              <textarea
+                rows={3}
+                className="gt-input w-full px-3 py-2 text-sm"
+                value={propTerms}
+                onChange={(e) => setPropTerms(e.target.value)}
+              />
             </div>
             <div className="flex items-center justify-end gap-2">
-              <button type="button" onClick={() => setProposalDeal(null)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">{t('common.close')}</button>
+              <button type="button" onClick={() => setProposalDeal(null)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                {t('common.close')}
+              </button>
               <a
                 href={`/api/deals/${proposalDeal.id}/pdf?til=${propLang}&shartlar=${encodeURIComponent(propTerms)}`}
                 target="_blank"

@@ -6,6 +6,7 @@ import { contrastTextFor, deriveAccentVars, isValidHex, resolveThemeMode } from 
 import { fmtDate, fmtMoney, resolveLocale, translateFromDicts } from './i18n-core';
 import { scopeSql, personalChatScope, isChatOwnedByUser, normalizePhoneLast9, canAccessRoute } from './scope';
 import { adjacentStage, summarizePipeline } from './pipeline';
+import { computeDealsSummary, fmtRateNumber, fmtUsdFromUzs, fmtUzsFromUsd } from './fx';
 
 test('parser handles standard 6-line Telegram accounting note', () => {
   const ref = new Date('2026-12-18T10:00:00Z');
@@ -206,4 +207,58 @@ test('bot route is owner-only while support route is available to all roles', ()
   assert.equal(canAccessRoute('ega', 'support'), true);
   assert.equal(canAccessRoute('boshliq', 'support'), true);
   assert.equal(canAccessRoute('xodim', 'support'), true);
+});
+
+test('parser and formatter handle labeled Saudia visa format with brutto/netto, @username, and phone', () => {
+  const ref = new Date('2026-12-29T10:00:00Z');
+  const note = `1ta saudia visa\nbrutto 115$\nnetto 108$\n\n@Biletchi_Amaki\n+998507000500`;
+  const res = parseAccountingNote(note, ref);
+  assert.ok(res);
+  assert.equal(res.tur, 'viza');
+  assert.equal(res.yonalish, '1ta saudia visa');
+  assert.equal(res.sana, '2026-12-29');
+  assert.equal(res.odam, 1);
+  assert.equal(res.netto, 108);
+  assert.equal(res.brutto, 115);
+  assert.equal(res.foyda, 7);
+  assert.equal(res.valyuta, 'USD');
+  assert.equal(res.mijoz_tg, '@Biletchi_Amaki');
+  assert.equal(res.mijoz_tel, '+998507000500');
+
+  const card = formatDealCard('uz', {
+    id: 491,
+    sana: res.sana,
+    tur: res.tur,
+    yonalish: `${res.yonalish} brutto`,
+    odam: res.odam,
+    netto: res.netto,
+    brutto: res.brutto,
+    foyda: res.foyda,
+    valyuta: res.valyuta,
+    mijoz_tg: res.mijoz_tg,
+    mijoz_tel: res.mijoz_tel,
+    today_count: 1,
+  });
+  assert.ok(card.includes('✅ #491 saqlandi (2026-12-29)'));
+  assert.ok(card.includes('Viza · 1ta saudia visa brutto'));
+  assert.ok(card.includes('1 kishi · Netto $108 · Brutto $115'));
+  assert.ok(card.includes('Foyda: $7'));
+  assert.ok(card.includes('Mijoz: @Biletchi_Amaki · +998507000500'));
+});
+
+test('fx helpers format USD/UZS conversions and summarize deals KPIs accurately', () => {
+  assert.equal(fmtRateNumber(12850.4), '12 850');
+  assert.equal(fmtUzsFromUsd(100, 12850), "1 285 000 so'm");
+  assert.equal(fmtUsdFromUzs(1_285_000, 12850), '$100');
+
+  const sum = computeDealsSummary([
+    { odam: 1, xarajat: 108, summa: 115, valyuta: 'USD', qarz: 0 },
+    { odam: 2, xarajat: 216, summa: 230, valyuta: 'USD', qarz: 30 },
+  ]);
+  assert.equal(sum.count, 2);
+  assert.equal(sum.passengers, 3);
+  assert.equal(sum.profitByCurrency.USD, 21);
+  assert.equal(sum.bruttoByCurrency.USD, 345);
+  assert.equal(sum.unpaidCount, 1);
+  assert.equal(sum.debtByCurrency.USD, 30);
 });

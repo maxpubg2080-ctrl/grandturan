@@ -37,6 +37,7 @@ import { canAccessRoute } from '../shared/scope';
 import { BrandMark } from './UI';
 import { LanguageSwitcher, NotificationsBell, ThemeModeAndPalette } from './ThemeToolbar';
 import { AiChatWidget } from './AiChatWidget';
+import { FxRateBadge } from './FxRateBadge';
 
 export type NavKey =
   | 'dashboard'
@@ -344,6 +345,7 @@ export function Layout({
               </button>
             )}
 
+            <FxRateBadge />
             <NotificationsBell onNavigate={onNavigate} />
             <LanguageSwitcher />
             <ThemeModeAndPalette compact={false} />

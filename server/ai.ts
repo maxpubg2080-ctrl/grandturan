@@ -7,8 +7,8 @@ import { db, nowIso, todayIso } from './db';
 export type AiTask = 'baho' | 'javob' | 'xulosa' | 'hisob' | 'tekshir' | 'ovoz' | 'test';
 type Provider = 'openrouter' | 'claude' | 'gemini';
 
-const OR_MODEL = process.env.OR_MODEL_ANALIZ || process.env.OR_MODEL || 'google/gemini-2.5-flash-lite';
-const OR_MODEL_FALLBACK = process.env.OR_MODEL_FALLBACK || 'openai/gpt-4.1-nano';
+const OR_MODEL = process.env.OR_MODEL_ANALIZ || process.env.OR_MODEL || 'google/gemini-2.5-flash';
+const OR_MODEL_FALLBACK = process.env.OR_MODEL_FALLBACK || 'google/gemini-2.5-flash-lite';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-3-5-haiku-latest';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-helium';
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
@@ -45,30 +45,34 @@ function loadSystemPrompt(): string {
 }
 
 const TASK_CONFIG: Record<AiTask, { order: Provider[]; maxTokens: number; temp: number }> = {
-  baho: { order: ['openrouter', 'claude', 'gemini'], maxTokens: 240, temp: 0.2 },
-  javob: { order: ['openrouter', 'claude', 'gemini'], maxTokens: 320, temp: 0.3 },
-  xulosa: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 360, temp: 0.2 },
-  hisob: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 200, temp: 0.1 },
-  tekshir: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 300, temp: 0.2 },
-  ovoz: { order: ['gemini'], maxTokens: 400, temp: 0.0 },
-  test: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 30, temp: 0.0 },
+  baho: { order: ['openrouter', 'claude', 'gemini'], maxTokens: 320, temp: 0.2 },
+  javob: { order: ['openrouter', 'claude', 'gemini'], maxTokens: 520, temp: 0.3 },
+  xulosa: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 500, temp: 0.2 },
+  hisob: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 260, temp: 0.1 },
+  tekshir: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 400, temp: 0.2 },
+  ovoz: { order: ['gemini'], maxTokens: 500, temp: 0.0 },
+  test: { order: ['openrouter', 'gemini', 'claude'], maxTokens: 40, temp: 0.0 },
 };
 
-function estimateUsd(provider: Provider, tokIn: number, tokOut: number): number {
+function estimateUsd(provider: Provider, tokIn: number, tokOut: number, model: string = ''): number {
+  const low = model.toLowerCase();
   if (provider === 'openrouter') {
-    // google/gemini-2.5-flash-lite & openai/gpt-4.1-nano: $0.10/1M in, $0.40/1M out
-    return (tokIn / 1_000_000) * 0.1 + (tokOut / 1_000_000) * 0.4;
+    if (low.includes('flash-lite') || low.includes('gpt-4.1-nano')) {
+      return (tokIn / 1_000_000) * 0.1 + (tokOut / 1_000_000) * 0.4;
+    }
+    // google/gemini-2.5-flash: ~$0.30/1M in, $2.50/1M out (strong Uzbek quality, fits $10/month budget easily)
+    return (tokIn / 1_000_000) * 0.3 + (tokOut / 1_000_000) * 2.5;
   }
   if (provider === 'claude') {
     return (tokIn / 1_000_000) * 0.8 + (tokOut / 1_000_000) * 4.0;
   }
-  return (tokIn / 1_000_000) * 0.1 + (tokOut / 1_000_000) * 0.4;
+  return (tokIn / 1_000_000) * 0.15 + (tokOut / 1_000_000) * 0.6;
 }
 
 export function getMonthlyUsage(firmaId: number) {
   const oy = todayIso().slice(0, 7);
   const firm = db.prepare('SELECT ai_limit FROM firmalar WHERE id = ?').get(firmaId) as { ai_limit: number } | undefined;
-  const limit = Number(firm?.ai_limit ?? process.env.AI_OYLIK_LIMIT ?? 6);
+  const limit = Number(firm?.ai_limit ?? process.env.AI_OYLIK_LIMIT ?? 10);
   const row = db
     .prepare(`SELECT COALESCE(SUM(usd), 0) as total, COUNT(*) as calls FROM ai_sarf WHERE firma_id = ? AND oy = ?`)
     .get(firmaId, oy) as { total: number; calls: number };
@@ -113,7 +117,7 @@ function logUsage(
 ) {
   try {
     const oy = todayIso().slice(0, 7);
-    const usd = estimateUsd(provider, tokIn, tokOut);
+    const usd = estimateUsd(provider, tokIn, tokOut, model);
     db.prepare(
       `INSERT INTO ai_sarf (firma_id, oy, vazifa, provayder, model, tok_in, tok_out, usd, holat, vaqt)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`

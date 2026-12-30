@@ -65,16 +65,26 @@ function upsertClientFromNote(firmaId: number, userId: number, parsed: ParsedDea
   const last9 = last9Digits(parsed.mijoz_tel);
   if (last9) {
     const existing = db
-      .prepare(`SELECT id, telefon FROM mijozlar WHERE firma_id = ?`)
-      .all(firmaId) as Array<{ id: number; telefon: string }>;
+      .prepare(`SELECT id, telefon, telegram FROM mijozlar WHERE firma_id = ?`)
+      .all(firmaId) as Array<{ id: number; telefon: string; telegram: string }>;
     const found = existing.find((c) => last9Digits(c.telefon) === last9);
-    if (found) return found.id;
+    if (found) {
+      if (parsed.mijoz_tg && !found.telegram) {
+        db.prepare(`UPDATE mijozlar SET telegram = ? WHERE id = ? AND firma_id = ?`).run(parsed.mijoz_tg, found.id, firmaId);
+      }
+      return found.id;
+    }
   }
   if (parsed.mijoz_tg) {
     const found = db
-      .prepare(`SELECT id FROM mijozlar WHERE firma_id = ? AND lower(telegram) = lower(?)`)
-      .get(firmaId, parsed.mijoz_tg) as { id: number } | undefined;
-    if (found) return found.id;
+      .prepare(`SELECT id, telefon FROM mijozlar WHERE firma_id = ? AND lower(telegram) = lower(?)`)
+      .get(firmaId, parsed.mijoz_tg) as { id: number; telefon: string } | undefined;
+    if (found) {
+      if (parsed.mijoz_tel && !found.telefon) {
+        db.prepare(`UPDATE mijozlar SET telefon = ? WHERE id = ? AND firma_id = ?`).run(parsed.mijoz_tel, found.id, firmaId);
+      }
+      return found.id;
+    }
   }
 
   const name = parsed.mijoz_tg ? parsed.mijoz_tg.replace(/^@/, '') : parsed.mijoz_tel || 'Telegram Client';
@@ -159,6 +169,8 @@ export function saveOrUpdateDealFromNote(params: {
       const reply = formatDealCard(locale, {
         id: editDealId,
         sana: parsed.sana,
+        tur: parsed.tur,
+        yonalish: parsed.yonalish,
         odam: parsed.odam,
         netto: parsed.netto,
         brutto: parsed.brutto,
@@ -237,6 +249,8 @@ export function saveOrUpdateDealFromNote(params: {
   const reply = formatDealCard(locale, {
     id: dealId,
     sana: parsed.sana,
+    tur: parsed.tur,
+    yonalish: parsed.yonalish,
     odam: parsed.odam,
     netto: parsed.netto,
     brutto: parsed.brutto,
@@ -402,10 +416,10 @@ export async function handleBotTextMessage(params: {
     return {
       reply:
         locale === 'ru'
-          ? `GrandTuran CRM бот готов, ${userName}.\nОтправьте 6-строчную заметку о сделке или голосовое сообщение.`
+          ? `GrandTuran CRM бот готов, ${userName}.\nОтправьте сделку (напр. 1ta saudia visa / brutto 115$ / netto 108$ / @client / +998...) или голосовое сообщение.`
           : locale === 'en'
-          ? `GrandTuran CRM bot ready, ${userName}.\nSend a 6-line deal note or voice message.`
-          : `GrandTuran CRM bot tayyor, ${userName}.\n6 qatorli savdo yozuvi yoki ovozli xabar yuboring.`,
+          ? `GrandTuran CRM bot ready, ${userName}.\nSend a deal note (e.g. 1ta saudia visa / brutto 115$ / netto 108$ / @client / +998...) or voice message.`
+          : `GrandTuran CRM bot tayyor, ${userName}.\nSavdo yozuvini yuboring:\n1ta saudia visa\nbrutto 115$\nnetto 108$\n@Biletchi_Amaki\n+998507000500`,
     };
   }
 

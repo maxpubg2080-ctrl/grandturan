@@ -108,7 +108,7 @@ export function initDb() {
       logo TEXT DEFAULT '',
       pdf_shablon TEXT DEFAULT '',
       shartlar TEXT DEFAULT '',
-      ai_limit REAL DEFAULT 6,
+      ai_limit REAL DEFAULT 10,
       mavzu TEXT DEFAULT 'light',
       rang TEXT DEFAULT '#1F5EFF',
       fon TEXT DEFAULT 'none',
@@ -188,6 +188,7 @@ export function initDb() {
       kanal TEXT DEFAULT 'crm',
       portal_token TEXT UNIQUE,
       portal_tugashi TEXT DEFAULT '',
+      qarz_muddat TEXT DEFAULT '',
       yaratilgan TEXT DEFAULT ''
     );
 
@@ -477,6 +478,7 @@ function runMigrations() {
     `ALTER TABLE users ADD COLUMN telegram_raqam TEXT DEFAULT ''`,
     `ALTER TABLE fayllar ADD COLUMN holat TEXT DEFAULT 'yuklangan'`,
     `ALTER TABLE fayllar ADD COLUMN orphaned_at TEXT DEFAULT ''`,
+    `ALTER TABLE savdolar ADD COLUMN qarz_muddat TEXT DEFAULT ''`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_owner ON suhbatlar(masul_id, kanal, oxirgi_vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_firma_ext ON suhbatlar(firma_id, tashqi_id)`,
     `CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat_id ON xabarlar(suhbat_id, id)`,
