@@ -20,6 +20,8 @@ import { TicketsPage } from './pages/TicketsPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
 import { ArchivePage } from './pages/ArchivePage';
+import { CalendarPage } from './pages/CalendarPage';
+import { ToursPage } from './pages/ToursPage';
 import { SupportPage } from './pages/SupportPage';
 import { canAccessRoute } from './shared/scope';
 
@@ -154,6 +156,12 @@ function Router() {
   } else if (pathname === '/ulanishlar') {
     pageTitle = t('integ.title');
     content = <IntegrationsPage onNavigate={navigate} />;
+  } else if (pathname === '/kalendar') {
+    pageTitle = t('nav.calendar');
+    content = <CalendarPage onNavigate={navigate} />;
+  } else if (pathname === '/turlar') {
+    pageTitle = t('nav.tours');
+    content = <ToursPage onNavigate={navigate} />;
   } else if (pathname === '/arxiv') {
     pageTitle = t('nav.archive');
     content = <ArchivePage />;

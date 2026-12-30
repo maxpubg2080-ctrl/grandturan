@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { addDaysIso, db, last9Digits, logAudit, nowIso, randomToken, todayIso } from './db';
-import { formatDealCard, parseAccountingNote, ParsedDealNote } from '../src/shared/parser';
+import { formatDealCard, parseAccountingNote, parseExpenseCommand, ParsedDealNote } from '../src/shared/parser';
 import { fmtMoney, Locale } from '../src/shared/i18n-core';
 import { computeKpiMetrics, rankKpis } from '../src/shared/kpi';
 import { runAiTask } from './ai';
@@ -262,8 +262,17 @@ export function saveOrUpdateDealFromNote(params: {
     voice_transcript: voiceTranscript,
   });
 
+  const phoneTip =
+    !parsed.mijoz_tel
+      ? locale === 'ru'
+        ? '\n💡 Совет: добавьте телефон клиента (например +998901234567) для быстрой связи.'
+        : locale === 'en'
+        ? '\n💡 Tip: include client phone (e.g. +998901234567) for quick follow-up.'
+        : "\n💡 Maslahat: keyingi safar mijoz telefonini ham qo'shing (+998901234567)."
+      : '';
+
   return {
-    reply,
+    reply: reply + phoneTip,
     dealId,
     card: { dealId, confirmed: false, deleted: false, canUndo: true, createdAt: now },
   };
@@ -393,6 +402,57 @@ export function buildUserKpiSummary(firmaId: number, userId: number, locale: Loc
   return `🏆 O'rningiz: ${rankNum} / ${ranked.length}\nFoyda: ${fmtMoney(mine.profit, 'USD')} (${mine.targetProgressPct}% reja)\nAI baho: ${mine.aiBall} · Tezlik: ${mine.replyMedianMin} daq\nYakuniy ball: ${mine.finalScore}`;
 }
 
+export function getUnansweredChatsSummary(
+  firmaId: number,
+  userId: number,
+  locale: Locale,
+  limit: number = 10
+): { count: number; lines: string[]; text: string } {
+  const rows = db
+    .prepare(
+      `SELECT ism, oxirgi_matn, oqilmagan
+       FROM suhbatlar
+       WHERE firma_id = ? AND masul_id = ? AND oqilmagan > 0
+         AND COALESCE(tashqi_id, '') NOT IN ('777000', '42777')
+       ORDER BY oxirgi_vaqt DESC
+       LIMIT ?`
+    )
+    .all(firmaId, userId, limit) as Array<{ ism: string; oxirgi_matn: string; oqilmagan: number }>;
+
+  const totalRow = db
+    .prepare(
+      `SELECT COUNT(*) as c FROM suhbatlar
+       WHERE firma_id = ? AND masul_id = ? AND oqilmagan > 0
+         AND COALESCE(tashqi_id, '') NOT IN ('777000', '42777')`
+    )
+    .get(firmaId, userId) as { c: number };
+  const count = Number(totalRow?.c || 0);
+
+  if (count === 0) {
+    const empty =
+      locale === 'ru'
+        ? '✅ Неотвеченных чатов нет — всем ответили!'
+        : locale === 'en'
+        ? '✅ No unanswered chats — all caught up!'
+        : "✅ Javob berilmagan chatlar yo'q — hammaga javob berilgan!";
+    return { count: 0, lines: [], text: empty };
+  }
+
+  const lines = rows.map((r, idx) => {
+    const name = (r.ism || 'Mijoz').slice(0, 40);
+    const preview = (r.oxirgi_matn || '').replace(/\s+/g, ' ').slice(0, 60);
+    return `${idx + 1}. ${name} (${r.oqilmagan}): ${preview}`;
+  });
+  const header =
+    locale === 'ru'
+      ? `📩 Неотвеченных чатов: ${count}`
+      : locale === 'en'
+      ? `📩 Unanswered chats: ${count}`
+      : `📩 Javob berilmagan chatlar: ${count} ta`;
+
+  return { count, lines, text: `${header}\n${lines.join('\n')}` };
+}
+
 export async function handleBotTextMessage(params: {
   firmaId: number;
   userId: number;
@@ -416,10 +476,10 @@ export async function handleBotTextMessage(params: {
     return {
       reply:
         locale === 'ru'
-          ? `GrandTuran CRM бот готов, ${userName}.\nОтправьте сделку (напр. 1ta saudia visa / brutto 115$ / netto 108$ / @client / +998...) или голосовое сообщение.`
+          ? `GrandTuran CRM бот готов, ${userName}.\n\nПримеры ввода сделки:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nРасход: #rasxod 414000 комментарий\nКоманды: /hisobot · /javobsiz · /tasdiq · /reyting`
           : locale === 'en'
-          ? `GrandTuran CRM bot ready, ${userName}.\nSend a deal note (e.g. 1ta saudia visa / brutto 115$ / netto 108$ / @client / +998...) or voice message.`
-          : `GrandTuran CRM bot tayyor, ${userName}.\nSavdo yozuvini yuboring:\n1ta saudia visa\nbrutto 115$\nnetto 108$\n@Biletchi_Amaki\n+998507000500`,
+          ? `GrandTuran CRM bot ready, ${userName}.\n\nDeal examples:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nExpense: #rasxod 414000 note\nCommands: /hisobot · /javobsiz · /tasdiq · /reyting`
+          : `GrandTuran CRM bot tayyor, ${userName}.\n\nSavdo yozish usullari:\n1) Qisqa: TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) Foyda bilan:\n13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) Brutto/Netto:\n1ta saudia visa\nbrutto 115$\nnetto 108$\n@Biletchi_Amaki\n+998507000500\n\nRasxod: #rasxod 414000 izoh\nBuyruqlar: /hisobot · /javobsiz · /tasdiq · /reyting`,
     };
   }
 
@@ -431,32 +491,94 @@ export async function handleBotTextMessage(params: {
     return { reply: buildUserKpiSummary(firmaId, userId, locale) };
   }
 
-  if (trimmed.startsWith('/total') || trimmed.startsWith('/hisobot')) {
-    const row = db
-      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit FROM savdolar WHERE firma_id = ? AND yaratilgan LIKE ?`)
-      .get(firmaId, `${today}%`) as { cnt: number; profit: number };
+  if (trimmed.startsWith('/javobsiz') || trimmed.startsWith('/kutayotgan')) {
+    const u = getUnansweredChatsSummary(firmaId, userId, locale, 10);
+    return { reply: u.text };
+  }
+
+  if (trimmed === '/rasxod' || trimmed === '#rasxod') {
     return {
       reply:
         locale === 'ru'
-          ? `📊 ${today}: ${row.cnt} сделок · Прибыль ${fmtMoney(row.profit, 'USD')}`
+          ? 'Пример расхода:\n#rasxod 414000 такси / офис\nили #rasxod 50$ реклама'
           : locale === 'en'
-          ? `📊 ${today}: ${row.cnt} deals · Profit ${fmtMoney(row.profit, 'USD')}`
-          : `📊 ${today}: ${row.cnt} ta savdo · Foyda ${fmtMoney(row.profit, 'USD')}`,
+          ? 'Expense example:\n#rasxod 414000 office\nor #rasxod 50$ ads'
+          : "Rasxod kiritish:\n#rasxod 414000 izoh\nyoki #rasxod 50$ reklama",
+    };
+  }
+
+  // Deterministic expense command: #rasxod 414000 izoh
+  const exp = parseExpenseCommand(trimmed);
+  if (exp) {
+    const now = nowIso();
+    const r = db
+      .prepare(
+        `INSERT INTO kassa (firma_id, tur, summa, izoh, savdo_id, tolov_id, kim_id, sana, yaratilgan)
+         VALUES (?, 'chiqim', ?, ?, NULL, NULL, ?, ?, ?)`
+      )
+      .run(firmaId, exp.summa, `${exp.izoh} (${exp.valyuta})`, userId, today, now);
+    const cashId = Number(r.lastInsertRowid);
+    logAudit({
+      firma_id: firmaId,
+      kim_id: userId,
+      amal: 'create',
+      jadval: 'kassa',
+      jadval_id: cashId,
+      yangi: { tur: 'chiqim', summa: exp.summa, valyuta: exp.valyuta, izoh: exp.izoh, kanal: 'bot' },
+      ip,
+    });
+    const amtText = fmtMoney(exp.summa, exp.valyuta);
+    return {
+      reply:
+        locale === 'ru'
+          ? `💸 Расход #${cashId} сохранён (${today})\nСумма: ${amtText}\nКомментарий: ${exp.izoh}`
+          : locale === 'en'
+          ? `💸 Expense #${cashId} saved (${today})\nAmount: ${amtText}\nNote: ${exp.izoh}`
+          : `💸 Rasxod #${cashId} saqlandi (${today})\nSumma: ${amtText}\nIzoh: ${exp.izoh}`,
+    };
+  }
+
+  if (trimmed.startsWith('/total') || trimmed.startsWith('/hisobot')) {
+    const dealScopeSql = userRole === 'boshliq' || userRole === 'ega'
+      ? `firma_id = ? AND yaratilgan LIKE ?`
+      : `firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?`;
+    const dealScopeParams = userRole === 'boshliq' || userRole === 'ega'
+      ? [firmaId, `${today}%`]
+      : [firmaId, userId, `${today}%`];
+    const row = db
+      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit, COALESCE(SUM(summa), 0) as brutto FROM savdolar WHERE ${dealScopeSql}`)
+      .get(...dealScopeParams) as { cnt: number; profit: number; brutto: number };
+    const expRow = db
+      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM kassa WHERE firma_id = ? AND tur = 'chiqim' AND sana = ?`)
+      .get(firmaId, today) as { cnt: number; total: number };
+    const unanswered = getUnansweredChatsSummary(firmaId, userId, locale, 5);
+    const expLine = expRow.cnt > 0 ? ` · Rasxod: ${expRow.cnt} ta (${fmtMoney(expRow.total, expRow.total < 5000 ? 'USD' : 'UZS')})` : '';
+    const extraChats = unanswered.count > 0 ? `\n\n${unanswered.text}` : `\n${unanswered.text}`;
+    return {
+      reply:
+        locale === 'ru'
+          ? `📊 ${today}: ${row.cnt} сделок · Брутто ${fmtMoney(row.brutto, 'USD')} · Прибыль ${fmtMoney(row.profit, 'USD')}${expRow.cnt > 0 ? ` · Расходы: ${expRow.cnt}` : ''}${extraChats}`
+          : locale === 'en'
+          ? `📊 ${today}: ${row.cnt} deals · Gross ${fmtMoney(row.brutto, 'USD')} · Profit ${fmtMoney(row.profit, 'USD')}${expRow.cnt > 0 ? ` · Expenses: ${expRow.cnt}` : ''}${extraChats}`
+          : `📊 ${today}: ${row.cnt} ta savdo · Brutto ${fmtMoney(row.brutto, 'USD')} · Foyda ${fmtMoney(row.profit, 'USD')}${expLine}${extraChats}`,
     };
   }
 
   if (trimmed.startsWith('/tasdiq')) {
+    const scope = userRole === 'boshliq' || userRole === 'ega'
+      ? { sql: `firma_id = ? AND yaratilgan LIKE ?`, params: [firmaId, `${today}%`] }
+      : { sql: `firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?`, params: [firmaId, userId, `${today}%`] };
     const row = db
-      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit FROM savdolar WHERE firma_id = ? AND yaratilgan LIKE ?`)
-      .get(firmaId, `${today}%`) as { cnt: number; profit: number };
-    db.prepare(`UPDATE savdolar SET tasdiq = 1 WHERE firma_id = ? AND yaratilgan LIKE ?`).run(firmaId, `${today}%`);
+      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit FROM savdolar WHERE ${scope.sql}`)
+      .get(...scope.params) as { cnt: number; profit: number };
+    db.prepare(`UPDATE savdolar SET tasdiq = 1 WHERE ${scope.sql}`).run(...scope.params);
     return {
       reply:
         locale === 'ru'
-          ? `✅ ${today} · подтверждено: ${row.cnt} сделок · прибыль ${fmtMoney(row.profit, 'USD')}`
+          ? `✅ ${today} · total подтверждён: ${row.cnt} сделок · прибыль ${fmtMoney(row.profit, 'USD')}.\nЕсли позже добавите ещё сделки — потребуется повторное подтверждение.`
           : locale === 'en'
-          ? `✅ ${today} · confirmed: ${row.cnt} deals · profit ${fmtMoney(row.profit, 'USD')}`
-          : `✅ ${today} · total tasdiqlandi: ${row.cnt} ta savdo · foyda ${fmtMoney(row.profit, 'USD')}`,
+          ? `✅ ${today} · total confirmed: ${row.cnt} deals · profit ${fmtMoney(row.profit, 'USD')}.\nIf you add more deals later, re-confirmation will be requested.`
+          : `✅ ${today} · total tasdiqlandi: ${row.cnt} ta savdo · foyda ${fmtMoney(row.profit, 'USD')}.\nAgar keyin yana savdo kiritsangiz — qayta tasdiqlash so'raladi.`,
     };
   }
 
@@ -467,7 +589,7 @@ export async function handleBotTextMessage(params: {
     }
   }
 
-  // Deterministic 6-line parser (ZERO AI for normal text!)
+  // Deterministic multi-format parser (ZERO AI for normal text!)
   const parsed = parseAccountingNote(trimmed);
   if (parsed) {
     return saveOrUpdateDealFromNote({ firmaId, userId, locale, parsed, voiceTranscript, ip });

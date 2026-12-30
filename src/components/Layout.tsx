@@ -9,7 +9,9 @@ import {
   Bot,
   Briefcase,
   Building2,
+  CalendarDays,
   CheckSquare,
+  Compass,
   CreditCard,
   Download,
   FileEdit,
@@ -63,6 +65,8 @@ export type NavKey =
   | 'aviabilet'
   | 'pochta'
   | 'ulanishlar'
+  | 'kalendar'
+  | 'turlar'
   | 'arxiv'
   | 'support';
 
@@ -79,7 +83,9 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'savdolar', path: '/savdolar', labelKey: 'nav.deals', icon: Briefcase, scopeKey: 'savdolar' },
   { key: 'suhbatlar', path: '/suhbatlar', labelKey: 'nav.inbox', icon: MessageSquare, scopeKey: 'suhbatlar' },
   { key: 'vazifalar', path: '/vazifalar', labelKey: 'nav.tasks', icon: CheckSquare, scopeKey: 'vazifalar' },
+  { key: 'kalendar', path: '/kalendar', labelKey: 'nav.calendar', icon: CalendarDays, scopeKey: 'kalendar' },
   { key: 'mijozlar', path: '/mijozlar', labelKey: 'nav.clients', icon: Users, scopeKey: 'mijozlar' },
+  { key: 'turlar', path: '/turlar', labelKey: 'nav.tours', icon: Compass, scopeKey: 'turlar' },
   { key: 'aviabilet', path: '/aviabilet', labelKey: 'nav.tickets', icon: Plane, scopeKey: 'aviabilet' },
   { key: 'oquv', path: '/oquv', labelKey: 'nav.course', icon: GraduationCap, scopeKey: 'oquv' },
   { key: 'pdf-tahrir', path: '/pdf-tahrir', labelKey: 'nav.pdf_editor', icon: FileEdit, scopeKey: 'pdf-tahrir' },

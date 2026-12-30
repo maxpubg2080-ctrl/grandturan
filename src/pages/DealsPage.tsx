@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Building2,
   ChevronLeft,
   ChevronRight,
   Columns3,
@@ -21,6 +22,8 @@ import { computeDealsSummary, convertDealAmount } from '../shared/fx';
 
 interface DealRow {
   id: number;
+  firma_id: number;
+  firma_nom?: string;
   mijoz_id: number | null;
   mijoz_nom: string;
   mijoz_tg: string;
@@ -44,6 +47,11 @@ interface DealRow {
 interface ClientOpt {
   id: number;
   ism: string;
+}
+
+interface FirmOpt {
+  id: number;
+  nom: string;
 }
 
 const STAGE_BORDER: Record<string, string> = {
@@ -76,9 +84,13 @@ function todayLocalIso(): string {
 }
 
 export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path: string) => void; initialQuery?: string }) {
-  const { t, apiFetch, showToast, readOnly, locale } = useApp();
+  const { t, user, apiFetch, showToast, readOnly, locale } = useApp();
+  const isOwner = user?.rol === 'ega';
   const [deals, setDeals] = useState<DealRow[]>([]);
+  const [allOwnerDeals, setAllOwnerDeals] = useState<DealRow[]>([]);
   const [clients, setClients] = useState<ClientOpt[]>([]);
+  const [firms, setFirms] = useState<FirmOpt[]>([]);
+  const [selectedFirmId, setSelectedFirmId] = useState<string>('all');
   const [fxRate, setFxRate] = useState<number>(0);
   const [stage, setStage] = useState('all');
   const [fromDate, setFromDate] = useState(() => defaultMonthStart());
@@ -136,6 +148,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const unpaidDeals = useMemo(() => deals.filter((d) => Number(d.qarz || 0) > 0), [deals]);
 
   const [form, setForm] = useState({
+    firma_id: '',
     mijoz_id: '',
     tur: 'viza',
     yonalish: '',
@@ -158,26 +171,68 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
       qs.set('q', query);
       if (fromDate) qs.set('from', fromDate);
       if (toDate) qs.set('to', toDate);
-      const [d, c] = await Promise.all([
+      if (isOwner && selectedFirmId !== 'all') {
+        qs.set('firma_id', selectedFirmId);
+      }
+      const clientUrl = isOwner && selectedFirmId !== 'all' ? `/api/clients?firma_id=${selectedFirmId}` : '/api/clients';
+      const [d, c, fList] = await Promise.all([
         apiFetch<DealRow[]>(`/api/deals?${qs.toString()}`),
-        apiFetch<ClientOpt[]>('/api/clients'),
+        apiFetch<ClientOpt[]>(clientUrl),
+        isOwner ? apiFetch<FirmOpt[]>('/api/firms').catch(() => []) : Promise.resolve([]),
       ]);
       setDeals(d);
+      if (isOwner && selectedFirmId === 'all') {
+        setAllOwnerDeals(d);
+      }
       setClients(c);
+      if (isOwner) setFirms(fList);
     } catch {
       // ignore
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, stage, query, fromDate, toDate]);
+  }, [apiFetch, isOwner, selectedFirmId, stage, query, fromDate, toDate]);
 
   useEffect(() => {
     load();
   }, [load]);
 
+  const ownerFirmGroups = useMemo(() => {
+    if (!isOwner) return [] as Array<{ firmId: number; firmName: string; deals: DealRow[]; profitUsd: number; bruttoUsd: number }>;
+    const map = new Map<number, { firmId: number; firmName: string; deals: DealRow[]; profitUsd: number; bruttoUsd: number }>();
+    for (const d of deals) {
+      const fid = Number(d.firma_id || 0);
+      const existing = map.get(fid) || {
+        firmId: fid,
+        firmName: d.firma_nom || firms.find((f) => f.id === fid)?.nom || `Firma #${fid}`,
+        deals: [],
+        profitUsd: 0,
+        bruttoUsd: 0,
+      };
+      existing.deals.push(d);
+      if ((d.valyuta || 'USD') === 'USD') {
+        existing.profitUsd += Number(d.foyda || 0);
+        existing.bruttoUsd += Number(d.summa || 0);
+      }
+      map.set(fid, existing);
+    }
+    return Array.from(map.values()).sort((a, b) => a.firmId - b.firmId);
+  }, [isOwner, deals, firms]);
+
+  const ownerFirmChipStats = useMemo(() => {
+    const map = new Map<number, number>();
+    const source = selectedFirmId === 'all' ? deals : allOwnerDeals;
+    for (const d of source) {
+      const fid = Number(d.firma_id || 0);
+      map.set(fid, (map.get(fid) || 0) + 1);
+    }
+    return map;
+  }, [selectedFirmId, deals, allOwnerDeals]);
+
   const openCreate = () => {
     setEditing(null);
     setForm({
+      firma_id: isOwner ? (selectedFirmId !== 'all' ? selectedFirmId : String(firms[0]?.id || '')) : '',
       mijoz_id: '',
       tur: 'viza',
       yonalish: '',
@@ -197,6 +252,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const openEdit = (d: DealRow) => {
     setEditing(d);
     setForm({
+      firma_id: String(d.firma_id || ''),
       mijoz_id: d.mijoz_id ? String(d.mijoz_id) : '',
       tur: d.tur,
       yonalish: d.yonalish,
@@ -227,6 +283,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
     try {
       const payload = {
         ...form,
+        firma_id: isOwner && form.firma_id ? Number(form.firma_id) : undefined,
         mijoz_id: form.mijoz_id ? Number(form.mijoz_id) : null,
         odam: Math.max(1, Number(form.odam || 1)),
         xarajat: Math.max(0, Number(form.xarajat || 0)),
@@ -357,6 +414,46 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
           </button>
         </div>
       </div>
+
+      {/* Owner-only Company Isolation Filter Bar */}
+      {isOwner && firms.length > 0 && (
+        <div className="gt-card px-4 py-3 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mr-1">
+            <Building2 size={13} />
+            {locale === 'ru' ? 'Компании' : locale === 'en' ? 'Companies' : 'Kompaniyalar'}:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedFirmId('all')}
+            className={`px-3 py-1 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
+              selectedFirmId === 'all'
+                ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
+                : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+            }`}
+          >
+            {locale === 'ru' ? 'Все компании' : locale === 'en' ? 'All companies' : 'Barcha firmalar'}
+          </button>
+          {firms.map((f) => {
+            const cnt = ownerFirmChipStats.get(f.id) || 0;
+            const active = selectedFirmId === String(f.id);
+            return (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setSelectedFirmId(String(f.id))}
+                className={`px-3 py-1 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                  active
+                    ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
+                    : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+                }`}
+              >
+                <span className="truncate max-w-[160px]">{f.nom}</span>
+                <span className="font-mono-num text-[10px] opacity-75">({cnt})</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* 4 KPI Summary Cards (matching reference layout) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
@@ -608,127 +705,159 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
           </div>
         </div>
       ) : (
-        <div className="gt-card overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full gt-table">
-              <thead>
-                <tr className="uppercase text-[11px] tracking-wider">
-                  <th>{t('common.date')}</th>
-                  <th>{t('deals.col_seller')}</th>
-                  <th>{t('deals.col_service')}</th>
-                  <th>{t('deals.client')}</th>
-                  <th className="text-right">{t('deals.netto')}</th>
-                  <th className="text-right">{t('deals.brutto')}</th>
-                  <th className="text-right">{t('deals.profit')}</th>
-                  <th className="text-right">{t('common.actions')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {deals.map((d) => {
-                  const clientPrimary = d.mijoz_tg || d.mijoz_nom || `#${d.id}`;
-                  const serviceLabel = t(`deals.type.${d.tur}`);
-                  return (
-                    <tr
-                      key={d.id}
-                      onClick={() => !readOnly && openDebtModal(d)}
-                      className={!readOnly ? 'cursor-pointer' : undefined}
-                    >
-                      <td className="font-mono-num text-xs text-[var(--text-muted)] whitespace-nowrap">
-                        {d.muddat || fmtDate(d.muddat)}
-                      </td>
-                      <td className="font-semibold text-[var(--text)] whitespace-nowrap max-w-[180px] truncate">
-                        {d.masul_nom || '—'}
-                      </td>
-                      <td className="max-w-[260px]">
-                        <div className="text-[var(--text)] truncate">
-                          <span className="text-[var(--text-muted)]">{serviceLabel}</span>
-                          {d.yonalish ? ` · ${d.yonalish}` : ''}
-                        </div>
-                        {d.qarz > 0 && (
-                          <div className="text-[11px] font-mono-num text-[var(--danger)] font-medium mt-0.5">
-                            {t('deals.debt')}: {fmtMoney(d.qarz, d.valyuta)}
-                            {d.qarz_muddat ? ` (${d.qarz_muddat})` : ''}
-                          </div>
-                        )}
-                      </td>
-                      <td className="max-w-[190px]">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onNavigate(`/savdolar/${d.id}`);
-                          }}
-                          className="text-[var(--text)] font-medium hover:text-[var(--accent)] cursor-pointer text-left block truncate max-w-full"
-                        >
-                          {clientPrimary}
-                        </button>
-                        {d.mijoz_tel && (
-                          <div className="text-[11px] font-mono-num text-[var(--text-muted)] leading-tight">
-                            {d.mijoz_tel}
-                          </div>
-                        )}
-                      </td>
-                      <td className="text-right font-mono-num text-[var(--text-secondary)] whitespace-nowrap">
-                        {fmtMoney(d.xarajat, d.valyuta)}
-                      </td>
-                      <td className="text-right font-mono-num text-[var(--text)] whitespace-nowrap">
-                        {fmtMoney(d.summa, d.valyuta)}
-                      </td>
-                      <td
-                        className={`text-right font-mono-num font-bold whitespace-nowrap ${
-                          d.foyda < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
-                        }`}
-                      >
-                        {fmtMoney(d.foyda, d.valyuta)}
-                      </td>
-                      <td onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setProposalDeal(d)}
-                            title={t('deals.pdf')}
-                            aria-label={`${t('deals.pdf')} #${d.id}`}
-                            className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
-                          >
-                            <FileText size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => copyPortalLink(d.portal_token)}
-                            title={t('deals.portal')}
-                            aria-label={`${t('deals.portal')} #${d.id}`}
-                            className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
-                          >
-                            <Copy size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={readOnly}
-                            onClick={() => openEdit(d)}
-                            title={t('common.edit')}
-                            aria-label={`${t('common.edit')} #${d.id}`}
-                            className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
-                          >
-                            <Pencil size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            disabled={readOnly}
-                            onClick={() => handleDelete(d)}
-                            title={t('common.delete')}
-                            aria-label={`${t('common.delete')} #${d.id}`}
-                            className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--danger)] cursor-pointer"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </td>
+        <div className="space-y-4">
+          {(isOwner && selectedFirmId === 'all' ? ownerFirmGroups : [{ firmId: 0, firmName: '', deals, profitUsd: 0, bruttoUsd: 0 }]).map((grp) => (
+            <div key={grp.firmId || 'single'} className="gt-card overflow-hidden">
+              {isOwner && selectedFirmId === 'all' && (
+                <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text)]">
+                    <Building2 size={14} className="text-[var(--accent)]" />
+                    <span>{grp.firmName}</span>
+                    <span className="font-mono-num text-[11px] font-medium text-[var(--text-muted)]">
+                      · {grp.deals.length} {locale === 'ru' ? 'сделок' : locale === 'en' ? 'deals' : 'ta savdo'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs font-mono-num">
+                    <span className="text-[var(--text-muted)]">
+                      {t('deals.brutto')}: <strong className="text-[var(--text)]">{fmtMoney(grp.bruttoUsd, 'USD')}</strong>
+                    </span>
+                    <span className="text-[var(--text-muted)]">
+                      {t('deals.profit')}:{' '}
+                      <strong className={grp.profitUsd < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'}>
+                        {fmtMoney(grp.profitUsd, 'USD')}
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+              <div className="overflow-x-auto">
+                <table className="w-full gt-table">
+                  <thead>
+                    <tr className="uppercase text-[11px] tracking-wider">
+                      <th>{t('common.date')}</th>
+                      {isOwner && <th>{locale === 'ru' ? 'Компания' : locale === 'en' ? 'Company' : 'Firma'}</th>}
+                      <th>{t('deals.col_seller')}</th>
+                      <th>{t('deals.col_service')}</th>
+                      <th>{t('deals.client')}</th>
+                      <th className="text-right">{t('deals.netto')}</th>
+                      <th className="text-right">{t('deals.brutto')}</th>
+                      <th className="text-right">{t('deals.profit')}</th>
+                      <th className="text-right">{t('common.actions')}</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody>
+                    {grp.deals.map((d) => {
+                      const clientPrimary = d.mijoz_tg || d.mijoz_nom || `#${d.id}`;
+                      const serviceLabel = t(`deals.type.${d.tur}`);
+                      return (
+                        <tr
+                          key={d.id}
+                          onClick={() => !readOnly && openDebtModal(d)}
+                          className={!readOnly ? 'cursor-pointer' : undefined}
+                        >
+                          <td className="font-mono-num text-xs text-[var(--text-muted)] whitespace-nowrap">
+                            {d.muddat || fmtDate(d.muddat)}
+                          </td>
+                          {isOwner && (
+                            <td className="text-xs font-semibold text-[var(--accent)] whitespace-nowrap max-w-[150px] truncate">
+                              {d.firma_nom || `Firma #${d.firma_id}`}
+                            </td>
+                          )}
+                          <td className="font-semibold text-[var(--text)] whitespace-nowrap max-w-[180px] truncate">
+                            {d.masul_nom || '—'}
+                          </td>
+                          <td className="max-w-[260px]">
+                            <div className="text-[var(--text)] truncate">
+                              <span className="text-[var(--text-muted)]">{serviceLabel}</span>
+                              {d.yonalish ? ` · ${d.yonalish}` : ''}
+                            </div>
+                            {d.qarz > 0 && (
+                              <div className="text-[11px] font-mono-num text-[var(--danger)] font-medium mt-0.5">
+                                {t('deals.debt')}: {fmtMoney(d.qarz, d.valyuta)}
+                                {d.qarz_muddat ? ` (${d.qarz_muddat})` : ''}
+                              </div>
+                            )}
+                          </td>
+                          <td className="max-w-[190px]">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onNavigate(`/savdolar/${d.id}`);
+                              }}
+                              className="text-[var(--text)] font-medium hover:text-[var(--accent)] cursor-pointer text-left block truncate max-w-full"
+                            >
+                              {clientPrimary}
+                            </button>
+                            {d.mijoz_tel && (
+                              <div className="text-[11px] font-mono-num text-[var(--text-muted)] leading-tight">
+                                {d.mijoz_tel}
+                              </div>
+                            )}
+                          </td>
+                          <td className="text-right font-mono-num text-[var(--text-secondary)] whitespace-nowrap">
+                            {fmtMoney(d.xarajat, d.valyuta)}
+                          </td>
+                          <td className="text-right font-mono-num text-[var(--text)] whitespace-nowrap">
+                            {fmtMoney(d.summa, d.valyuta)}
+                          </td>
+                          <td
+                            className={`text-right font-mono-num font-bold whitespace-nowrap ${
+                              d.foyda < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
+                            }`}
+                          >
+                            {fmtMoney(d.foyda, d.valyuta)}
+                          </td>
+                          <td onClick={(e) => e.stopPropagation()}>
+                            <div className="flex items-center justify-end gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setProposalDeal(d)}
+                                title={t('deals.pdf')}
+                                aria-label={`${t('deals.pdf')} #${d.id}`}
+                                className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
+                              >
+                                <FileText size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => copyPortalLink(d.portal_token)}
+                                title={t('deals.portal')}
+                                aria-label={`${t('deals.portal')} #${d.id}`}
+                                className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
+                              >
+                                <Copy size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={readOnly}
+                                onClick={() => openEdit(d)}
+                                title={t('common.edit')}
+                                aria-label={`${t('common.edit')} #${d.id}`}
+                                className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--text-secondary)] cursor-pointer"
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={readOnly}
+                                onClick={() => handleDelete(d)}
+                                title={t('common.delete')}
+                                aria-label={`${t('common.delete')} #${d.id}`}
+                                className="p-1.5 rounded hover:bg-[var(--surface-subtle)] text-[var(--danger)] cursor-pointer"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -832,6 +961,25 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
       {/* Create / Edit Modal */}
       <Modal open={modalOpen} title={editing ? t('deals.edit') : t('deals.new')} onClose={() => setModalOpen(false)}>
         <form onSubmit={handleSave} className="space-y-3.5">
+          {isOwner && !editing && firms.length > 0 && (
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                {locale === 'ru' ? 'Компания' : locale === 'en' ? 'Company' : 'Firma / Kompaniya'}
+              </label>
+              <select
+                required
+                className="gt-input w-full px-3 py-2 text-sm"
+                value={form.firma_id}
+                onChange={(e) => setForm({ ...form, firma_id: e.target.value })}
+              >
+                {firms.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{t('deals.client')}</label>

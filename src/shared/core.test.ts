@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseAccountingNote, formatDealCard } from './parser';
+import { parseAccountingNote, parseExpenseCommand, formatDealCard } from './parser';
 import { computeKpiMetrics, rankKpis, median } from './kpi';
 import { contrastTextFor, deriveAccentVars, isValidHex, resolveThemeMode } from './theme';
 import { fmtDate, fmtMoney, resolveLocale, translateFromDicts } from './i18n-core';
@@ -262,3 +262,65 @@ test('fx helpers format USD/UZS conversions and summarize deals KPIs accurately'
   assert.equal(sum.unpaidCount, 1);
   assert.equal(sum.debtByCurrency.USD, 30);
 });
+
+test('parser handles dan/ga sotildi, comma/dot foyda, unknown profile nick, one-line, and #rasxod', () => {
+  const ref = new Date('2026-10-13T10:00:00Z');
+
+  const d1 = parseAccountingNote(
+    `13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@Shamsiddin_GrandTuran`,
+    ref
+  );
+  assert.ok(d1);
+  assert.equal(d1.tur, 'viza');
+  assert.equal(d1.sana, '2026-10-13');
+  assert.equal(d1.odam, 3);
+  assert.equal(d1.brutto, 300);
+  assert.equal(d1.netto, 261.4);
+  assert.equal(d1.foyda, 38.6);
+  assert.equal(d1.valyuta, 'USD');
+  assert.equal(d1.mijoz_tg, '@Shamsiddin_GrandTuran');
+
+  const d2 = parseAccountingNote(
+    `13.10\n1ta india 1 oylik visa\n39$ ga sotildi\nfoyda:11,7$\n@Shamsiddin_GrandTuran`,
+    ref
+  );
+  assert.ok(d2);
+  assert.equal(d2.odam, 1);
+  assert.equal(d2.brutto, 39);
+  assert.equal(d2.netto, 27.3);
+  assert.equal(d2.foyda, 11.7);
+
+  const d3 = parseAccountingNote(
+    `13.10\n1ta saudia visa\n115$ ga sotildi\nfoyda 6.7$\nnomalum profil, niki:🐫`,
+    ref
+  );
+  assert.ok(d3);
+  assert.equal(d3.brutto, 115);
+  assert.equal(d3.netto, 108.3);
+  assert.equal(d3.foyda, 6.7);
+  assert.equal(d3.mijoz_tg, '🐫');
+
+  const oneLine = parseAccountingNote('TAS-DXB 26.10 2 300 320 Ali 998901234567', ref);
+  assert.ok(oneLine);
+  assert.equal(oneLine.yonalish, 'TAS-DXB');
+  assert.equal(oneLine.sana, '2026-10-26');
+  assert.equal(oneLine.odam, 2);
+  assert.equal(oneLine.netto, 300);
+  assert.equal(oneLine.brutto, 320);
+  assert.equal(oneLine.foyda, 20);
+  assert.equal(oneLine.mijoz_tg, 'Ali');
+  assert.equal(oneLine.mijoz_tel, '+998901234567');
+
+  const expUzs = parseExpenseCommand('#rasxod 414000 ofis taksi');
+  assert.ok(expUzs);
+  assert.equal(expUzs.summa, 414000);
+  assert.equal(expUzs.valyuta, 'UZS');
+  assert.equal(expUzs.izoh, 'ofis taksi');
+
+  const expUsd = parseExpenseCommand('#rasxod 50$ reklama');
+  assert.ok(expUsd);
+  assert.equal(expUsd.summa, 50);
+  assert.equal(expUsd.valyuta, 'USD');
+  assert.equal(expUsd.izoh, 'reklama');
+});
+

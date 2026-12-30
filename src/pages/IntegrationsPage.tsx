@@ -1,5 +1,24 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Building2, CheckCircle2, Copy, Instagram, Loader2, Mail, Megaphone, MessageCircle, Plus, RefreshCw, Send, ShieldAlert, Trash2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bot,
+  Building2,
+  CheckCircle2,
+  Copy,
+  FileSpreadsheet,
+  Globe,
+  Instagram,
+  Loader2,
+  Mail,
+  Megaphone,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useApp } from '../lib/context';
 
 interface Dept {
@@ -90,14 +109,43 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
   const [channelToken, setChannelToken] = useState('');
   const [savingChannel, setSavingChannel] = useState(false);
 
+  // Google Sheets integration state
+  const [sheets, setSheets] = useState<Array<{ id: number; nom: string; url: string; oxirgi_soni: number; oxirgi_sinx: string }>>([]);
+  const [sheetModalOpen, setSheetModalOpen] = useState(false);
+  const [sheetName, setSheetName] = useState('');
+  const [sheetUrl, setSheetUrl] = useState('');
+  const [sheetTesting, setSheetTesting] = useState(false);
+  const [sheetSaving, setSheetSaving] = useState(false);
+  const [sheetSyncId, setSheetSyncId] = useState<number | null>(null);
+  const [sheetPreview, setSheetPreview] = useState<{ ok: boolean; count?: number; error?: string } | null>(null);
+
+  // Website chat widget modal
+  const [widgetModalOpen, setWidgetModalOpen] = useState(false);
+
+  // Owner Bot menu hook & subscribers broadcast
+  const [botSubs, setBotSubs] = useState<{ activeCount: number; totalCount: number }>({ activeCount: 0, totalCount: 0 });
+  const [botSyncing, setBotSyncing] = useState(false);
+  const [broadcastText, setBroadcastText] = useState('');
+  const [broadcasting, setBroadcasting] = useState(false);
+
   const load = useCallback(async () => {
     try {
       const res = await apiFetch<typeof data>('/api/integrations');
       setData(res);
       setPhoneInput(res.myTelegramPhone || '');
+      try {
+        const sRows = await apiFetch<Array<{ id: number; nom: string; url: string; oxirgi_soni: number; oxirgi_sinx: string }>>('/api/integrations/sheets');
+        setSheets(Array.isArray(sRows) ? sRows : []);
+      } catch {
+        setSheets([]);
+      }
       if (isOwner) {
-        const a = await apiFetch<NonNullable<typeof audit>>('/api/admin/telegram-audit');
-        setAudit(a);
+        const [a, subs] = await Promise.all([
+          apiFetch<NonNullable<typeof audit>>('/api/admin/telegram-audit').catch(() => null),
+          apiFetch<{ activeCount: number; totalCount: number }>('/api/bot/subscribers').catch(() => null),
+        ]);
+        if (a) setAudit(a);
+        if (subs) setBotSubs({ activeCount: subs.activeCount || 0, totalCount: subs.totalCount || 0 });
       }
     } catch {
       // ignore
@@ -309,6 +357,135 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       showToast(t('errors.server'));
     }
   };
+
+  const handleTestSheet = async () => {
+    if (!sheetUrl.trim()) return;
+    setSheetTesting(true);
+    setSheetPreview(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; count?: number; error?: string }>('/api/integrations/sheets/test', {
+        method: 'POST',
+        body: JSON.stringify({ url: sheetUrl.trim() }),
+      });
+      setSheetPreview(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'SHEET_FETCH_FAILED';
+      setSheetPreview({ ok: false, error: msg });
+    } finally {
+      setSheetTesting(false);
+    }
+  };
+
+  const handleAddSheet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sheetUrl.trim()) return;
+    setSheetSaving(true);
+    try {
+      const res = await apiFetch<{ id: number; imported?: number; totalRows?: number }>('/api/integrations/sheets', {
+        method: 'POST',
+        body: JSON.stringify({ nom: sheetName.trim() || 'Google Sheets Lid', url: sheetUrl.trim() }),
+      });
+      showToast(`${t('common.saved')} (+${res.imported || 0})`);
+      setSheetModalOpen(false);
+      setSheetName('');
+      setSheetUrl('');
+      setSheetPreview(null);
+      await load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(msg === 'INVALID_SHEET_URL' ? "To'g'ri Google Sheets havolasini kiriting" : t('errors.server'));
+    } finally {
+      setSheetSaving(false);
+    }
+  };
+
+  const handleSyncSheet = async (id: number) => {
+    setSheetSyncId(id);
+    try {
+      const res = await apiFetch<{ ok: boolean; imported?: number; totalRows?: number }>(`/api/integrations/sheets/${id}/sync`, {
+        method: 'POST',
+      });
+      showToast(`Yuklandi: +${res.imported || 0} (Jami: ${res.totalRows || 0})`);
+      await load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(msg === 'SHEET_NOT_PUBLIC' ? 'Jadval "Havola orqali hammaga ochiq" bo\'lishi kerak' : t('errors.server'));
+    } finally {
+      setSheetSyncId(null);
+    }
+  };
+
+  const handleDeleteSheet = async (id: number) => {
+    if (!window.confirm("Ushbu Google Sheets ulanishini o'chirmoqchimisiz?")) return;
+    try {
+      await apiFetch(`/api/integrations/sheets/${id}`, { method: 'DELETE' });
+      showToast(t('common.deleted'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
+  const handleBotMenuSync = async () => {
+    setBotSyncing(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; error?: string }>('/api/bot/menu-sync', { method: 'POST' });
+      showToast(res.ok ? 'Bot menyusi va CRM tugmasi yangilandi!' : res.error || t('errors.server'));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(msg === 'NO_BOT_TOKEN' ? 'TG_BOT_TOKEN topilmadi' : t('errors.server'));
+    } finally {
+      setBotSyncing(false);
+    }
+  };
+
+  const handleBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!broadcastText.trim()) return;
+    if (!window.confirm(`${botSubs.activeCount} ta faol obunachiga xabar yuborilsinmi?`)) return;
+    setBroadcasting(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; sent: number; total: number }>('/api/bot/broadcast', {
+        method: 'POST',
+        body: JSON.stringify({ text: broadcastText.trim() }),
+      });
+      showToast(`Yuborildi: ${res.sent} / ${res.total}`);
+      setBroadcastText('');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(msg === 'NO_BOT_TOKEN' ? 'TG_BOT_TOKEN topilmadi' : t('errors.server'));
+    } finally {
+      setBroadcasting(false);
+    }
+  };
+
+  const widgetFirmId = data.myFirmaId || user?.firma_id || 1;
+  const widgetEndpoint = `${window.location.origin}/api/public/widget/${widgetFirmId}`;
+  const widgetSnippet = `<!-- GrandTuran CRM Chat Widget -->
+<script>
+(function(){
+  var endpoint = ${JSON.stringify(widgetEndpoint)};
+  var btn = document.createElement('button');
+  btn.textContent = 'Savol bormi?';
+  btn.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:9999;padding:12px 18px;border:0;border-radius:999px;background:#2563eb;color:#fff;font:600 14px sans-serif;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,.25)';
+  var box = document.createElement('form');
+  box.style.cssText = 'display:none;position:fixed;right:20px;bottom:76px;z-index:9999;width:290px;padding:14px;border-radius:14px;background:#0f172a;color:#f8fafc;border:1px solid #334155;font:13px sans-serif;box-shadow:0 16px 40px rgba(0,0,0,.35)';
+  box.innerHTML = '<div style="font-weight:700;margin-bottom:8px">GrandTuran Travel</div>'
+    + '<input name="name" placeholder="Ismingiz" style="width:100%;box-sizing:border-box;margin-bottom:6px;padding:8px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#fff"/>'
+    + '<input name="phone" required placeholder="+998 90 123 45 67" style="width:100%;box-sizing:border-box;margin-bottom:6px;padding:8px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#fff"/>'
+    + '<textarea name="message" rows="2" placeholder="Qaysi tur yoki bilet?" style="width:100%;box-sizing:border-box;margin-bottom:8px;padding:8px;border-radius:8px;border:1px solid #334155;background:#1e293b;color:#fff"></textarea>'
+    + '<button type="submit" style="width:100%;padding:9px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:600;cursor:pointer">Yuborish</button>';
+  btn.onclick = function(){ box.style.display = box.style.display === 'none' ? 'block' : 'none'; };
+  box.onsubmit = function(e){
+    e.preventDefault();
+    var fd = new FormData(box);
+    fetch(endpoint, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ name:fd.get('name'), phone:fd.get('phone'), message:fd.get('message') }) })
+      .then(function(){ box.innerHTML = '<div style="padding:12px;text-align:center;color:#34d399;font-weight:600">Qabul qilindi! Tez orada bog\\'lanamiz.</div>'; });
+  };
+  document.body.appendChild(btn);
+  document.body.appendChild(box);
+})();
+</script>`;
 
   const Badge = ({ ok }: { ok: boolean }) => (
     <span className={`text-[10px] font-bold uppercase tracking-wider ${ok ? 'text-emerald-400' : 'text-rose-400'}`}>
@@ -591,6 +768,141 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
         </div>
       )}
 
+      {/* Google Sheets & Website Widget Row */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        {/* Google Sheets auto-import */}
+        <div className="lg:col-span-7 gt-card p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <FileSpreadsheet size={14} className="text-emerald-400" /> Google Sheets
+            </div>
+            <Badge ok={sheets.length > 0} />
+          </div>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            Reklama yoki boshqa tizimdan keladigan lidlar jadvalini ulang. Jadval «Havola orqali hammaga ochiq» (Anyone with the link) bo'lishi kifoya — yangi raqamlar avtomatik CRMga tushadi.
+          </p>
+
+          {sheets.length > 0 && (
+            <div className="space-y-2">
+              {sheets.map((s) => (
+                <div
+                  key={s.id}
+                  className="p-3 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[var(--text)] truncate">{s.nom}</div>
+                    <div className="text-[10px] text-[var(--text-muted)] font-mono-num">
+                      Qatorlar: {s.oxirgi_soni || 0}
+                      {s.oxirgi_sinx ? ` · ${s.oxirgi_sinx.slice(0, 16).replace('T', ' ')}` : ''}
+                    </div>
+                  </div>
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={sheetSyncId === s.id}
+                      onClick={() => handleSyncSheet(s.id)}
+                      className="gt-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw size={11} className={sheetSyncId === s.id ? 'animate-spin' : ''} />
+                      Yuklash
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteSheet(s.id)}
+                      aria-label={`O'chirish: ${s.nom}`}
+                      className="gt-btn-secondary p-1.5 text-[var(--danger)] cursor-pointer"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              setSheetPreview(null);
+              setSheetModalOpen(true);
+            }}
+            className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer"
+          >
+            <Plus size={13} /> {sheets.length > 0 ? 'Yana jadval ulash' : 'Google Sheets ulash'}
+          </button>
+        </div>
+
+        {/* Website Chat Widget */}
+        <div className="lg:col-span-5 gt-card p-6 space-y-4 flex flex-col">
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <Globe size={14} className="text-sky-400" /> Sayt (Chat vidjet)
+            </div>
+            <Badge ok={true} />
+          </div>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed flex-1">
+            Tayyor kodni nusxalab saytingizga joylashtiring. Mehmon yozgan ism, telefon va savol to'g'ridan-to'g'ri sizning firmangizga yangi lid bo'lib tushadi.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setWidgetModalOpen(true)}
+              className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer"
+            >
+              <Copy size={13} /> Kodni olish
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Owner-only Telegram Bot Hook & Subscribers Broadcast */}
+      {isOwner && (
+        <div className="gt-card p-6 space-y-4 border-[var(--accent-border)]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text)]">
+                <Bot size={15} className="text-[var(--accent)]" /> Telegram Bot Hook & Yangilik tarqatish
+              </div>
+              <p className="text-xs text-[var(--text-muted)]">
+                Bot chap tomonidagi «GrandTuran CRM» tugmasini yangilang va obunachilarga aksiya/yangilik yuboring.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-mono-num text-[var(--text-secondary)] px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)]">
+                Obunachilar: <strong>{botSubs.activeCount}</strong> / {botSubs.totalCount}
+              </span>
+              <button
+                type="button"
+                disabled={botSyncing}
+                onClick={handleBotMenuSync}
+                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw size={13} className={botSyncing ? 'animate-spin' : ''} />
+                CRM tugmasini yangilash
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleBroadcast} className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={broadcastText}
+              onChange={(e) => setBroadcastText(e.target.value)}
+              placeholder="Aksiya yoki yangilik matni (barcha faol obunachilarga yuboriladi)..."
+              className="gt-input flex-1 px-3 py-2 text-xs"
+            />
+            <button
+              type="submit"
+              disabled={broadcasting || !broadcastText.trim() || botSubs.activeCount === 0}
+              className="gt-btn-primary inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              {broadcasting ? <Loader2 size={13} className="animate-spin" /> : <Megaphone size={13} />}
+              Yuborish
+            </button>
+          </form>
+        </div>
+      )}
+
       {/* Other Connections */}
       <div className="gt-card p-6 space-y-4">
         <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">{t('integ.other')}</div>
@@ -642,6 +954,125 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
           </button>
         </div>
       </div>
+
+      {/* Google Sheets Connect Modal */}
+      {sheetModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <form onSubmit={handleAddSheet} className="gt-popover w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[var(--text)] inline-flex items-center gap-2">
+                <FileSpreadsheet size={16} className="text-emerald-400" /> Google Sheets ulash
+              </h3>
+              <button type="button" onClick={() => setSheetModalOpen(false)} aria-label="Close" className="p-1 text-[var(--text-muted)] cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+            <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+              <span>Jadval nomi</span>
+              <input
+                type="text"
+                value={sheetName}
+                onChange={(e) => setSheetName(e.target.value)}
+                placeholder="Masalan: Fukuok lid 2026"
+                className="gt-input w-full px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+              <span>Google Sheets havolasi *</span>
+              <input
+                type="url"
+                required
+                value={sheetUrl}
+                onChange={(e) => {
+                  setSheetUrl(e.target.value);
+                  setSheetPreview(null);
+                }}
+                placeholder="https://docs.google.com/spreadsheets/d/..."
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+              />
+            </label>
+            {sheetPreview && (
+              <div
+                className={`p-2.5 rounded-[var(--radius-sm)] text-xs border ${
+                  sheetPreview.ok
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
+                    : 'border-rose-500/30 bg-rose-500/10 text-rose-400'
+                }`}
+              >
+                {sheetPreview.ok
+                  ? `Ulanish muvaffaqiyatli! Topilgan qatorlar: ${sheetPreview.count || 0}`
+                  : sheetPreview.error === 'SHEET_NOT_PUBLIC'
+                  ? 'Jadval ochiq emas. Google Sheets → Share → Anyone with the link (Viewer).'
+                  : 'Havolani tekshirib qayta urinib ko\'ring.'}
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                disabled={sheetTesting || !sheetUrl.trim()}
+                onClick={handleTestSheet}
+                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer disabled:opacity-60"
+              >
+                {sheetTesting && <Loader2 size={13} className="animate-spin" />}
+                Tekshirish
+              </button>
+              <div className="flex items-center gap-2">
+                <button type="button" onClick={() => setSheetModalOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="submit"
+                  disabled={sheetSaving || !sheetUrl.trim()}
+                  className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+                >
+                  {sheetSaving && <Loader2 size={13} className="animate-spin" />}
+                  Ulash
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Website Chat Widget Embed Modal */}
+      {widgetModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="gt-popover w-full max-w-xl p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[var(--text)] inline-flex items-center gap-2">
+                <Globe size={16} className="text-sky-400" /> Sayt uchun chat vidjet kodi
+              </h3>
+              <button type="button" onClick={() => setWidgetModalOpen(false)} aria-label="Close" className="p-1 text-[var(--text-muted)] cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-muted)]">
+              Quyidagi kodni saytingizdagi <code className="font-mono-num">&lt;/body&gt;</code> tegi oldidan joylashtiring. Firma ID: <strong className="font-mono-num">#{widgetFirmId}</strong>
+            </p>
+            <textarea
+              readOnly
+              rows={10}
+              value={widgetSnippet}
+              className="gt-input w-full px-3 py-2 text-[11px] font-mono-num leading-relaxed"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button type="button" onClick={() => setWidgetModalOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                {t('common.close')}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(widgetSnippet);
+                  showToast(t('common.copied'));
+                }}
+                className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer"
+              >
+                <Copy size={13} /> Nusxalash
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Instagram / WhatsApp Connect Modal */}
       {channelModal && (

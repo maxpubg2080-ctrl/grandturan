@@ -444,6 +444,43 @@ export function initDb() {
       created_at TEXT DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS bot_subscribers (
+      chat_id TEXT PRIMARY KEY,
+      firma_id INTEGER DEFAULT 0,
+      first_name TEXT DEFAULT '',
+      username TEXT DEFAULT '',
+      active INTEGER DEFAULT 1,
+      joined_at TEXT DEFAULT '',
+      updated_at TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS turlar (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      firma_id INTEGER NOT NULL,
+      masul_id INTEGER,
+      nom TEXT NOT NULL,
+      yonalish TEXT DEFAULT '',
+      tur_turi TEXT DEFAULT 'tur',
+      kecha INTEGER DEFAULT 7,
+      narx REAL DEFAULT 0,
+      valyuta TEXT DEFAULT 'USD',
+      tavsif TEXT DEFAULT '',
+      rasm_url TEXT DEFAULT '',
+      faol INTEGER DEFAULT 1,
+      yaratilgan TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS google_sheets (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      firma_id INTEGER NOT NULL,
+      nom TEXT NOT NULL,
+      url TEXT NOT NULL,
+      bolim TEXT DEFAULT '',
+      oxirgi_soni INTEGER DEFAULT 0,
+      oxirgi_sinx TEXT DEFAULT '',
+      yaratilgan TEXT DEFAULT ''
+    );
+
     CREATE INDEX IF NOT EXISTS idx_savdolar_scope ON savdolar(firma_id, masul_id);
     CREATE INDEX IF NOT EXISTS idx_tolovlar_savdo ON tolovlar(savdo_id);
     CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat ON xabarlar(suhbat_id);
@@ -456,6 +493,8 @@ export function initDb() {
     CREATE INDEX IF NOT EXISTS idx_sorov_holat ON xodim_sorovlari(firma_id, holat);
     CREATE INDEX IF NOT EXISTS idx_support_threads_user ON support_threads(user_id, status);
     CREATE INDEX IF NOT EXISTS idx_support_messages_thread ON support_messages(thread_id);
+    CREATE INDEX IF NOT EXISTS idx_turlar_firma ON turlar(firma_id, faol);
+    CREATE INDEX IF NOT EXISTS idx_sheets_firma ON google_sheets(firma_id);
   `);
 
   runMigrations();
