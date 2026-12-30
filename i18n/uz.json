@@ -765,5 +765,11 @@
   "profile.tg_session_no": "Ulanmagan (VPS: bash ulash.sh)",
   "profile.tg_ids_label": "Firma / User ID",
   "auth.code_sent_tg": "6 xonali kod sizning Telegram botingizga yuborildi.",
-  "auth.code_sent_sms": "6 xonali kod SMS orqali telefon raqamingizga yuborildi."
+  "auth.code_sent_sms": "6 xonali kod SMS orqali telefon raqamingizga yuborildi.",
+  "inbox.msg_failed": "Telegramga yuborilmadi — VPS logini tekshiring",
+  "inbox.load_failed": "Xabarlarni yuklab bo‘lmadi.",
+  "inbox.retry": "Qayta yuklash",
+  "inbox.no_messages_history": "Oxirgi xabar (to‘liq tarix hali sinxronlanmagan):",
+  "integ.step2_title": "2-qadam: Real Telegram akkauntni ulash (VPS)",
+  "integ.step2_desc": "Yuqoridagi raqamni saqlash — faqat raqamni CRM hisobingizga bog‘laydi (SMS kod so‘ramaydi). Haqiqiy chatlar tushishi va CRM dan xabar yuborish uchun VPS terminalida quyidagi buyruqni bajarib, Firma ID va User ID ni tanlang:"
 }

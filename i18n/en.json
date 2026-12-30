@@ -765,5 +765,11 @@
   "profile.tg_session_no": "Not linked (VPS: bash ulash.sh)",
   "profile.tg_ids_label": "Firm / User ID",
   "auth.code_sent_tg": "A 6-digit code was sent to your Telegram bot.",
-  "auth.code_sent_sms": "A 6-digit code was sent via SMS to your phone."
+  "auth.code_sent_sms": "A 6-digit code was sent via SMS to your phone.",
+  "inbox.msg_failed": "Failed to send to Telegram — check VPS logs",
+  "inbox.load_failed": "Failed to load messages.",
+  "inbox.retry": "Retry",
+  "inbox.no_messages_history": "Last message (full history not synced yet):",
+  "integ.step2_title": "Step 2: Connect real Telegram account (VPS)",
+  "integ.step2_desc": "Saving the phone above only links it to your CRM account (no code prompt). To receive chats and send replies from CRM, run the command below on your VPS and select your Firm ID and User ID:"
 }

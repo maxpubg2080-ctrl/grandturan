@@ -765,5 +765,11 @@
   "profile.tg_session_no": "Не подключена (VPS: bash ulash.sh)",
   "profile.tg_ids_label": "Firma / User ID",
   "auth.code_sent_tg": "6-значный код отправлен в вашего Telegram-бота.",
-  "auth.code_sent_sms": "6-значный код отправлен по SMS на ваш номер."
+  "auth.code_sent_sms": "6-значный код отправлен по SMS на ваш номер.",
+  "inbox.msg_failed": "Не доставлено в Telegram — проверьте логи VPS",
+  "inbox.load_failed": "Не удалось загрузить сообщения.",
+  "inbox.retry": "Повторить",
+  "inbox.no_messages_history": "Последнее сообщение (полная история ещё не синхронизирована):",
+  "integ.step2_title": "Шаг 2: Подключить реальный Telegram (VPS)",
+  "integ.step2_desc": "Сохранение номера выше только привязывает его к аккаунту CRM (код не запрашивается). Чтобы загружались чаты и работала отправка из CRM, выполните на VPS команду ниже и выберите ваши Firma ID и User ID:"
 }

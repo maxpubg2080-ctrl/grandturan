@@ -3856,6 +3856,10 @@ app.post('/api/integrations/my-telegram', requireAuth, (req, res) => {
   }
   const digits = rawPhone.replace(/\D/g, '');
   const formatted = rawPhone.startsWith('+') ? `+${digits}` : `+${digits.length === 9 ? `998${digits}` : digits}`;
+  const alreadySaved = last9Digits(user.telegram_raqam) === p9 && Boolean(user.telefon);
+  if (alreadySaved) {
+    return res.json({ ok: true, unchanged: true, myTelegramPhone: user.telegram_raqam || formatted, user: loadUserById(user.id) });
+  }
   if (!user.telefon) {
     db.prepare(`UPDATE users SET telegram_raqam = ?, telefon = ? WHERE id = ?`).run(formatted, formatted, user.id);
   } else {

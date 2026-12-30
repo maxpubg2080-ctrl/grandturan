@@ -235,17 +235,24 @@ async def sender(firma, user, cl, bases):
                                 voice_note=(media_type == 'voice'),
                             )
                             print(f'[{firma}/{user}] MEDIA YUBORILDI ->', peer_raw, media_type, fayl_yol, flush=True)
-                        elif raw_text:
+                            c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                        elif raw_text and raw_text not in {'[Rasm]', '[Ovozli xabar]', '[Fayl]'} and not raw_text.startswith('[Fayl: '):
                             await cl.send_message(int(peer_raw), raw_text)
                             print(f'[{firma}/{user}] YUBORILDI ->', peer_raw, raw_text[:40], flush=True)
+                            c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                        else:
+                            print(f'[{firma}/{user}] XATO media topilmadi:', fayl_yol, flush=True)
+                            c.execute('UPDATE xabarlar SET yuborilgan=-1 WHERE id=?', (r['id'],))
                     elif raw_text:
                         await cl.send_message(int(peer_raw), raw_text)
                         print(f'[{firma}/{user}] YUBORILDI ->', peer_raw, raw_text[:40], flush=True)
-                    c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                        c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                    else:
+                        c.execute('UPDATE xabarlar SET yuborilgan=-1 WHERE id=?', (r['id'],))
                     await asyncio.sleep(1.2)
                 except Exception as e:
                     print(f'[{firma}/{user}] XATO yuborish', r['id'], e, flush=True)
-                    c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                    c.execute('UPDATE xabarlar SET yuborilgan=-1 WHERE id=?', (r['id'],))
                 bases[key] = int(r['id'])
                 base_fayl(firma, user).write_text(str(bases[key]))
                 c.commit()

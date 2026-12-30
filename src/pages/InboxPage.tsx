@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Bot,
   Check,
   CheckCheck,
@@ -9,6 +10,7 @@ import {
   Lock,
   Mic,
   Paperclip,
+  RefreshCw,
   Send,
   Sparkles,
   Square,
@@ -37,7 +39,7 @@ interface ChatRow {
 
 interface MessageRow {
   id: number;
-  kim: 'mijoz' | 'xodim';
+  kim: 'mijoz' | 'xodim' | 'bot';
   matn: string;
   vaqt: string;
   yuborilgan: number;
@@ -73,6 +75,8 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
 
   // Media & voice states
   const [uploading, setUploading] = useState(false);
+  const [sendingReply, setSendingReply] = useState(false);
+  const [msgError, setMsgError] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
   const [lightbox, setLightbox] = useState<{ url: string; label: string } | null>(null);
@@ -152,10 +156,13 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
     try {
       const data = await apiFetch<{ chat: ChatRow; messages: MessageRow[] }>(`/api/chats/${id}/messages`);
       if (seq !== msgSeqRef.current) return;
-      setMessages(data.messages);
+      setMsgError(false);
+      setMessages(Array.isArray(data.messages) ? data.messages : []);
       setChats((prev) => prev.map((c) => (c.id === id ? { ...c, oqilmagan: 0 } : c)));
     } catch {
-      if (seq === msgSeqRef.current) setMessages([]);
+      if (seq === msgSeqRef.current) {
+        setMsgError(true);
+      }
     }
   }, [apiFetch]);
 
@@ -322,7 +329,8 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
 
   const sendReply = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedId || !reply.trim()) return;
+    if (!selectedId || !reply.trim() || sendingReply) return;
+    setSendingReply(true);
     try {
       await apiFetch(`/api/chats/${selectedId}/reply`, {
         method: 'POST',
@@ -330,10 +338,12 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
       });
       setReply('');
       setAiSuggestions('');
-      loadMessages(selectedId);
+      await loadMessages(selectedId);
       loadChats({ keepSelection: true, silent: true });
     } catch (err) {
       showToast(err instanceof Error ? t(err.message) : t('errors.server'));
+    } finally {
+      setSendingReply(false);
     }
   };
 
@@ -555,16 +565,54 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
               </div>
 
               <div className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[420px]">
+                {msgError && (
+                  <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--danger)]/30 bg-[var(--danger)]/10 text-xs text-[var(--danger)] flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5">
+                      <AlertTriangle size={14} /> {t('inbox.load_failed')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => activeChat && loadMessages(activeChat.id)}
+                      className="gt-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-[11px] cursor-pointer"
+                    >
+                      <RefreshCw size={11} /> {t('inbox.retry')}
+                    </button>
+                  </div>
+                )}
+                {!msgError && messages.length === 0 && (
+                  <div className="flex flex-col items-start gap-2">
+                    {activeChat.oxirgi_matn ? (
+                      <>
+                        <div className="text-[11px] text-[var(--text-muted)]">{t('inbox.no_messages_history')}</div>
+                        <div className="max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)] whitespace-pre-wrap break-words">
+                          {activeChat.oxirgi_matn}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-xs text-[var(--text-muted)]">{t('common.empty')}</div>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => loadMessages(activeChat.id)}
+                      className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1 text-[11px] cursor-pointer"
+                    >
+                      <RefreshCw size={11} /> {t('inbox.retry')}
+                    </button>
+                  </div>
+                )}
                 {messages.map((m) => {
-                  const isOut = m.kim === 'xodim';
+                  const isOut = m.kim === 'xodim' || m.kim === 'bot';
                   const hasMedia = Boolean(m.fayl_yol);
                   const showCaption = !hasMedia || !isAutoMediaCaption(m.matn);
+                  const isFailed = isOut && Number(m.yuborilgan) < 0;
                   return (
                     <div key={m.id} className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
                       <div
                         className={`max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm space-y-2 ${
                           isOut
-                            ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                            ? isFailed
+                              ? 'bg-[var(--danger)]/15 text-[var(--text)] border border-[var(--danger)]/40'
+                              : 'bg-[var(--accent)] text-[var(--accent-contrast)]'
                             : 'bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)]'
                         }`}
                       >
@@ -573,7 +621,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                             filename={m.fayl_yol!}
                             mediaType={m.media_type || 'file'}
                             mediaName={m.media_name}
-                            isOut={isOut}
+                            isOut={isOut && !isFailed}
                             onOpenImage={(url, label) => setLightbox({ url, label })}
                           />
                         )}
@@ -583,10 +631,18 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                         <span className="font-mono-num">{fmtDateTime(m.vaqt)}</span>
                         {isOut && (
                           <span
-                            title={m.yuborilgan >= 1 ? t('inbox.msg_sent') : t('inbox.msg_queued')}
+                            title={
+                              isFailed
+                                ? t('inbox.msg_failed')
+                                : m.yuborilgan >= 2
+                                ? t('inbox.msg_sent')
+                                : t('inbox.msg_queued')
+                            }
                             className="inline-flex items-center"
                           >
-                            {m.yuborilgan >= 2 ? (
+                            {isFailed ? (
+                              <AlertTriangle size={13} className="text-[var(--danger)]" />
+                            ) : m.yuborilgan >= 2 ? (
                               <CheckCheck size={13} className="text-[var(--accent)]" />
                             ) : (
                               <Check size={13} className="opacity-70" />

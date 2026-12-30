@@ -280,6 +280,18 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
                   : t('integ.twofa_inactive')}
               </span>
             </div>
+            {(!data.mySessionExists || data.mySessionMismatch) && (
+              <div className="mt-2 p-3 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] space-y-1.5">
+                <div className="font-semibold text-[var(--text)]">{t('integ.step2_title')}</div>
+                <p className="text-[var(--text-secondary)] leading-relaxed">{t('integ.step2_desc')}</p>
+                <code className="block px-2.5 py-1.5 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[var(--text)] select-all">
+                  cd /var/www/grandturan &amp;&amp; bash ulash.sh
+                </code>
+                <div className="text-[10px] font-mono-num text-[var(--text-muted)]">
+                  Firma ID: <strong className="text-[var(--text)]">{data.myFirmaId}</strong> · User ID: <strong className="text-[var(--text)]">{data.myUserId}</strong>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
