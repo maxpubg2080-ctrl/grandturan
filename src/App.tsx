@@ -93,7 +93,7 @@ function Router() {
     content = <ClientsPage onNavigate={navigate} />;
   } else if (pathname === '/suhbatlar') {
     pageTitle = t('inbox.title');
-    content = <InboxPage />;
+    content = <InboxPage onNavigate={navigate} />;
   } else if (pathname === '/vazifalar') {
     pageTitle = t('tasks.title');
     content = <TasksPage />;

@@ -12,14 +12,22 @@ import asyncio
 import json
 import re
 import sqlite3
+import uuid
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 SESS = HERE / 'sessions'
+CHAT_MEDIA_DIR = HERE / 'data' / 'uploads' / 'chat'
 ZONE = ZoneInfo('Asia/Tashkent')
 SERVICE_PEERS = {777000, 42777}
+MAX_MEDIA_BYTES = 15 * 1024 * 1024
+ALLOWED_MEDIA_EXT = {
+    '.jpg', '.jpeg', '.png', '.webp', '.gif',
+    '.ogg', '.opus', '.mp3', '.m4a', '.wav', '.webm',
+    '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt', '.zip', '.rar',
+}
 
 
 def env(k, d=''):
@@ -66,13 +74,25 @@ def con():
 
 
 def ensure_tg_phone_col():
+    CHAT_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
     c = con()
-    try:
-        c.execute("ALTER TABLE suhbatlar ADD COLUMN tg_phone TEXT DEFAULT ''")
-        c.commit()
-    except Exception:
-        pass
+    for sql in [
+        "ALTER TABLE suhbatlar ADD COLUMN tg_phone TEXT DEFAULT ''",
+        "ALTER TABLE xabarlar ADD COLUMN media_type TEXT DEFAULT ''",
+        "ALTER TABLE xabarlar ADD COLUMN media_name TEXT DEFAULT ''",
+    ]:
+        try:
+            c.execute(sql)
+            c.commit()
+        except Exception:
+            pass
     c.close()
+
+
+def safe_media_filename(name):
+    if not name or '..' in name or '/' in name or '\\' in name:
+        return False
+    return bool(re.match(r'^[a-zA-Z0-9._-]+$', name))
 
 
 def sessions():
@@ -115,7 +135,7 @@ def baseline(firma, user):
     return m
 
 
-def save_in(firma, user, tg_phone, peer, name, text, dt):
+def save_in(firma, user, tg_phone, peer, name, text, dt, fayl_yol='', media_type='', media_name=''):
     if int(peer) in SERVICE_PEERS:
         return
     c = con()
@@ -154,9 +174,9 @@ def save_in(firma, user, tg_phone, peer, name, text, dt):
         row = c.execute('SELECT COALESCE(firma_id, 0) fid FROM users WHERE id=?', (user,)).fetchone()
         msg_firma = int(row['fid']) if row else 0
     c.execute(
-        "INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) "
-        "VALUES (?,?,?,?,1,?,?)",
-        (msg_firma, sid, 'mijoz', text[:2000], dt, 'tg')
+        "INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal, fayl_yol, media_type, media_name) "
+        "VALUES (?,?,?,?,1,?,?,?,?,?)",
+        (msg_firma, sid, 'mijoz', text[:2000], dt, 'tg', fayl_yol or '', media_type or '', (media_name or '')[:120])
     )
     c.commit()
     c.close()
@@ -169,21 +189,23 @@ async def sender(firma, user, cl, bases):
             c = con()
             if firma == 0:
                 rows = c.execute(
-                    "SELECT x.id, x.matn, s.tashqi_id, s.masul_id FROM xabarlar x "
-                    "JOIN suhbatlar s ON s.id = x.suhbat_id "
+                    "SELECT x.id, x.matn, x.fayl_yol, x.media_type, x.media_name, s.tashqi_id, s.masul_id "
+                    "FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id "
                     "WHERE s.masul_id=? AND s.kanal='tg' AND x.id>? "
                     "AND x.kim IN ('bot','xodim') "
-                    "AND COALESCE(x.yuborilgan,0)<>2 AND TRIM(COALESCE(x.matn,''))<>'' "
+                    "AND COALESCE(x.yuborilgan,0)<>2 "
+                    "AND (TRIM(COALESCE(x.matn,''))<>'' OR TRIM(COALESCE(x.fayl_yol,''))<>'') "
                     "ORDER BY x.id LIMIT 20",
                     (user, bases[key])
                 ).fetchall()
             else:
                 rows = c.execute(
-                    "SELECT x.id, x.matn, s.tashqi_id, s.masul_id FROM xabarlar x "
-                    "JOIN suhbatlar s ON s.id = x.suhbat_id "
+                    "SELECT x.id, x.matn, x.fayl_yol, x.media_type, x.media_name, s.tashqi_id, s.masul_id "
+                    "FROM xabarlar x JOIN suhbatlar s ON s.id = x.suhbat_id "
                     "WHERE s.firma_id=? AND s.masul_id=? AND s.kanal='tg' AND x.id>? "
                     "AND x.kim IN ('bot','xodim') "
-                    "AND COALESCE(x.yuborilgan,0)<>2 AND TRIM(COALESCE(x.matn,''))<>'' "
+                    "AND COALESCE(x.yuborilgan,0)<>2 "
+                    "AND (TRIM(COALESCE(x.matn,''))<>'' OR TRIM(COALESCE(x.fayl_yol,''))<>'') "
                     "ORDER BY x.id LIMIT 20",
                     (firma, user, bases[key])
                 ).fetchall()
@@ -197,9 +219,28 @@ async def sender(firma, user, cl, bases):
                     c.commit()
                     continue
                 try:
+                    fayl_yol = str(r['fayl_yol'] or '').strip()
+                    media_type = str(r['media_type'] or '').strip()
+                    raw_text = str(r['matn'] or '').strip()
                     # Strictly send ONLY from this exact user's own session (no cross-user fallback!)
-                    await cl.send_message(int(peer_raw), r['matn'])
-                    print(f'[{firma}/{user}] YUBORILDI ->', peer_raw, r['matn'][:40], flush=True)
+                    if fayl_yol and safe_media_filename(fayl_yol):
+                        fpath = (CHAT_MEDIA_DIR / fayl_yol).resolve()
+                        if fpath.is_file() and CHAT_MEDIA_DIR.resolve() in fpath.parents:
+                            fallback_labels = {'[Rasm]', '[Ovozli xabar]', '[Fayl]'}
+                            caption = '' if (raw_text in fallback_labels or raw_text.startswith('[Fayl: ')) else raw_text
+                            await cl.send_file(
+                                int(peer_raw),
+                                str(fpath),
+                                caption=caption or None,
+                                voice_note=(media_type == 'voice'),
+                            )
+                            print(f'[{firma}/{user}] MEDIA YUBORILDI ->', peer_raw, media_type, fayl_yol, flush=True)
+                        elif raw_text:
+                            await cl.send_message(int(peer_raw), raw_text)
+                            print(f'[{firma}/{user}] YUBORILDI ->', peer_raw, raw_text[:40], flush=True)
+                    elif raw_text:
+                        await cl.send_message(int(peer_raw), raw_text)
+                        print(f'[{firma}/{user}] YUBORILDI ->', peer_raw, raw_text[:40], flush=True)
                     c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
                     await asyncio.sleep(1.2)
                 except Exception as e:
@@ -327,15 +368,74 @@ async def main():
                     snd = await event.get_sender()
                     if getattr(snd, 'bot', False) or getattr(snd, 'is_self', False):
                         return
-                    txt = (event.message.message or '').strip()
+                    msg = event.message
+                    txt = (msg.message or '').strip()
+                    fayl_yol = ''
+                    media_type = ''
+                    media_name = ''
+
+                    if getattr(msg, 'photo', None):
+                        media_type = 'image'
+                        ext = '.jpg'
+                        media_name = f'photo{ext}'
+                    elif getattr(msg, 'voice', None):
+                        media_type = 'voice'
+                        ext = '.ogg'
+                        media_name = f'voice{ext}'
+                    elif getattr(msg, 'audio', None):
+                        media_type = 'voice'
+                        orig = getattr(getattr(msg, 'file', None), 'name', '') or ''
+                        raw_ext = Path(orig).suffix.lower()
+                        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp3'
+                        media_name = orig or f'audio{ext}'
+                    elif getattr(msg, 'document', None):
+                        orig = getattr(getattr(msg, 'file', None), 'name', '') or ''
+                        raw_ext = Path(orig).suffix.lower()
+                        f_mime = (getattr(getattr(msg, 'file', None), 'mime_type', '') or '').lower()
+                        if f_mime.startswith('image/'):
+                            media_type = 'image'
+                            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.jpg'
+                        elif f_mime.startswith('audio/'):
+                            media_type = 'voice'
+                            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.ogg'
+                        else:
+                            media_type = 'file'
+                            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.bin'
+                        media_name = orig or f'file{ext}'
+
+                    if media_type:
+                        file_size = getattr(getattr(msg, 'file', None), 'size', 0) or 0
+                        if file_size <= MAX_MEDIA_BYTES:
+                            try:
+                                CHAT_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
+                                ext_safe = ext if ext in ALLOWED_MEDIA_EXT else '.bin'
+                                if ext_safe != '.bin':
+                                    fname = f'{uuid.uuid4().hex}{ext_safe}'
+                                    dest = CHAT_MEDIA_DIR / fname
+                                    saved = await msg.download_media(file=str(dest))
+                                    if saved and Path(saved).is_file():
+                                        fayl_yol = Path(saved).name
+                            except Exception as dl_err:
+                                print(f'[{f}/{u}] XATO media yuklab olish:', dl_err, flush=True)
+                        else:
+                            media_name = f'{media_name} (>15MB)'
+
                     if not txt:
-                        return
+                        if media_type == 'image':
+                            txt = '[Rasm]'
+                        elif media_type == 'voice':
+                            txt = '[Ovozli xabar]'
+                        elif media_type == 'file':
+                            txt = f'[Fayl: {media_name}]' if media_name else '[Fayl]'
+                        else:
+                            return
+
                     name = ' '.join(filter(None, [getattr(snd, 'first_name', None),
                                                   getattr(snd, 'last_name', None)]))
                     if not name:
                         name = getattr(snd, 'username', '') or str(event.chat_id)
-                    save_in(f, u, ph, event.chat_id, name, txt, now())
-                    print(f'[{f}/{u}] KELDI <-', name, txt[:40], flush=True)
+                    save_in(f, u, ph, event.chat_id, name, txt, now(), fayl_yol, media_type, media_name)
+                    print(f'[{f}/{u}] KELDI <-', name, media_type or 'text', txt[:40], flush=True)
                 except Exception as e:
                     print(f'[{f}/{u}] XATO kirish:', e, flush=True)
             return _h

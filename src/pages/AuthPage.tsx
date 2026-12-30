@@ -12,6 +12,7 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
+  const [deliveryChannel, setDeliveryChannel] = useState<'telegram' | 'sms' | ''>('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -177,6 +178,7 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
         setError(t(data.error || 'auth.phone_mismatch'));
         return;
       }
+      setDeliveryChannel(data.channel === 'sms' ? 'sms' : 'telegram');
       setStep('code');
     } catch {
       setError(t('errors.server'));
@@ -492,6 +494,11 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
 
               {step === 'code' && (
                 <form onSubmit={handleVerify} noValidate className="mt-6 space-y-4">
+                  {deliveryChannel && (
+                    <div className="px-3.5 py-2.5 text-xs font-medium rounded-[var(--radius-sm)] bg-[var(--accent-weak)] text-[var(--text)] border border-[var(--accent-border)]">
+                      {deliveryChannel === 'sms' ? t('auth.code_sent_sms') : t('auth.code_sent_tg')}
+                    </div>
+                  )}
                   <div>
                     <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1.5" htmlFor="gt-code">
                       {t('auth.code_label')}
@@ -508,6 +515,17 @@ export function AuthPage({ onSuccess }: { onSuccess: () => void }) {
                   </div>
                   <button type="submit" disabled={loading} className="gt-btn-primary w-full py-2.5 text-sm cursor-pointer">
                     {t('auth.verify_code')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStep('phone');
+                      setCode('');
+                      setError('');
+                    }}
+                    className="gt-btn-secondary w-full py-2 text-xs cursor-pointer"
+                  >
+                    {t('auth.back_to_login')}
                   </button>
                 </form>
               )}

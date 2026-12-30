@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Archive, Download, KeyRound, Loader2, Lock, Moon, Send, Sparkles, Sun, X } from 'lucide-react';
+import { Archive, Check, Copy, Download, ExternalLink, KeyRound, Loader2, Lock, Moon, Send, ShieldCheck, Sparkles, Sun, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { ThemeMode } from '../shared/theme';
 
@@ -11,9 +11,31 @@ interface SessionInfo {
   current: boolean;
 }
 
+interface ProfileTgInfo {
+  firmaId: number;
+  userId: number;
+  login: string;
+  tgChat: string;
+  telegramRaqam: string;
+  telefon: string;
+  botConfigured: boolean;
+  botUsername: string;
+  personalToken: string;
+  eskizConfigured: boolean;
+  twoFaActive: boolean;
+  sessionConnected: boolean;
+  sessionPhone: string;
+  sessionName: string;
+  sessionUsername: string;
+}
+
 export function ProfilePage() {
-  const { user, locale, t, apiFetch, authHeaders, showToast, design, saveDesignInstant } = useApp();
+  const { user, locale, t, apiFetch, authHeaders, showToast, design, saveDesignInstant, refreshAuth } = useApp();
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [tgInfo, setTgInfo] = useState<ProfileTgInfo | null>(null);
+  const [tgPhoneDraft, setTgPhoneDraft] = useState('');
+  const [savingPhone, setSavingPhone] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string>('');
   const [passOpen, setPassOpen] = useState(false);
   const [passForm, setPassForm] = useState({ oldPassword: '', newPassword: '' });
 
@@ -33,9 +55,50 @@ export function ProfilePage() {
     }
   }, [apiFetch]);
 
+  const loadTgInfo = useCallback(async () => {
+    try {
+      const info = await apiFetch<ProfileTgInfo>('/api/profile/tg-info');
+      setTgInfo(info);
+      setTgPhoneDraft(info.telegramRaqam || info.telefon || '');
+    } catch {
+      // ignore
+    }
+  }, [apiFetch]);
+
   useEffect(() => {
     loadSessions();
-  }, [loadSessions]);
+    loadTgInfo();
+  }, [loadSessions, loadTgInfo]);
+
+  const copyCommand = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCmd(key);
+      showToast(t('profile.tg_cmd_copied'));
+      window.setTimeout(() => setCopiedCmd((prev) => (prev === key ? '' : prev)), 2000);
+    } catch {
+      // fallback ignored
+    }
+  };
+
+  const saveMyPhone = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tgPhoneDraft.trim()) return;
+    setSavingPhone(true);
+    try {
+      await apiFetch('/api/integrations/my-telegram', {
+        method: 'POST',
+        body: JSON.stringify({ phone: tgPhoneDraft.trim() }),
+      });
+      await refreshAuth();
+      await loadTgInfo();
+      showToast(t('profile.tg_phone_saved'));
+    } catch (err) {
+      showToast(err instanceof Error ? t(err.message) : t('errors.server'));
+    } finally {
+      setSavingPhone(false);
+    }
+  };
 
   const revokeOne = async (id: string) => {
     try {
@@ -316,21 +379,122 @@ export function ProfilePage() {
       {/* Right Column matching image_654127a5.png */}
       <div className="lg:col-span-4 space-y-5">
         {/* TELEGRAM */}
-        <div className="gt-card p-6 space-y-2.5">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-            {t('profile.telegram')}
+        <div className="gt-card p-6 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              {t('profile.telegram')}
+            </div>
+            <span className="font-mono-num text-[11px] text-[var(--text-muted)]">
+              {t('profile.tg_ids_label')}: <strong className="text-[var(--text)]">{tgInfo ? `${tgInfo.firmaId} / ${tgInfo.userId}` : '—'}</strong>
+            </span>
           </div>
+
           <p className="text-xs text-[var(--text-muted)] leading-relaxed">{t('profile.tg_desc')}</p>
-          <div className="pt-1 inline-flex items-center gap-2 text-xs font-semibold text-[var(--text)]">
-            <Send size={13} className="text-[var(--accent)]" />
-            {user?.tg_chat ? (
-              <span>
-                {t('profile.tg_connected')} · <span className="font-mono-num">{user.tg_chat}</span>
+
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-2 py-1.5 border-b border-[var(--border)]">
+              <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                <Send size={13} className="text-[var(--accent)]" /> Bot
               </span>
-            ) : (
-              <span className="text-[var(--text-muted)]">{t('profile.tg_disconnected')}</span>
-            )}
+              {user?.tg_chat ? (
+                <span className="font-semibold text-emerald-500">
+                  {t('profile.tg_connected')} · <span className="font-mono-num">{user.tg_chat}</span>
+                </span>
+              ) : (
+                <span className="text-[var(--text-muted)]">{t('profile.tg_disconnected')}</span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 py-1.5 border-b border-[var(--border)]">
+              <span className="text-[var(--text-muted)]">{t('profile.tg_session_label')}</span>
+              {tgInfo?.sessionConnected ? (
+                <span className="font-semibold text-emerald-500 text-right">
+                  {t('profile.tg_session_ok')}
+                  {tgInfo.sessionPhone ? <span className="font-mono-num ml-1">({tgInfo.sessionPhone})</span> : null}
+                </span>
+              ) : (
+                <span className="text-[var(--text-muted)] text-right text-[11px]">{t('profile.tg_session_no')}</span>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2 py-1.5">
+              <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
+                <ShieldCheck size={13} className={tgInfo?.twoFaActive ? 'text-emerald-500' : 'text-[var(--text-muted)]'} />
+                {t('profile.tg_2fa_note')}
+              </span>
+              <span className={tgInfo?.twoFaActive ? 'font-semibold text-emerald-500' : 'text-[var(--text-muted)] text-[11px]'}>
+                {tgInfo?.twoFaActive ? t('profile.tg_2fa_active') : t('profile.tg_2fa_inactive')}
+              </span>
+            </div>
           </div>
+
+          {tgInfo && (
+            <div className="space-y-2.5 pt-2 border-t border-[var(--border)]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[var(--text)]">{t('profile.tg_link_bot')}</span>
+                {tgInfo.botUsername && (
+                  <a
+                    href={`https://t.me/${tgInfo.botUsername}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--accent)] hover:underline"
+                  >
+                    @{tgInfo.botUsername} <ExternalLink size={11} />
+                  </a>
+                )}
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">{t('profile.tg_cmd_hint')}</p>
+
+              {tgInfo.personalToken && (
+                <div className="space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{t('profile.tg_token_hint')}</div>
+                  <div className="flex items-center gap-1.5">
+                    <code className="flex-1 min-w-0 truncate px-2.5 py-1.5 text-[11px] font-mono-num rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)] text-[var(--text)]">
+                      /login {tgInfo.personalToken}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyCommand('token', `/login ${tgInfo.personalToken}`)}
+                      aria-label={t('profile.tg_cmd_copy')}
+                      className="gt-btn-secondary p-1.5 shrink-0 cursor-pointer"
+                    >
+                      {copiedCmd === 'token' ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{t('profile.tg_login_hint')}</div>
+                <code className="block truncate px-2.5 py-1.5 text-[11px] font-mono-num rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)] text-[var(--text-secondary)]">
+                  /login {tgInfo.login} PAROL
+                </code>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={saveMyPhone} className="space-y-2 pt-2 border-t border-[var(--border)]">
+            <label htmlFor="profile-tg-phone" className="block text-[11px] font-semibold text-[var(--text)]">
+              {t('profile.tg_phone_title')}
+            </label>
+            <div className="flex items-center gap-2">
+              <input
+                id="profile-tg-phone"
+                type="tel"
+                value={tgPhoneDraft}
+                onChange={(e) => setTgPhoneDraft(e.target.value)}
+                placeholder="+998901234567"
+                className="gt-input flex-1 min-w-0 px-3 py-1.5 text-xs font-mono-num"
+              />
+              <button
+                type="submit"
+                disabled={savingPhone || !tgPhoneDraft.trim()}
+                className="gt-btn-primary px-3 py-1.5 text-xs shrink-0 cursor-pointer disabled:opacity-50"
+              >
+                {savingPhone ? t('common.loading') : t('common.save')}
+              </button>
+            </div>
+          </form>
         </div>
 
         {/* KO'RINISH */}

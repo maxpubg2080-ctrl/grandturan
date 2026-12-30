@@ -1,8 +1,27 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, Lock, Send, Sparkles, Star, UserPlus, X } from 'lucide-react';
+import {
+  Bot,
+  Check,
+  CheckCheck,
+  Download,
+  ExternalLink,
+  Loader2,
+  Lock,
+  Mic,
+  Paperclip,
+  Send,
+  Sparkles,
+  Square,
+  Star,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import { useApp } from '../lib/context';
 import { SegmentedTabs } from '../components/UI';
+import { ChatMediaBubble } from '../components/ChatMediaBubble';
 import { fmtDateTime } from '../shared/i18n-core';
+import { formatRecordingTime } from '../shared/chat-media';
 
 interface ChatRow {
   id: number;
@@ -24,12 +43,21 @@ interface MessageRow {
   yuborilgan: number;
   baho: string;
   ball: number | null;
+  fayl_yol?: string;
+  media_type?: string;
+  media_name?: string;
 }
 
 const CHANNEL_LABEL: Record<string, string> = { tg: 'TG', ig: 'IG', wa: 'WA' };
+const FALLBACK_MEDIA_LABELS = new Set(['[Rasm]', '[Ovozli xabar]', '[Fayl]']);
 
-export function InboxPage() {
-  const { t, user, apiFetch, showToast, readOnly, refreshAuth } = useApp();
+function isAutoMediaCaption(text: string): boolean {
+  const t = String(text || '').trim();
+  return !t || FALLBACK_MEDIA_LABELS.has(t) || t.startsWith('[Fayl: ');
+}
+
+export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void }) {
+  const { t, user, apiFetch, authHeaders, showToast, readOnly, refreshAuth } = useApp();
   const [channel, setChannel] = useState('all');
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [loadingChats, setLoadingChats] = useState(false);
@@ -43,13 +71,67 @@ export function InboxPage() {
   const [phoneInput, setPhoneInput] = useState('');
   const [linkingPhone, setLinkingPhone] = useState(false);
 
+  // Media & voice states
+  const [uploading, setUploading] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [recSeconds, setRecSeconds] = useState(0);
+  const [lightbox, setLightbox] = useState<{ url: string; label: string } | null>(null);
+
   const chatSeqRef = useRef(0);
   const msgSeqRef = useRef(0);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const endOfMessagesRef = useRef<HTMLDivElement | null>(null);
+  const prevMsgCountRef = useRef(0);
+  const prevSelectedRef = useRef<number | null>(null);
+
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recChunksRef = useRef<Blob[]>([]);
+  const recTimerRef = useRef<number | null>(null);
+  const recCancelledRef = useRef(false);
+
   const myTgPhone = String(user?.telegram_raqam || '').trim();
 
-  const loadChats = useCallback(async (opts?: { keepSelection?: boolean }) => {
+  const stopRecordingResources = useCallback(() => {
+    if (recTimerRef.current !== null) {
+      window.clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((tr) => tr.stop());
+      streamRef.current = null;
+    }
+    recorderRef.current = null;
+    setRecording(false);
+    setRecSeconds(0);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      recCancelledRef.current = true;
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      stopRecordingResources();
+    };
+  }, [stopRecordingResources]);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightbox(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightbox]);
+
+  const loadChats = useCallback(async (opts?: { keepSelection?: boolean; silent?: boolean }) => {
     const seq = ++chatSeqRef.current;
-    setLoadingChats(true);
+    if (!opts?.silent) setLoadingChats(true);
     try {
       const rows = await apiFetch<ChatRow[]>(`/api/chats?kanal=${channel}`);
       if (seq !== chatSeqRef.current) return;
@@ -61,7 +143,7 @@ export function InboxPage() {
     } catch {
       // ignore
     } finally {
-      if (seq === chatSeqRef.current) setLoadingChats(false);
+      if (seq === chatSeqRef.current && !opts?.silent) setLoadingChats(false);
     }
   }, [apiFetch, channel]);
 
@@ -90,6 +172,131 @@ export function InboxPage() {
       setMessages([]);
     }
   }, [selectedId, loadMessages]);
+
+  // Live 5-second polling like Telegram
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      loadChats({ keepSelection: true, silent: true });
+      if (selectedId) {
+        loadMessages(selectedId);
+      }
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [selectedId, loadChats, loadMessages]);
+
+  // Auto-scroll on chat switch or new message
+  useEffect(() => {
+    const switched = prevSelectedRef.current !== selectedId;
+    const grew = messages.length > prevMsgCountRef.current;
+    if ((switched || grew) && messages.length > 0) {
+      endOfMessagesRef.current?.scrollIntoView({ behavior: switched ? 'auto' : 'smooth' });
+    }
+    prevSelectedRef.current = selectedId;
+    prevMsgCountRef.current = messages.length;
+  }, [messages, selectedId]);
+
+  const uploadMediaFile = useCallback(
+    async (file: File | Blob, filename: string, mediaType?: 'voice' | 'image' | 'file') => {
+      if (!selectedId || readOnly) return;
+      setUploading(true);
+      try {
+        const fd = new FormData();
+        fd.append('file', file, filename);
+        if (mediaType) fd.append('media_type', mediaType);
+        if (reply.trim()) fd.append('matn', reply.trim());
+        const res = await fetch(`/api/chats/${selectedId}/media`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders(),
+          body: fd,
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data?.error === 'UNSUPPORTED_FILE_TYPE') {
+            showToast(t('inbox.unsupported_file'));
+          } else {
+            showToast(t('errors.server'));
+          }
+          return;
+        }
+        setReply('');
+        setAiSuggestions('');
+        await loadMessages(selectedId);
+        loadChats({ keepSelection: true, silent: true });
+      } catch {
+        showToast(t('errors.server'));
+      } finally {
+        setUploading(false);
+      }
+    },
+    [selectedId, readOnly, reply, authHeaders, showToast, t, loadMessages, loadChats]
+  );
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    uploadMediaFile(file, file.name);
+  };
+
+  const startVoiceRecording = async () => {
+    if (!selectedId || readOnly || recording || uploading) return;
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast(t('inbox.mic_denied'));
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      recCancelledRef.current = false;
+      recChunksRef.current = [];
+
+      const mimeCandidates = ['audio/ogg;codecs=opus', 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+      const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) recChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        const chunks = recChunksRef.current;
+        const cancelled = recCancelledRef.current;
+        const usedMime = recorder.mimeType || mimeType || 'audio/webm';
+        stopRecordingResources();
+        if (cancelled || chunks.length === 0) return;
+        const ext = usedMime.includes('ogg') ? '.ogg' : usedMime.includes('mp4') ? '.m4a' : '.webm';
+        const blob = new Blob(chunks, { type: usedMime });
+        uploadMediaFile(blob, `voice-${Date.now()}${ext}`, 'voice');
+      };
+
+      recorder.start();
+      setRecording(true);
+      setRecSeconds(0);
+      recTimerRef.current = window.setInterval(() => {
+        setRecSeconds((prev) => prev + 1);
+      }, 1000);
+    } catch {
+      stopRecordingResources();
+      showToast(t('inbox.mic_denied'));
+    }
+  };
+
+  const finishVoiceRecording = () => {
+    if (!recorderRef.current || recorderRef.current.state === 'inactive') return;
+    recCancelledRef.current = false;
+    recorderRef.current.stop();
+  };
+
+  const cancelVoiceRecording = () => {
+    recCancelledRef.current = true;
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    } else {
+      stopRecordingResources();
+    }
+  };
 
   const linkPersonalPhone = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,7 +331,7 @@ export function InboxPage() {
       setReply('');
       setAiSuggestions('');
       loadMessages(selectedId);
-      loadChats({ keepSelection: true });
+      loadChats({ keepSelection: true, silent: true });
     } catch (err) {
       showToast(err instanceof Error ? t(err.message) : t('errors.server'));
     }
@@ -277,13 +484,22 @@ export function InboxPage() {
         </div>
       )}
 
-      <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[540px]">
+      <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[560px]">
         {/* Left pane: thread list */}
-        <div className="border-r border-[var(--border)] flex flex-col max-h-[600px] overflow-y-auto">
+        <div className="border-r border-[var(--border)] flex flex-col max-h-[620px] overflow-y-auto">
           {loadingChats && chats.length === 0 ? (
             <div className="p-6 text-xs text-[var(--text-muted)] text-center">{t('common.loading')}</div>
           ) : chats.length === 0 ? (
-            <div className="p-6 text-xs text-[var(--text-muted)] text-center">{t('common.empty')}</div>
+            <div className="p-6 text-center space-y-3">
+              <div className="text-xs text-[var(--text-muted)]">{t('common.empty')}</div>
+              <button
+                type="button"
+                onClick={() => (onNavigate ? onNavigate('/ulanishlar') : window.location.assign('/ulanishlar'))}
+                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
+              >
+                <ExternalLink size={12} /> {t('inbox.open_integrations')}
+              </button>
+            </div>
           ) : (
             chats.map((c) => {
               const active = c.id === selectedId;
@@ -319,7 +535,7 @@ export function InboxPage() {
         {/* Right pane: messages */}
         <div className="md:col-span-2 flex flex-col">
           {!activeChat ? (
-            <div className="flex-1 flex items-center justify-center text-sm text-[var(--text-muted)]">
+            <div className="flex-1 flex items-center justify-center text-sm text-[var(--text-muted)] p-6">
               {t('inbox.select_chat')}
             </div>
           ) : (
@@ -338,22 +554,45 @@ export function InboxPage() {
                 )}
               </div>
 
-              <div className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[380px]">
+              <div className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[420px]">
                 {messages.map((m) => {
                   const isOut = m.kim === 'xodim';
+                  const hasMedia = Boolean(m.fayl_yol);
+                  const showCaption = !hasMedia || !isAutoMediaCaption(m.matn);
                   return (
                     <div key={m.id} className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
                       <div
-                        className={`max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm ${
+                        className={`max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm space-y-2 ${
                           isOut
                             ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
                             : 'bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)]'
                         }`}
                       >
-                        <div className="whitespace-pre-wrap">{m.matn}</div>
+                        {hasMedia && (
+                          <ChatMediaBubble
+                            filename={m.fayl_yol!}
+                            mediaType={m.media_type || 'file'}
+                            mediaName={m.media_name}
+                            isOut={isOut}
+                            onOpenImage={(url, label) => setLightbox({ url, label })}
+                          />
+                        )}
+                        {showCaption && <div className="whitespace-pre-wrap break-words">{m.matn}</div>}
                       </div>
                       <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
                         <span className="font-mono-num">{fmtDateTime(m.vaqt)}</span>
+                        {isOut && (
+                          <span
+                            title={m.yuborilgan >= 1 ? t('inbox.msg_sent') : t('inbox.msg_queued')}
+                            className="inline-flex items-center"
+                          >
+                            {m.yuborilgan >= 2 ? (
+                              <CheckCheck size={13} className="text-[var(--accent)]" />
+                            ) : (
+                              <Check size={13} className="opacity-70" />
+                            )}
+                          </span>
+                        )}
                         {isOut && (
                           <button
                             type="button"
@@ -373,6 +612,7 @@ export function InboxPage() {
                     </div>
                   );
                 })}
+                <div ref={endOfMessagesRef} />
               </div>
 
               {aiSuggestions && (
@@ -381,32 +621,130 @@ export function InboxPage() {
                 </div>
               )}
 
-              <form onSubmit={sendReply} className="p-4 border-t border-[var(--border)] flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={aiBusy}
-                  onClick={runAiReply}
-                  title={t('inbox.ai_reply')}
-                  aria-label={t('inbox.ai_reply')}
-                  className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs shrink-0 cursor-pointer"
-                >
-                  <Sparkles size={14} /> <span className="hidden sm:inline">{t('inbox.ai_reply')}</span>
-                </button>
-                <input
-                  type="text"
-                  value={reply}
-                  onChange={(e) => setReply(e.target.value)}
-                  placeholder={t('inbox.reply_placeholder')}
-                  className="gt-input flex-1 px-3 py-2 text-sm min-w-0"
-                />
-                <button type="submit" disabled={readOnly || !reply.trim()} className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs shrink-0 cursor-pointer">
-                  <Send size={14} /> {t('inbox.send')}
-                </button>
-              </form>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar"
+                onChange={handleFileChange}
+                className="hidden"
+                aria-hidden="true"
+              />
+
+              {recording ? (
+                <div className="p-4 border-t border-[var(--border)] flex items-center justify-between gap-3 bg-[var(--surface-subtle)]">
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[var(--danger)]">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[var(--danger)] animate-pulse" />
+                    <span>{t('inbox.recording')}</span>
+                    <span className="font-mono-num text-[var(--text)]">{formatRecordingTime(recSeconds)}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={cancelVoiceRecording}
+                      aria-label={t('inbox.cancel_voice')}
+                      className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer"
+                    >
+                      <Trash2 size={14} /> <span className="hidden sm:inline">{t('inbox.cancel_voice')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={finishVoiceRecording}
+                      className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer"
+                    >
+                      <Square size={12} fill="currentColor" /> <span>{t('inbox.stop_voice')}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <form onSubmit={sendReply} className="p-4 border-t border-[var(--border)] flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={aiBusy}
+                    onClick={runAiReply}
+                    title={t('inbox.ai_reply')}
+                    aria-label={t('inbox.ai_reply')}
+                    className="gt-btn-secondary inline-flex items-center justify-center p-2 text-xs shrink-0 cursor-pointer"
+                  >
+                    <Sparkles size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={readOnly || uploading}
+                    onClick={() => fileInputRef.current?.click()}
+                    title={t('inbox.attach_file')}
+                    aria-label={t('inbox.attach_file')}
+                    className="gt-btn-secondary inline-flex items-center justify-center p-2 text-xs shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    {uploading ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
+                  </button>
+                  <input
+                    type="text"
+                    value={reply}
+                    onChange={(e) => setReply(e.target.value)}
+                    placeholder={uploading ? t('inbox.uploading') : t('inbox.reply_placeholder')}
+                    className="gt-input flex-1 px-3 py-2 text-sm min-w-0"
+                  />
+                  {reply.trim() ? (
+                    <button
+                      type="submit"
+                      disabled={readOnly || uploading}
+                      className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <Send size={14} /> <span className="hidden sm:inline">{t('inbox.send')}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={readOnly || uploading}
+                      onClick={startVoiceRecording}
+                      title={t('inbox.record_voice')}
+                      aria-label={t('inbox.record_voice')}
+                      className="gt-btn-primary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <Mic size={15} />
+                    </button>
+                  )}
+                </form>
+              )}
             </>
           )}
         </div>
       </div>
+
+      {/* Image Lightbox */}
+      {lightbox && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.label}
+          onClick={() => setLightbox(null)}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-4 gap-4"
+        >
+          <div className="flex items-center gap-3 self-end" onClick={(e) => e.stopPropagation()}>
+            <a
+              href={lightbox.url}
+              download={lightbox.label}
+              className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+            >
+              <Download size={14} /> {t('inbox.download_file')}
+            </a>
+            <button
+              type="button"
+              onClick={() => setLightbox(null)}
+              aria-label={t('common.close')}
+              className="gt-btn-secondary p-2 cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <img
+            src={lightbox.url}
+            alt={lightbox.label}
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[82vh] rounded-[var(--radius-sm)] shadow-2xl object-contain"
+          />
+        </div>
+      )}
     </div>
   );
 }

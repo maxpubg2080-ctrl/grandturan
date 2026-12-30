@@ -251,7 +251,9 @@ export function initDb() {
       baho TEXT DEFAULT '',
       ball INTEGER,
       kanal TEXT DEFAULT 'tg',
-      fayl_yol TEXT DEFAULT ''
+      fayl_yol TEXT DEFAULT '',
+      media_type TEXT DEFAULT '',
+      media_name TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS fayllar (
@@ -460,6 +462,8 @@ function runMigrations() {
     `ALTER TABLE firmalar ADD COLUMN xodim_qoshish_ruxsat INTEGER DEFAULT 0`,
     `ALTER TABLE suhbatlar ADD COLUMN kelgan_vaqt TEXT DEFAULT ''`,
     `ALTER TABLE suhbatlar ADD COLUMN tg_phone TEXT DEFAULT ''`,
+    `ALTER TABLE xabarlar ADD COLUMN media_type TEXT DEFAULT ''`,
+    `ALTER TABLE xabarlar ADD COLUMN media_name TEXT DEFAULT ''`,
     `ALTER TABLE users ADD COLUMN telegram_raqam TEXT DEFAULT ''`,
     `ALTER TABLE fayllar ADD COLUMN holat TEXT DEFAULT 'yuklangan'`,
     `ALTER TABLE fayllar ADD COLUMN orphaned_at TEXT DEFAULT ''`,

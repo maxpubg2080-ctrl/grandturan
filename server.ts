@@ -31,6 +31,7 @@ import { canAccessRoute, isChatOwnedByUser, personalChatScope, Role, scopeSql } 
 import { Locale, normalizeLocale } from './src/shared/i18n-core';
 import { rankKpis } from './src/shared/kpi';
 import { isValidHex } from './src/shared/theme';
+import { chatMediaPreview, classifyChatMedia, isSafeMediaFilename } from './src/shared/chat-media';
 
 initDb();
 
@@ -47,6 +48,14 @@ app.use(cookieParser(SESSION_SECRET));
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+const CHAT_MEDIA_DIR = path.resolve(process.cwd(), 'data', 'uploads', 'chat');
+fs.mkdirSync(CHAT_MEDIA_DIR, { recursive: true });
+
+const chatUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 20 * 1024 * 1024 },
 });
 
 // Load i18n JSON dictionaries from disk
@@ -697,6 +706,23 @@ function resolveBotTokenForUser(firm: FirmRow | null): string {
   return first?.bot_token || '';
 }
 
+const botUsernameCache = new Map<string, { username: string; exp: number }>();
+async function resolveBotUsername(botToken: string): Promise<string> {
+  if (!botToken) return '';
+  const hash = crypto.createHash('sha256').update(botToken).digest('hex').slice(0, 16);
+  const cached = botUsernameCache.get(hash);
+  if (cached && cached.exp > Date.now()) return cached.username;
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${botToken}/getMe`);
+    const data = (await r.json().catch(() => null)) as { ok?: boolean; result?: { username?: string } } | null;
+    const username = data?.ok ? String(data.result?.username || '') : '';
+    botUsernameCache.set(hash, { username, exp: Date.now() + 10 * 60 * 1000 });
+    return username;
+  } catch {
+    return '';
+  }
+}
+
 function readTelegramSessions(): Array<{
   firmaId: number;
   userId: number;
@@ -761,7 +787,8 @@ app.post('/api/auth/login', (req, res) => {
 
   const firm = loadFirm(row.firma_id);
   const botToken = resolveBotTokenForUser(firm);
-  const hasEskiz = Boolean(process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD && row.telefon);
+  const effectivePhone = String(row.telegram_raqam || row.telefon || '').trim();
+  const hasEskiz = Boolean(process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD && effectivePhone);
   const hasTgBot = Boolean(botToken && row.tg_chat);
   // Only require 2FA when THIS specific user actually has a working delivery channel
   const has2faChannel = hasTgBot || hasEskiz;
@@ -783,7 +810,7 @@ app.post('/api/auth/login', (req, res) => {
     authenticated: false,
     pending2fa: true,
     sessionToken: sid,
-    maskedPhone: row.telefon ? `***${row.telefon.slice(-4)}` : '',
+    maskedPhone: effectivePhone ? `***${effectivePhone.slice(-4)}` : '',
   });
 });
 
@@ -839,19 +866,26 @@ app.post('/api/auth/2fa/send', async (req, res) => {
     return res.status(400).json({ error: 'auth.phone_mismatch' });
   }
 
-  const userLast9 = last9Digits(user.telefon);
+  const savedPhone = String(user.telegram_raqam || user.telefon || '').trim();
+  const userLast9 = last9Digits(savedPhone);
   if (userLast9 && userLast9 !== inputLast9) {
     return res.status(400).json({ error: 'auth.phone_mismatch' });
   }
 
-  const allUsers = db.prepare(`SELECT id, telefon FROM users WHERE id != ?`).all(user.id) as Array<{ id: number; telefon: string }>;
-  const conflict = allUsers.find((u) => last9Digits(u.telefon) === inputLast9);
+  const allUsers = db.prepare(`SELECT id, telefon, telegram_raqam FROM users WHERE id != ?`).all(user.id) as Array<{
+    id: number;
+    telefon: string;
+    telegram_raqam: string;
+  }>;
+  const conflict = allUsers.find(
+    (u) => last9Digits(u.telefon) === inputLast9 || last9Digits(u.telegram_raqam) === inputLast9
+  );
   if (conflict) {
     return res.status(400).json({ error: 'auth.phone_taken' });
   }
 
-  const targetPhone = userLast9 ? user.telefon : String(req.body.phone).trim();
-  if (!userLast9) {
+  const targetPhone = userLast9 ? savedPhone : String(req.body.phone).trim();
+  if (!user.telefon) {
     db.prepare(`UPDATE users SET telefon = ? WHERE id = ?`).run(targetPhone, user.id);
   }
 
@@ -1867,6 +1901,54 @@ app.get('/api/chats', requireAuth, (req, res) => {
   res.json(rows);
 });
 
+app.get('/api/chats/media/:filename', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const filename = String(req.params.filename || '').trim();
+  if (!isSafeMediaFilename(filename)) {
+    return res.status(400).json({ error: 'INVALID_FILENAME' });
+  }
+
+  const sc = personalChatScope('s', user);
+  const row = db
+    .prepare(
+      `SELECT x.fayl_yol, x.media_type, x.media_name, s.firma_id, s.masul_id, s.kanal, s.tg_phone
+       FROM xabarlar x
+       JOIN suhbatlar s ON s.id = x.suhbat_id
+       WHERE x.fayl_yol = ? AND ${sc.sql}
+       LIMIT 1`
+    )
+    .get(filename, ...sc.params) as Record<string, unknown> | undefined;
+
+  if (
+    !row ||
+    !isChatOwnedByUser(
+      {
+        firma_id: row.firma_id as number | null,
+        masul_id: row.masul_id as number | null,
+        kanal: row.kanal as string | null,
+        tg_phone: row.tg_phone as string | null,
+      },
+      user
+    )
+  ) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+
+  const fullPath = path.resolve(CHAT_MEDIA_DIR, filename);
+  if (!fullPath.startsWith(CHAT_MEDIA_DIR + path.sep) || !fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  const ext = path.extname(filename).toLowerCase();
+  if (row.media_type === 'file' && row.media_name && !['.jpg', '.jpeg', '.png', '.webp', '.gif', '.ogg', '.opus', '.mp3', '.m4a', '.wav', '.webm', '.pdf'].includes(ext)) {
+    const safeName = String(row.media_name).replace(/[\r\n"]/g, '_');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  }
+  return res.sendFile(fullPath);
+});
+
 app.get('/api/chats/:id/messages', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
   const id = Number(req.params.id);
@@ -1928,6 +2010,75 @@ app.post('/api/chats/:id/reply', requireAuth, requireWriteAllowed, (req, res) =>
     user.id
   );
   res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+app.post('/api/chats/:id/media', requireAuth, requireWriteAllowed, chatUpload.single('file'), (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = personalChatScope('', user);
+  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (
+    !chat ||
+    !isChatOwnedByUser(
+      {
+        firma_id: chat.firma_id as number | null,
+        masul_id: chat.masul_id as number | null,
+        kanal: chat.kanal as string | null,
+        tg_phone: chat.tg_phone as string | null,
+      },
+      user
+    )
+  ) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+  const file = req.file;
+  if (!file || !file.buffer?.length) {
+    return res.status(400).json({ error: 'NO_FILE' });
+  }
+  const requestedType = String(req.body?.media_type || '').trim();
+  const classified = classifyChatMedia(file.mimetype, file.originalname, requestedType);
+  if (!classified) {
+    return res.status(400).json({ error: 'UNSUPPORTED_FILE_TYPE' });
+  }
+
+  const storedName = `${crypto.randomUUID()}${classified.ext}`;
+  const fullPath = path.resolve(CHAT_MEDIA_DIR, storedName);
+  if (!fullPath.startsWith(CHAT_MEDIA_DIR + path.sep)) {
+    return res.status(400).json({ error: 'INVALID_FILENAME' });
+  }
+  fs.writeFileSync(fullPath, file.buffer);
+
+  const caption = String(req.body?.matn || '').trim().slice(0, 2000);
+  const mediaName = String(file.originalname || storedName).replace(/[\r\n\\\/]/g, '_').slice(0, 120);
+  const textToStore = chatMediaPreview(classified.mediaType, caption, mediaName);
+  const now = nowIso();
+  const r = db
+    .prepare(
+      `INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal, fayl_yol, media_type, media_name)
+       VALUES (?, ?, 'xodim', ?, 0, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      Number(chat.firma_id),
+      id,
+      textToStore,
+      now,
+      String(chat.kanal || 'tg'),
+      storedName,
+      classified.mediaType,
+      mediaName
+    );
+  const firstReply = chat.birinchi_javob_vaqt ? String(chat.birinchi_javob_vaqt) : now;
+  db.prepare(
+    `UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, birinchi_javob_vaqt = ?, oqilmagan = 0 WHERE id = ? AND masul_id = ?`
+  ).run(textToStore.slice(0, 120), now, firstReply, id, user.id);
+
+  res.status(201).json({
+    id: Number(r.lastInsertRowid),
+    fayl_yol: storedName,
+    media_type: classified.mediaType,
+    media_name: mediaName,
+    matn: textToStore,
+  });
 });
 
 app.post('/api/chats/:id/assign', requireAuth, requireWriteAllowed, (req, res) => {
@@ -3291,6 +3442,36 @@ app.post('/api/profile/password', requireAuth, (req, res) => {
   db.prepare(`UPDATE users SET parol = ? WHERE id = ?`).run(hash, user.id);
   logAudit({ firma_id: user.firma_id, kim_id: user.id, amal: 'password_change', jadval: 'users', jadval_id: user.id, ip: clientIp(req) });
   res.json({ ok: true });
+});
+
+app.get('/api/profile/tg-info', requireAuth, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const botToken = resolveBotTokenForUser(firm);
+  const botUsername = botToken ? await resolveBotUsername(botToken) : '';
+  const sessions = readTelegramSessions();
+  const targetFirma = user.rol === 'ega' ? 0 : Number(user.firma_id || 0);
+  const mySession = sessions.find((s) => s.userId === user.id && s.firmaId === targetFirma) || null;
+  const effectivePhone = String(user.telegram_raqam || user.telefon || '').trim();
+  const eskizConfigured = Boolean(process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD);
+  const twoFaActive = Boolean((botToken && user.tg_chat) || (eskizConfigured && effectivePhone));
+
+  res.json({
+    firmaId: targetFirma,
+    userId: user.id,
+    login: user.login,
+    tgChat: String(user.tg_chat || ''),
+    telegramRaqam: String(user.telegram_raqam || ''),
+    telefon: String(user.telefon || ''),
+    botConfigured: Boolean(botToken),
+    botUsername,
+    personalToken: String(user.token || ''),
+    eskizConfigured,
+    twoFaActive,
+    sessionConnected: Boolean(mySession),
+    sessionPhone: mySession?.phone || '',
+    sessionName: mySession?.name || '',
+    sessionUsername: mySession?.username || '',
+  });
 });
 
 // ---------------------------------------------------------------------------
