@@ -275,7 +275,7 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
                   <Layers size={10} /> {t('design.combo.toggle')}{comboMode ? ` (${activeLayers.length}/${MAX_COMBO_LAYERS})` : ''}
                 </button>
               </div>
-              <div className="grid grid-cols-3 gap-1 max-h-[196px] overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-3 gap-1 max-h-[224px] overflow-y-auto pr-0.5">
                 {BACKGROUND_PRESETS.map((bg) => {
                   const active =
                     bg.id === 'none'

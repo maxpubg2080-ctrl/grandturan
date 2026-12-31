@@ -1,5 +1,16 @@
 import React, { useEffect, useRef } from 'react';
 import { BackgroundLayerId } from '../shared/theme';
+import {
+  BoltSegment,
+  buildLightningBolt,
+  drawDetailedLeaf,
+  drawDiffractionStar,
+  drawIridescentBubble,
+  drawLightningBolt,
+  drawSakuraPetal,
+  drawSixArmSnowflake,
+} from './canvas/drawHelpers';
+import { SCENIC_CANVAS_IDS, ScenicCanvasMode, startScenicLoop } from './canvas/drawScenic';
 
 type ParticleMode =
   | 'cosmos'
@@ -17,6 +28,8 @@ type ParticleMode =
   | 'ripples'
   | 'leaves';
 
+export type AnyCanvasMode = ParticleMode | ScenicCanvasMode;
+
 export const CANVAS_LAYER_IDS = new Set<BackgroundLayerId>([
   'cosmos',
   'snow',
@@ -32,6 +45,24 @@ export const CANVAS_LAYER_IDS = new Set<BackgroundLayerId>([
   'frost',
   'ripples',
   'leaves',
+  // Upgraded clouds & waves + 15 new scenic modes
+  'clouds',
+  'waves',
+  'eclipse',
+  'galaxy',
+  'lightning',
+  'rain_glass',
+  'embers',
+  'lanterns',
+  'aurora_curtain',
+  'dandelion',
+  'birds',
+  'caustics',
+  'waterfall',
+  'mountains',
+  'lake',
+  'fireworks',
+  'bokeh',
 ]);
 
 interface Particle {
@@ -45,6 +76,8 @@ interface Particle {
   freq: number;
   rot: number;
   vrot: number;
+  flip: number;
+  vflip: number;
   colorIdx: number;
   depth: number;
 }
@@ -69,6 +102,14 @@ interface Ripple {
   alpha: number;
 }
 
+interface Splash {
+  x: number;
+  y: number;
+  r: number;
+  maxR: number;
+  alpha: number;
+}
+
 function seededRand(seedRef: { s: number }): number {
   seedRef.s = (seedRef.s * 16807) % 2147483647;
   return (seedRef.s - 1) / 2147483646;
@@ -77,149 +118,94 @@ function seededRand(seedRef: { s: number }): number {
 function countForMode(mode: ParticleMode): number {
   switch (mode) {
     case 'cosmos':
-      return 150;
+      return 190;
     case 'snow':
-      return 92;
+      return 84;
     case 'rain':
-      return 115;
+      return 135;
     case 'storm':
-      return 140;
+      return 165;
     case 'spring':
-      return 48;
+      return 52;
     case 'summer':
-      return 56;
+      return 62;
     case 'autumn':
-      return 42;
+      return 44;
     case 'wind':
-      return 28;
+      return 32;
     case 'bubbles':
       return 34;
     case 'fireflies':
-      return 42;
+      return 48;
     case 'meteors':
-      return 64;
+      return 85;
     case 'frost':
-      return 70;
+      return 64;
     case 'ripples':
       return 0;
     case 'leaves':
-      return 38;
+      return 40;
   }
 }
 
-function paletteFor(mode: ParticleMode, isLight: boolean): string[] {
+function paletteFor(mode: ParticleMode, isLight: boolean): Array<[string, string]> {
   if (mode === 'cosmos' || mode === 'meteors') {
     return isLight
-      ? ['15,23,42', '30,64,175', '3,105,161', '109,40,217']
-      : ['255,255,255', '186,230,253', '224,242,254', '254,240,138', '196,181,253'];
+      ? [['15,23,42', '30,64,175'], ['3,105,161', '14,165,233'], ['109,40,217', '139,92,246']]
+      : [['255,255,255', '224,242,254'], ['186,230,253', '125,211,252'], ['254,240,138', '253,224,71'], ['196,181,253', '167,139,250']];
   }
   if (mode === 'snow' || mode === 'frost') {
     return isLight
-      ? ['59,130,246', '14,165,233', '100,116,139', '30,64,175']
-      : ['255,255,255', '224,242,254', '186,230,253'];
+      ? [['59,130,246', '147,197,253'], ['14,165,233', '125,211,252'], ['71,85,105', '148,163,184']]
+      : [['255,255,255', '224,242,254'], ['224,242,254', '186,230,253'], ['186,230,253', '125,211,252']];
   }
   if (mode === 'rain' || mode === 'storm') {
     return isLight
-      ? ['2,132,199', '30,64,175', '71,85,105']
-      : ['186,230,253', '125,211,252', '224,242,254'];
+      ? [['2,132,199', '56,189,248'], ['30,64,175', '96,165,250'], ['51,65,85', '100,116,139']]
+      : [['186,230,253', '224,242,254'], ['125,211,252', '186,230,253'], ['224,242,254', '255,255,255']];
   }
   if (mode === 'spring') {
     return isLight
-      ? ['244,114,182', '236,72,153', '251,146,160', '253,186,116']
-      : ['251,207,232', '249,168,212', '253,186,116', '255,255,255'];
+      ? [['244,114,182', '252,231,243'], ['236,72,153', '251,207,232'], ['251,146,160', '255,241,242'], ['249,168,212', '255,255,255']]
+      : [['251,207,232', '255,255,255'], ['249,168,212', '252,231,243'], ['253,186,116', '254,243,199']];
   }
   if (mode === 'summer') {
     return isLight
-      ? ['217,119,6', '245,158,11', '234,179,8']
-      : ['254,240,138', '253,224,71', '251,191,36'];
+      ? [['217,119,6', '253,224,71'], ['245,158,11', '254,240,138'], ['234,179,8', '255,251,235']]
+      : [['254,240,138', '255,255,255'], ['253,224,71', '254,249,195'], ['251,191,36', '253,230,138']];
   }
   if (mode === 'autumn') {
     return isLight
-      ? ['194,65,12', '217,119,6', '185,28,28', '161,98,7']
-      : ['251,146,60', '249,115,22', '234,179,8', '239,68,68'];
+      ? [['154,52,18', '249,115,22'], ['180,83,9', '251,191,36'], ['153,27,27', '239,68,68'], ['161,98,7', '250,204,21']]
+      : [['234,88,12', '254,215,170'], ['217,119,6', '254,240,138'], ['220,38,38', '252,165,165']];
   }
   if (mode === 'leaves') {
     return isLight
-      ? ['21,128,61', '16,185,129', '5,150,105', '101,163,13']
-      : ['74,222,128', '52,211,153', '163,230,53', '16,185,129'];
+      ? [['21,128,61', '134,239,172'], ['5,150,105', '110,231,183'], ['77,124,15', '190,242,100']]
+      : [['16,185,129', '167,243,208'], ['22,163,74', '187,247,208'], ['101,163,13', '217,249,157']];
   }
   if (mode === 'fireflies') {
     return isLight
-      ? ['202,138,4', '16,185,129', '234,88,12']
-      : ['254,240,138', '163,230,53', '110,231,183'];
-  }
-  if (mode === 'bubbles') {
-    return isLight
-      ? ['2,132,199', '14,165,233', '99,102,241', '20,184,166']
-      : ['186,230,253', '125,211,252', '196,181,253', '153,246,228'];
+      ? [['202,138,4', '254,240,138'], ['16,185,129', '167,243,208'], ['234,88,12', '253,186,116']]
+      : [['254,240,138', '255,255,255'], ['163,230,53', '236,252,203'], ['110,231,183', '209,250,229']];
   }
   if (mode === 'wind') {
     return isLight
-      ? ['14,116,144', '2,132,199', '100,116,139']
-      : ['224,242,254', '186,230,253', '148,163,184'];
+      ? [['14,116,144', '56,189,248'], ['2,132,199', '125,211,252'], ['71,85,105', '148,163,184']]
+      : [['224,242,254', '255,255,255'], ['186,230,253', '224,242,254'], ['125,211,252', '186,230,253']];
   }
-  return ['255,255,255'];
-}
-
-function drawPetalOrLeaf(
-  ctx: CanvasRenderingContext2D,
-  p: Particle,
-  color: string,
-  kind: 'petal' | 'leaf'
-) {
-  ctx.save();
-  ctx.translate(p.x, p.y);
-  ctx.rotate(p.rot);
-  ctx.fillStyle = `rgba(${color}, ${p.alpha.toFixed(3)})`;
-  ctx.beginPath();
-  if (kind === 'petal') {
-    ctx.ellipse(0, 0, p.size * 1.15, p.size * 0.62, 0, 0, Math.PI * 2);
-  } else {
-    ctx.moveTo(0, -p.size * 1.3);
-    ctx.quadraticCurveTo(p.size * 1.15, -p.size * 0.2, 0, p.size * 1.3);
-    ctx.quadraticCurveTo(-p.size * 1.15, -p.size * 0.2, 0, -p.size * 1.3);
-  }
-  ctx.fill();
-  if (kind === 'leaf') {
-    ctx.strokeStyle = `rgba(255,255,255,${(p.alpha * 0.3).toFixed(3)})`;
-    ctx.lineWidth = 0.8;
-    ctx.beginPath();
-    ctx.moveTo(0, -p.size * 0.9);
-    ctx.lineTo(0, p.size * 0.9);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
-function drawCrystal(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, rot: number, color: string, alpha: number) {
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.rotate(rot);
-  ctx.strokeStyle = `rgba(${color}, ${alpha.toFixed(3)})`;
-  ctx.lineWidth = 1.1;
-  ctx.beginPath();
-  for (let i = 0; i < 3; i++) {
-    const a = (i * Math.PI) / 3;
-    const dx = Math.cos(a) * r;
-    const dy = Math.sin(a) * r;
-    ctx.moveTo(-dx, -dy);
-    ctx.lineTo(dx, dy);
-  }
-  ctx.stroke();
-  ctx.restore();
+  return [['255,255,255', '255,255,255']];
 }
 
 /**
- * High-speed, filter-free single-canvas 60fps ambient animation engine.
- * Renders twinkling/drifting cosmos stars, shooting stars, snow, rain, storm, spring petals,
- * autumn leaves, forest leaves, fireflies, bubbles, frost crystals, wind streaks, meteors, and ripples.
- * Automatically switches palette contrast for Kun (light), Tun (dark), and Fazo modes.
+ * High-craft, filter-free single-canvas 60fps ambient animation engine.
+ * Dispatches 14 upgraded realistic particle/weather/season modes AND 17 scenic/atmospheric modes.
  */
 export function AmbientCanvasLayer({
   mode,
   theme,
 }: {
-  mode: ParticleMode;
+  mode: AnyCanvasMode;
   theme: 'light' | 'dark' | 'fazo';
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -227,12 +213,19 @@ export function AmbientCanvasLayer({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+
+    // Delegate the 17 scenic / volumetric cloud / foam wave modes cleanly
+    if (SCENIC_CANVAS_IDS.has(mode)) {
+      return startScenicLoop(canvas, mode as ScenicCanvasMode, theme);
+    }
+
+    const pMode = mode as ParticleMode;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     const isLight = theme === 'light';
-    const colors = paletteFor(mode, isLight);
-    const seed = { s: mode.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17) % 100000 + 7919 };
+    const colors = paletteFor(pMode, isLight);
+    const seed = { s: (pMode.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 17) % 100000) + 7919 };
 
     let w = window.innerWidth;
     let h = window.innerHeight;
@@ -249,95 +242,95 @@ export function AmbientCanvasLayer({
     resize();
 
     const particles: Particle[] = [];
-    const total = countForMode(mode);
+    const total = countForMode(pMode);
     for (let i = 0; i < total; i++) {
       const r1 = seededRand(seed);
       const r2 = seededRand(seed);
       const r3 = seededRand(seed);
-      const depth = 0.35 + seededRand(seed) * 0.9;
+      const depth = 0.35 + seededRand(seed) * 0.95;
       let vx = 0;
       let vy = 0;
       let size = 2;
       let alpha = 0.6;
 
-      switch (mode) {
+      switch (pMode) {
         case 'cosmos':
           vx = (0.04 + r3 * 0.14) * depth * (r1 > 0.5 ? 1 : -0.35);
           vy = (-0.06 - r3 * 0.18) * depth;
-          size = depth > 1.05 ? 2.1 + r3 * 1.6 : 0.9 + r3 * 1.5;
-          alpha = isLight ? 0.35 + r3 * 0.35 : 0.45 + r3 * 0.55;
+          size = depth > 1.08 ? 2.2 + r3 * 1.65 : 0.8 + r3 * 1.5;
+          alpha = isLight ? 0.38 + r3 * 0.38 : 0.48 + r3 * 0.52;
           break;
         case 'meteors':
           vx = 0;
           vy = 0;
-          size = 0.8 + r3 * 1.4;
-          alpha = isLight ? 0.3 + r3 * 0.3 : 0.35 + r3 * 0.5;
+          size = 0.8 + r3 * 1.6;
+          alpha = isLight ? 0.34 + r3 * 0.32 : 0.4 + r3 * 0.52;
           break;
         case 'snow':
-          vx = -0.35 + r3 * 0.7;
-          vy = (0.75 + r3 * 1.45) * depth;
-          size = (1.8 + r3 * 3.8) * depth;
-          alpha = isLight ? 0.52 + r3 * 0.36 : 0.55 + r3 * 0.42;
+          vx = -0.3 + r3 * 0.6;
+          vy = (0.65 + r3 * 1.35) * depth;
+          size = depth > 0.92 ? 5.2 + r3 * 4.8 : 1.8 + r3 * 2.8;
+          alpha = isLight ? 0.56 + r3 * 0.36 : 0.58 + r3 * 0.38;
           break;
         case 'frost':
-          vx = -0.18 + r3 * 0.36;
-          vy = 0.25 + r3 * 0.55;
-          size = 3.2 + r3 * 5.2;
-          alpha = isLight ? 0.4 + r3 * 0.32 : 0.42 + r3 * 0.42;
+          vx = -0.16 + r3 * 0.32;
+          vy = 0.22 + r3 * 0.52;
+          size = 4.6 + r3 * 6.8;
+          alpha = isLight ? 0.44 + r3 * 0.34 : 0.48 + r3 * 0.42;
           break;
         case 'rain':
-          vx = -1.6 - r3 * 0.9;
-          vy = 9.5 + r3 * 6.5;
-          size = 11 + r3 * 15;
-          alpha = isLight ? 0.34 + r3 * 0.32 : 0.32 + r3 * 0.4;
+          vx = -1.7 - r3 * 1.0;
+          vy = (9.5 + r3 * 7.5) * depth;
+          size = (12 + r3 * 16) * depth;
+          alpha = isLight ? 0.34 + r3 * 0.34 : 0.34 + r3 * 0.42;
           break;
         case 'storm':
-          vx = -3.4 - r3 * 1.6;
-          vy = 13.5 + r3 * 8;
-          size = 15 + r3 * 18;
-          alpha = isLight ? 0.4 + r3 * 0.32 : 0.38 + r3 * 0.44;
+          vx = -3.8 - r3 * 1.8;
+          vy = (13.5 + r3 * 8.5) * depth;
+          size = (16 + r3 * 19) * depth;
+          alpha = isLight ? 0.42 + r3 * 0.34 : 0.4 + r3 * 0.44;
           break;
         case 'spring':
-          vx = 0.7 + r3 * 1.1;
-          vy = 0.75 + r3 * 0.95;
-          size = 4.2 + r3 * 4.4;
-          alpha = isLight ? 0.68 + r3 * 0.28 : 0.58 + r3 * 0.34;
+          vx = 0.65 + r3 * 1.15;
+          vy = 0.72 + r3 * 0.95;
+          size = 5.4 + r3 * 5.2;
+          alpha = isLight ? 0.72 + r3 * 0.24 : 0.65 + r3 * 0.3;
           break;
         case 'autumn':
-          vx = 0.6 + r3 * 1.0;
-          vy = 0.95 + r3 * 1.25;
-          size = 5.4 + r3 * 5.4;
-          alpha = isLight ? 0.66 + r3 * 0.28 : 0.6 + r3 * 0.32;
+          vx = 0.55 + r3 * 1.05;
+          vy = 0.85 + r3 * 1.2;
+          size = 6.5 + r3 * 6.2;
+          alpha = isLight ? 0.72 + r3 * 0.24 : 0.68 + r3 * 0.28;
           break;
         case 'leaves':
-          vx = 0.45 + r3 * 0.9;
-          vy = 0.7 + r3 * 1.0;
-          size = 5 + r3 * 5;
-          alpha = isLight ? 0.56 + r3 * 0.3 : 0.52 + r3 * 0.34;
+          vx = 0.45 + r3 * 0.92;
+          vy = 0.68 + r3 * 1.0;
+          size = 6.2 + r3 * 6.0;
+          alpha = isLight ? 0.64 + r3 * 0.28 : 0.6 + r3 * 0.3;
           break;
         case 'summer':
           vx = -0.18 + r3 * 0.45;
-          vy = -0.15 - r3 * 0.38;
-          size = 1.6 + r3 * 3.8;
-          alpha = isLight ? 0.45 + r3 * 0.38 : 0.42 + r3 * 0.44;
+          vy = -0.18 - r3 * 0.42;
+          size = 2.0 + r3 * 4.8;
+          alpha = isLight ? 0.48 + r3 * 0.38 : 0.44 + r3 * 0.42;
           break;
         case 'fireflies':
-          vx = (seededRand(seed) - 0.5) * 0.8;
-          vy = (seededRand(seed) - 0.5) * 0.7;
-          size = 2.4 + r3 * 3.2;
-          alpha = 0.65 + r3 * 0.35;
+          vx = (seededRand(seed) - 0.5) * 0.85;
+          vy = (seededRand(seed) - 0.5) * 0.75;
+          size = 2.5 + r3 * 3.4;
+          alpha = 0.68 + r3 * 0.32;
           break;
         case 'bubbles':
-          vx = (r3 - 0.5) * 0.45;
-          vy = -0.55 - r3 * 1.1;
-          size = 6 + r3 * 18;
-          alpha = isLight ? 0.38 + r3 * 0.28 : 0.32 + r3 * 0.34;
+          vx = (r3 - 0.5) * 0.42;
+          vy = -0.5 - r3 * 1.05;
+          size = 10 + r3 * 24;
+          alpha = isLight ? 0.54 + r3 * 0.32 : 0.48 + r3 * 0.36;
           break;
         case 'wind':
-          vx = 3.2 + r3 * 3.8;
-          vy = -0.25 + r3 * 0.5;
-          size = 70 + r3 * 130;
-          alpha = isLight ? 0.26 + r3 * 0.22 : 0.26 + r3 * 0.32;
+          vx = 3.4 + r3 * 4.2;
+          vy = -0.22 + r3 * 0.44;
+          size = 95 + r3 * 155;
+          alpha = isLight ? 0.28 + r3 * 0.24 : 0.28 + r3 * 0.32;
           break;
         default:
           break;
@@ -353,7 +346,9 @@ export function AmbientCanvasLayer({
         phase: seededRand(seed) * Math.PI * 2,
         freq: 0.7 + seededRand(seed) * 1.9,
         rot: seededRand(seed) * Math.PI * 2,
-        vrot: (seededRand(seed) - 0.5) * 0.04,
+        vrot: (seededRand(seed) - 0.5) * 0.036,
+        flip: seededRand(seed) * Math.PI * 2,
+        vflip: 0.015 + seededRand(seed) * 0.035,
         colorIdx: Math.floor(seededRand(seed) * colors.length),
         depth,
       });
@@ -362,51 +357,54 @@ export function AmbientCanvasLayer({
     const streaks: Streak[] = [];
     const spawnStreak = (initial = false) => {
       const startX = initial ? Math.random() * w : Math.random() * w * 0.85 + w * 0.1;
-      const startY = initial ? Math.random() * h * 0.55 : -20 - Math.random() * 80;
-      const isMeteor = mode === 'meteors';
+      const startY = initial ? Math.random() * h * 0.52 : -20 - Math.random() * 80;
+      const isMeteor = pMode === 'meteors';
       streaks.push({
         x: startX,
         y: startY,
-        len: isMeteor ? 95 + Math.random() * 95 : 80 + Math.random() * 75,
-        speed: isMeteor ? 9 + Math.random() * 7 : 7 + Math.random() * 4.5,
+        len: isMeteor ? 120 + Math.random() * 115 : 92 + Math.random() * 82,
+        speed: isMeteor ? 10 + Math.random() * 7 : 7.5 + Math.random() * 4.5,
         angle: isMeteor ? Math.PI * 0.74 + Math.random() * 0.14 : Math.PI * 0.78 + Math.random() * 0.1,
         life: 0,
-        maxLife: isMeteor ? 52 + Math.random() * 34 : 58 + Math.random() * 28,
-        width: isMeteor ? 1.8 + Math.random() * 1.2 : 1.5,
+        maxLife: isMeteor ? 56 + Math.random() * 34 : 58 + Math.random() * 28,
+        width: isMeteor ? 2.2 + Math.random() * 1.4 : 1.7,
       });
     };
 
-    if (mode === 'cosmos') spawnStreak(true);
-    if (mode === 'meteors') {
+    if (pMode === 'cosmos') spawnStreak(true);
+    if (pMode === 'meteors') {
       spawnStreak(true);
       spawnStreak(true);
       spawnStreak(true);
     }
 
     const ripples: Ripple[] = [];
+    const splashes: Splash[] = [];
     const spawnRipple = () => {
       ripples.push({
-        x: w * (0.15 + Math.random() * 0.7),
-        y: h * (0.15 + Math.random() * 0.7),
-        r: 8,
-        maxR: 130 + Math.random() * 170,
+        x: w * (0.14 + Math.random() * 0.72),
+        y: h * (0.14 + Math.random() * 0.72),
+        r: 6,
+        maxR: 135 + Math.random() * 175,
         speed: 0.65 + Math.random() * 0.75,
-        alpha: isLight ? 0.36 : 0.42,
+        alpha: isLight ? 0.42 : 0.48,
       });
     };
-    if (mode === 'ripples') {
+    if (pMode === 'ripples') {
       spawnRipple();
       spawnRipple();
       spawnRipple();
     }
 
+    let bolt: BoltSegment[] = [];
+    let boltAlpha = 0;
+    let boltTimer = 2.4;
+
     let raf = 0;
     let lastTs = performance.now();
     let elapsed = 0;
-    let streakTimer = mode === 'meteors' ? 0.6 : 1.8;
+    let streakTimer = pMode === 'meteors' ? 0.55 : 2.1;
     let rippleTimer = 0.8;
-    let flashAlpha = 0;
-    let flashTimer = 3.2;
 
     const frame = (ts: number) => {
       const dt = Math.min(0.05, Math.max(0.001, (ts - lastTs) / 1000));
@@ -416,143 +414,183 @@ export function AmbientCanvasLayer({
 
       ctx.clearRect(0, 0, w, h);
 
-      // Periodic subtle lightning flash on storm mode
-      if (mode === 'storm') {
-        flashTimer -= dt;
-        if (flashTimer <= 0) {
-          flashAlpha = 0.24 + Math.random() * 0.14;
-          flashTimer = 4.5 + Math.random() * 5.5;
+      // Subtle diagonal Milky Way nebula band on Cosmos
+      if (pMode === 'cosmos' && !isLight) {
+        ctx.save();
+        ctx.translate(w * 0.5, h * 0.5);
+        ctx.rotate(-0.42);
+        const mw = ctx.createLinearGradient(0, -h * 0.24, 0, h * 0.24);
+        mw.addColorStop(0, 'rgba(99,102,241,0)');
+        mw.addColorStop(0.5, 'rgba(99,102,241,0.10)');
+        mw.addColorStop(1, 'rgba(56,189,248,0)');
+        ctx.fillStyle = mw;
+        ctx.fillRect(-w, -h * 0.24, w * 2, h * 0.48);
+        ctx.restore();
+      }
+
+      // Realistic branching lightning bolt inside Storm mode
+      if (pMode === 'storm') {
+        boltTimer -= dt;
+        if (boltTimer <= 0) {
+          bolt = buildLightningBolt(w * (0.18 + Math.random() * 0.64), 0, h * 0.65, 36);
+          boltAlpha = 0.92;
+          boltTimer = 3.8 + Math.random() * 4.8;
         }
-        if (flashAlpha > 0.005) {
-          ctx.fillStyle = `rgba(224,242,254,${flashAlpha.toFixed(3)})`;
+        if (boltAlpha > 0.01) {
+          ctx.fillStyle = `rgba(224,242,254,${(boltAlpha * 0.2).toFixed(3)})`;
           ctx.fillRect(0, 0, w, h);
-          flashAlpha *= Math.pow(0.86, step);
+          drawLightningBolt(ctx, bolt, boltAlpha);
+          boltAlpha *= Math.pow(0.84, step);
         }
       }
 
-      // Render particles
+      // Soft twilight ground horizon glow on Fireflies
+      if (pMode === 'fireflies' && !isLight) {
+        const g = ctx.createLinearGradient(0, h, 0, h * 0.68);
+        g.addColorStop(0, 'rgba(16, 185, 129, 0.14)');
+        g.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, h * 0.68, w, h * 0.32);
+      }
+
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
-        const col = colors[p.colorIdx % colors.length];
+        const [col, tipCol] = colors[p.colorIdx % colors.length];
 
-        if (mode === 'cosmos') {
+        if (pMode === 'cosmos') {
           p.x += p.vx * step;
           p.y += p.vy * step;
           if (p.x > w + 4) p.x = -4;
           if (p.x < -4) p.x = w + 4;
           if (p.y < -4) p.y = h + 4;
-
           const tw = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(elapsed * p.freq * 1.65 + p.phase));
           const a = Math.min(1, p.alpha * tw);
-
           if (p.size >= 2.0) {
-            // Soft outer halo (no expensive blur filter)
-            const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 3.8);
-            grad.addColorStop(0, `rgba(${col}, ${(a * 0.72).toFixed(3)})`);
-            grad.addColorStop(0.35, `rgba(${col}, ${(a * 0.26).toFixed(3)})`);
-            grad.addColorStop(1, `rgba(${col}, 0)`);
-            ctx.fillStyle = grad;
+            drawDiffractionStar(ctx, p.x, p.y, p.size, col, a);
+          } else {
+            ctx.fillStyle = `rgba(${col}, ${a.toFixed(3)})`;
             ctx.beginPath();
-            ctx.arc(p.x, p.y, p.size * 3.8, 0, Math.PI * 2);
+            ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
             ctx.fill();
           }
-
-          ctx.fillStyle = `rgba(${col}, ${a.toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-          ctx.fill();
           continue;
         }
 
-        if (mode === 'meteors') {
+        if (pMode === 'meteors') {
           const tw = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(elapsed * p.freq + p.phase));
-          ctx.fillStyle = `rgba(${col}, ${(p.alpha * tw).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-          ctx.fill();
+          if (p.size >= 2.0) drawDiffractionStar(ctx, p.x, p.y, p.size, col, p.alpha * tw);
+          else {
+            ctx.fillStyle = `rgba(${col}, ${(p.alpha * tw).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+            ctx.fill();
+          }
           continue;
         }
 
-        if (mode === 'snow') {
-          p.x += (p.vx + Math.sin(elapsed * p.freq + p.phase) * 0.45) * step;
+        if (pMode === 'snow') {
+          p.x += (p.vx + Math.sin(elapsed * p.freq + p.phase) * 0.48) * step;
           p.y += p.vy * step;
-          if (p.y > h + 10) {
-            p.y = -10;
+          p.rot += p.vrot * step;
+          if (p.y > h + 16) {
+            p.y = -16;
             p.x = Math.random() * w;
           }
-          if (p.x > w + 10) p.x = -10;
-          if (p.x < -10) p.x = w + 10;
+          if (p.x > w + 16) p.x = -16;
+          if (p.x < -16) p.x = w + 16;
 
-          ctx.fillStyle = `rgba(${col}, ${p.alpha.toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-          ctx.fill();
-          if (p.size > 3.6) {
-            ctx.fillStyle = `rgba(${col}, ${(p.alpha * 0.24).toFixed(3)})`;
+          if (p.depth > 0.92) {
+            // Foreground true 6-arm branched crystalline snowflake!
+            drawSixArmSnowflake(ctx, p.x, p.y, p.size, p.rot, col, p.alpha);
+          } else {
+            // Background soft out-of-focus bokeh flake
+            const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 1.9);
+            g.addColorStop(0, `rgba(${col}, ${p.alpha.toFixed(3)})`);
+            g.addColorStop(1, `rgba(${col}, 0)`);
+            ctx.fillStyle = g;
             ctx.beginPath();
-            ctx.arc(p.x, p.y, p.size * 2.1, 0, Math.PI * 2);
+            ctx.arc(p.x, p.y, p.size * 1.9, 0, Math.PI * 2);
             ctx.fill();
           }
           continue;
         }
 
-        if (mode === 'frost') {
+        if (pMode === 'frost') {
           p.x += (p.vx + Math.sin(elapsed * 0.8 + p.phase) * 0.25) * step;
           p.y += p.vy * step;
           p.rot += p.vrot * step;
-          if (p.y > h + 12) {
-            p.y = -12;
+          if (p.y > h + 18) {
+            p.y = -18;
             p.x = Math.random() * w;
           }
-          if (p.x > w + 12) p.x = -12;
-          if (p.x < -12) p.x = w + 12;
-          const shimmer = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(elapsed * p.freq * 1.4 + p.phase));
-          drawCrystal(ctx, p.x, p.y, p.size, p.rot, col, p.alpha * shimmer);
+          if (p.x > w + 18) p.x = -18;
+          if (p.x < -18) p.x = w + 18;
+          const shimmer = 0.48 + 0.52 * (0.5 + 0.5 * Math.sin(elapsed * p.freq * 1.5 + p.phase));
+          drawSixArmSnowflake(ctx, p.x, p.y, p.size, p.rot, col, p.alpha * shimmer);
           continue;
         }
 
-        if (mode === 'rain' || mode === 'storm') {
+        if (pMode === 'rain' || pMode === 'storm') {
           p.x += p.vx * step;
           p.y += p.vy * step;
-          if (p.y > h + 24 || p.x < -30) {
-            p.y = -24 - Math.random() * 80;
-            p.x = Math.random() * (w + 180);
+          if (p.y > h + 16 || p.x < -30) {
+            if (p.depth > 0.95 && splashes.length < 28 && p.x > 0 && p.x < w) {
+              splashes.push({ x: p.x, y: h - 4, r: 2, maxR: 16 + Math.random() * 14, alpha: isLight ? 0.42 : 0.46 });
+            }
+            p.y = -24 - Math.random() * 90;
+            p.x = Math.random() * (w + 190);
           }
           ctx.strokeStyle = `rgba(${col}, ${p.alpha.toFixed(3)})`;
-          ctx.lineWidth = mode === 'storm' ? 1.45 : 1.15;
+          ctx.lineWidth = (pMode === 'storm' ? 1.45 : 1.15) * p.depth;
           ctx.beginPath();
           ctx.moveTo(p.x, p.y);
-          ctx.lineTo(p.x - p.vx * (mode === 'storm' ? 1.55 : 1.35), p.y - p.size);
+          ctx.lineTo(p.x - p.vx * (pMode === 'storm' ? 1.65 : 1.4), p.y - p.size);
           ctx.stroke();
           continue;
         }
 
-        if (mode === 'spring' || mode === 'autumn' || mode === 'leaves') {
-          p.x += (p.vx + Math.sin(elapsed * p.freq + p.phase) * 0.7) * step;
+        if (pMode === 'spring') {
+          p.x += (p.vx + Math.sin(elapsed * p.freq + p.phase) * 0.72) * step;
           p.y += p.vy * step;
           p.rot += p.vrot * step;
-          if (p.y > h + 20) {
-            p.y = -20;
+          p.flip += p.vflip * step;
+          if (p.y > h + 22) {
+            p.y = -22;
             p.x = Math.random() * w;
           }
           if (p.x > w + 24) p.x = -24;
-          drawPetalOrLeaf(ctx, p, col, mode === 'spring' ? 'petal' : 'leaf');
+          drawSakuraPetal(ctx, p.x, p.y, p.size, p.rot, p.flip, col, tipCol, p.alpha);
           continue;
         }
 
-        if (mode === 'summer') {
-          p.x += (p.vx + Math.sin(elapsed * 0.65 + p.phase) * 0.28) * step;
+        if (pMode === 'autumn' || pMode === 'leaves') {
+          p.x += (p.vx + Math.sin(elapsed * p.freq + p.phase) * 0.76) * step;
           p.y += p.vy * step;
-          if (p.y < -12) {
-            p.y = h + 12;
+          p.rot += p.vrot * step;
+          p.flip += p.vflip * step;
+          if (p.y > h + 24) {
+            p.y = -24;
             p.x = Math.random() * w;
           }
-          if (p.x < -12) p.x = w + 12;
-          if (p.x > w + 12) p.x = -12;
-          const pulse = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(elapsed * p.freq + p.phase));
-          const r = p.size * 2.8;
+          if (p.x > w + 24) p.x = -24;
+          drawDetailedLeaf(ctx, p.x, p.y, p.size, p.rot, p.flip, col, tipCol, p.alpha, pMode === 'autumn');
+          continue;
+        }
+
+        if (pMode === 'summer') {
+          p.x += (p.vx + Math.sin(elapsed * 0.65 + p.phase) * 0.28) * step;
+          p.y += p.vy * step;
+          if (p.y < -16) {
+            p.y = h + 16;
+            p.x = Math.random() * w;
+          }
+          if (p.x < -16) p.x = w + 16;
+          if (p.x > w + 16) p.x = -16;
+          const pulse = 0.45 + 0.55 * (0.5 + 0.5 * Math.sin(elapsed * p.freq + p.phase));
+          const r = p.size * 3.4;
           const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
-          grad.addColorStop(0, `rgba(${col}, ${(p.alpha * pulse).toFixed(3)})`);
+          grad.addColorStop(0, `rgba(${tipCol}, ${(p.alpha * pulse).toFixed(3)})`);
+          grad.addColorStop(0.42, `rgba(${col}, ${(p.alpha * 0.45 * pulse).toFixed(3)})`);
           grad.addColorStop(1, `rgba(${col}, 0)`);
           ctx.fillStyle = grad;
           ctx.beginPath();
@@ -561,18 +599,18 @@ export function AmbientCanvasLayer({
           continue;
         }
 
-        if (mode === 'fireflies') {
-          p.x += (p.vx + Math.sin(elapsed * 0.75 + p.phase) * 0.35) * step;
-          p.y += (p.vy + Math.cos(elapsed * 0.62 + p.phase) * 0.32) * step;
+        if (pMode === 'fireflies') {
+          p.x += (p.vx + Math.sin(elapsed * 0.78 + p.phase) * 0.4) * step;
+          p.y += (p.vy + Math.cos(elapsed * 0.64 + p.phase) * 0.35) * step;
           if (p.x < -20) p.x = w + 20;
           if (p.x > w + 20) p.x = -20;
           if (p.y < -20) p.y = h + 20;
           if (p.y > h + 20) p.y = -20;
-          const glow = 0.2 + 0.8 * Math.pow(0.5 + 0.5 * Math.sin(elapsed * p.freq * 1.4 + p.phase), 2);
-          const rad = p.size * 5.2;
+          const glow = 0.22 + 0.78 * Math.pow(0.5 + 0.5 * Math.sin(elapsed * p.freq * 1.4 + p.phase), 2);
+          const rad = p.size * 5.8;
           const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, rad);
-          grad.addColorStop(0, `rgba(${col}, ${(p.alpha * glow).toFixed(3)})`);
-          grad.addColorStop(0.28, `rgba(${col}, ${(p.alpha * glow * 0.4).toFixed(3)})`);
+          grad.addColorStop(0, `rgba(${tipCol}, ${(p.alpha * glow).toFixed(3)})`);
+          grad.addColorStop(0.28, `rgba(${col}, ${(p.alpha * glow * 0.46).toFixed(3)})`);
           grad.addColorStop(1, `rgba(${col}, 0)`);
           ctx.fillStyle = grad;
           ctx.beginPath();
@@ -581,27 +619,18 @@ export function AmbientCanvasLayer({
           continue;
         }
 
-        if (mode === 'bubbles') {
-          p.x += (p.vx + Math.sin(elapsed * p.freq * 0.7 + p.phase) * 0.45) * step;
+        if (pMode === 'bubbles') {
+          p.x += (p.vx + Math.sin(elapsed * p.freq * 0.72 + p.phase) * 0.5) * step;
           p.y += p.vy * step;
           if (p.y < -p.size * 2) {
             p.y = h + p.size * 2;
             p.x = Math.random() * w;
           }
-          ctx.strokeStyle = `rgba(${col}, ${p.alpha.toFixed(3)})`;
-          ctx.lineWidth = 1.25;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-          ctx.stroke();
-          // Tiny glass specular dot
-          ctx.fillStyle = `rgba(255,255,255,${(p.alpha * (isLight ? 0.65 : 0.72)).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(p.x - p.size * 0.34, p.y - p.size * 0.34, Math.max(1.2, p.size * 0.16), 0, Math.PI * 2);
-          ctx.fill();
+          drawIridescentBubble(ctx, p.x, p.y, p.size, elapsed * p.freq + p.phase, isLight, p.alpha);
           continue;
         }
 
-        if (mode === 'wind') {
+        if (pMode === 'wind') {
           p.x += p.vx * step;
           p.y += p.vy * step;
           if (p.x - p.size > w + 30) {
@@ -610,28 +639,47 @@ export function AmbientCanvasLayer({
           }
           const grad = ctx.createLinearGradient(p.x - p.size, p.y, p.x + p.size * 0.25, p.y);
           grad.addColorStop(0, `rgba(${col}, 0)`);
-          grad.addColorStop(0.55, `rgba(${col}, ${p.alpha.toFixed(3)})`);
+          grad.addColorStop(0.55, `rgba(${tipCol}, ${p.alpha.toFixed(3)})`);
           grad.addColorStop(1, `rgba(${col}, 0)`);
           ctx.strokeStyle = grad;
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = 1.9;
           ctx.beginPath();
-          ctx.moveTo(p.x - p.size, p.y + Math.sin(elapsed * 1.4 + p.phase) * 14);
+          ctx.moveTo(p.x - p.size, p.y + Math.sin(elapsed * 1.4 + p.phase) * 16);
           ctx.quadraticCurveTo(
             p.x - p.size * 0.45,
-            p.y - Math.cos(elapsed * 1.2 + p.phase) * 18,
+            p.y - Math.cos(elapsed * 1.2 + p.phase) * 20,
             p.x + p.size * 0.2,
-            p.y + Math.sin(elapsed * 1.6 + p.phase) * 10
+            p.y + Math.sin(elapsed * 1.6 + p.phase) * 12
           );
           ctx.stroke();
         }
       }
 
-      // Shooting stars (cosmos) and meteors shower
-      if (mode === 'cosmos' || mode === 'meteors') {
+      // Rain / Storm bottom splash crowns
+      if (pMode === 'rain' || pMode === 'storm') {
+        const rgb = isLight ? '14,165,233' : '186,230,253';
+        for (let i = splashes.length - 1; i >= 0; i--) {
+          const sp = splashes[i];
+          sp.r += 0.9 * step;
+          const frac = sp.r / sp.maxR;
+          if (frac >= 1) {
+            splashes.splice(i, 1);
+            continue;
+          }
+          ctx.strokeStyle = `rgba(${rgb}, ${(sp.alpha * (1 - frac)).toFixed(3)})`;
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.ellipse(sp.x, sp.y, sp.r, sp.r * 0.34, 0, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      }
+
+      // Shooting stars & rich comet meteors
+      if (pMode === 'cosmos' || pMode === 'meteors') {
         streakTimer -= dt;
         if (streakTimer <= 0) {
           spawnStreak(false);
-          streakTimer = mode === 'meteors' ? 0.55 + Math.random() * 0.7 : 2.6 + Math.random() * 2.4;
+          streakTimer = pMode === 'meteors' ? 0.55 + Math.random() * 0.65 : 2.6 + Math.random() * 2.2;
         }
         for (let i = streaks.length - 1; i >= 0; i--) {
           const s = streaks[i];
@@ -639,7 +687,7 @@ export function AmbientCanvasLayer({
           s.y += Math.sin(s.angle) * s.speed * step;
           s.life += step;
           const progress = s.life / s.maxLife;
-          if (progress >= 1 || s.x < -200 || s.y > h + 200) {
+          if (progress >= 1 || s.x < -220 || s.y > h + 220) {
             streaks.splice(i, 1);
             continue;
           }
@@ -649,11 +697,12 @@ export function AmbientCanvasLayer({
           const grad = ctx.createLinearGradient(tailX, tailY, s.x, s.y);
           if (isLight) {
             grad.addColorStop(0, 'rgba(2,132,199,0)');
-            grad.addColorStop(1, `rgba(15,23,42,${(0.65 * fade).toFixed(3)})`);
+            grad.addColorStop(1, `rgba(15,23,42,${(0.72 * fade).toFixed(3)})`);
           } else {
-            grad.addColorStop(0, 'rgba(56,189,248,0)');
-            grad.addColorStop(0.65, `rgba(186,230,253,${(0.55 * fade).toFixed(3)})`);
-            grad.addColorStop(1, `rgba(255,255,255,${(0.95 * fade).toFixed(3)})`);
+            grad.addColorStop(0, 'rgba(99,102,241,0)');
+            grad.addColorStop(0.55, `rgba(56,189,248,${(0.55 * fade).toFixed(3)})`);
+            grad.addColorStop(0.9, `rgba(224,242,254,${(0.88 * fade).toFixed(3)})`);
+            grad.addColorStop(1, `rgba(255,255,255,${(1.0 * fade).toFixed(3)})`);
           }
           ctx.strokeStyle = grad;
           ctx.lineWidth = s.width;
@@ -662,15 +711,19 @@ export function AmbientCanvasLayer({
           ctx.moveTo(tailX, tailY);
           ctx.lineTo(s.x, s.y);
           ctx.stroke();
+
+          if (!isLight) {
+            drawDiffractionStar(ctx, s.x, s.y, 2.3, '255,255,255', fade);
+          }
         }
       }
 
-      // Ripples mode
-      if (mode === 'ripples') {
+      // Multi-ring water ripples
+      if (pMode === 'ripples') {
         rippleTimer -= dt;
-        if (rippleTimer <= 0 && ripples.length < 8) {
+        if (rippleTimer <= 0 && ripples.length < 9) {
           spawnRipple();
-          rippleTimer = 0.9 + Math.random() * 0.9;
+          rippleTimer = 0.85 + Math.random() * 0.85;
         }
         const strokeRgb = isLight ? '2,132,199' : '125,211,252';
         for (let i = ripples.length - 1; i >= 0; i--) {
@@ -683,14 +736,21 @@ export function AmbientCanvasLayer({
           }
           const a = rp.alpha * (1 - frac);
           ctx.strokeStyle = `rgba(${strokeRgb}, ${a.toFixed(3)})`;
-          ctx.lineWidth = 1.6 * (1 - frac * 0.5);
+          ctx.lineWidth = 1.9 * (1 - frac * 0.45);
           ctx.beginPath();
           ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
           ctx.stroke();
-          if (rp.r > 24) {
-            ctx.strokeStyle = `rgba(${strokeRgb}, ${(a * 0.45).toFixed(3)})`;
+          if (rp.r > 22) {
+            ctx.strokeStyle = `rgba(${strokeRgb}, ${(a * 0.52).toFixed(3)})`;
+            ctx.lineWidth = 1.25;
             ctx.beginPath();
             ctx.arc(rp.x, rp.y, rp.r - 18, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          if (rp.r > 44) {
+            ctx.strokeStyle = `rgba(${strokeRgb}, ${(a * 0.28).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(rp.x, rp.y, rp.r - 36, 0, Math.PI * 2);
             ctx.stroke();
           }
         }

@@ -343,12 +343,31 @@ test('parser handles dan/ga sotildi, comma/dot foyda, unknown profile nick, one-
   assert.equal(expUsd.izoh, 'reklama');
 });
 
-test('background catalog has exact 25 presets, zero removed promo names, max-3 combo cap, and vivid opacity floor', () => {
-  assert.equal(BACKGROUND_PRESETS.length, 25);
+test('background catalog has exact 40 presets, zero removed promo names, max-3 combo cap, and vivid opacity floor', () => {
+  assert.equal(BACKGROUND_PRESETS.length, 40);
   assert.equal(MAX_COMBO_LAYERS, 3);
   const ids = new Set(BACKGROUND_PRESETS.map((p) => p.id));
   for (const kept of ['none', 'cosmos', 'horizon', 'routes', 'grid']) {
     assert.equal(ids.has(kept as any), true, `Missing kept preset ${kept}`);
+  }
+  for (const scenic of [
+    'eclipse',
+    'galaxy',
+    'lightning',
+    'rain_glass',
+    'embers',
+    'lanterns',
+    'aurora_curtain',
+    'dandelion',
+    'birds',
+    'caustics',
+    'waterfall',
+    'mountains',
+    'lake',
+    'fireworks',
+    'bokeh',
+  ]) {
+    assert.equal(ids.has(scenic as any), true, `Missing new scenic preset ${scenic}`);
   }
   for (const removed of ['samarkand', 'silkroad', 'ocean', 'emerald', 'royal', 'matrix', 'nebula', 'marble', 'prism']) {
     assert.equal(ids.has(removed as any), false, `Removed preset should not exist: ${removed}`);
@@ -366,8 +385,8 @@ test('background catalog has exact 25 presets, zero removed promo names, max-3 c
   assert.equal(sanitizeBackgroundValue('combo:samarkand+spring+rain'), 'combo:spring+rain');
   assert.equal(sanitizeBackgroundValue('spring'), 'spring');
 
-  // Even at 90% slider value, animated presets stay >= 0.60 opacity (vivid and alive)
-  assert.ok(computePresetLayerOpacity(90) >= 0.6);
-  assert.ok(computePresetLayerOpacity(20) > 0.88);
+  // Even at 90% slider value, animated presets stay >= 0.64 opacity (vivid and alive)
+  assert.ok(computePresetLayerOpacity(90) >= 0.64);
+  assert.ok(computePresetLayerOpacity(20) > 0.9);
 });
 

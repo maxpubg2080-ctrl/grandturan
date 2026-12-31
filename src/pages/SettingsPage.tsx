@@ -6,6 +6,7 @@ import { ImportPage } from './AdminPages';
 import {
   ACCENT_PRESETS,
   BACKGROUND_PRESETS,
+  BackgroundGroup,
   BackgroundLayerId,
   COMBO_PRESETS,
   DEFAULT_LOGO_BLUE,
@@ -46,6 +47,7 @@ export function SettingsPage() {
   const [aiTestResult, setAiTestResult] = useState<Record<string, { ok: boolean; detail: string; model: string }> | null>(null);
   const [customHex, setCustomHex] = useState(design.accent);
   const [comboMode, setComboMode] = useState(() => isComboBackground(design.background));
+  const [bgGroup, setBgGroup] = useState<'all' | BackgroundGroup>('all');
 
   useEffect(() => {
     setCustomHex(design.accent);
@@ -293,7 +295,7 @@ export function SettingsPage() {
               </div>
             </div>
 
-            {/* Section 3: 15 Independent Backgrounds + Combo Mixer */}
+            {/* Section 3: 40 Realistic Animated Backgrounds + Combo Mixer */}
             <div className="p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-3">
@@ -382,9 +384,31 @@ export function SettingsPage() {
                   </div>
                 )}
 
-                {/* Compact 25-preset animated gallery (5x5 on desktop) */}
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                  {BACKGROUND_PRESETS.map((bp) => {
+                {/* Category filter tabs for 40 presets */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['all', 'core', 'season', 'weather', 'nature', 'scenic'] as const).map((g) => {
+                    const count = g === 'all' ? BACKGROUND_PRESETS.length : BACKGROUND_PRESETS.filter((p) => p.group === g).length;
+                    const active = bgGroup === g;
+                    return (
+                      <button
+                        key={g}
+                        type="button"
+                        onClick={() => setBgGroup(g)}
+                        className={`px-2.5 py-1 rounded-[6px] text-[11px] font-medium border cursor-pointer transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-sm'
+                            : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        {t(`design.group.${g}`)} <span className="opacity-70 font-mono-num">{count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Compact 40-preset animated gallery (5-col on desktop) */}
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 max-h-[340px] overflow-y-auto pr-1">
+                  {BACKGROUND_PRESETS.filter((bp) => bgGroup === 'all' || bp.group === bgGroup).map((bp) => {
                     const selected =
                       bp.id === 'none'
                         ? !isCustomBg && activeLayers.length === 0
