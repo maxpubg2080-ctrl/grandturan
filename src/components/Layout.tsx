@@ -11,7 +11,6 @@ import {
   Building2,
   CalendarDays,
   CheckSquare,
-  Compass,
   CreditCard,
   Download,
   FileEdit,
@@ -39,7 +38,6 @@ import { canAccessRoute } from '../shared/scope';
 import { BrandMark } from './UI';
 import { LanguageSwitcher, NotificationsBell, ThemeModeAndPalette } from './ThemeToolbar';
 import { AiChatWidget } from './AiChatWidget';
-import { QuickExpenseButton } from './ExpensesPanel';
 
 export type NavKey =
   | 'dashboard'
@@ -85,7 +83,6 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'vazifalar', path: '/vazifalar', labelKey: 'nav.tasks', icon: CheckSquare, scopeKey: 'vazifalar' },
   { key: 'kalendar', path: '/kalendar', labelKey: 'nav.calendar', icon: CalendarDays, scopeKey: 'kalendar' },
   { key: 'mijozlar', path: '/mijozlar', labelKey: 'nav.clients', icon: Users, scopeKey: 'mijozlar' },
-  { key: 'turlar', path: '/turlar', labelKey: 'nav.tours', icon: Compass, scopeKey: 'turlar' },
   { key: 'aviabilet', path: '/aviabilet', labelKey: 'nav.tickets', icon: Plane, scopeKey: 'aviabilet' },
   { key: 'oquv', path: '/oquv', labelKey: 'nav.course', icon: GraduationCap, scopeKey: 'oquv' },
   { key: 'hisobot', path: '/hisobot', labelKey: 'nav.reports', icon: BarChart3, scopeKey: 'hisobot' },
@@ -344,7 +341,6 @@ export function Layout({
               </button>
             )}
 
-            <QuickExpenseButton />
             <NotificationsBell onNavigate={onNavigate} />
             <LanguageSwitcher />
             <ThemeModeAndPalette compact={false} />

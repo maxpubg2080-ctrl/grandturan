@@ -422,6 +422,52 @@ body {
   animation: gt-aurora-curtain 13s ease-in-out infinite;
 }
 
+/* Samoviy yo'nalishlar (Orbital flight arcs & city beacons) */
+@keyframes gt-route-flow {
+  0% {
+    stroke-dashoffset: 480;
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.9;
+  }
+  70% {
+    opacity: 0.85;
+  }
+  100% {
+    stroke-dashoffset: -480;
+    opacity: 0;
+  }
+}
+
+@keyframes gt-beacon-pulse {
+  0% {
+    transform: scale(0.65);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.85);
+    opacity: 0;
+  }
+}
+
+.gt-route-stream {
+  stroke-dasharray: 120 840;
+  animation: gt-route-flow var(--rt-dur, 12s) linear var(--rt-delay, 0s) infinite;
+  will-change: stroke-dashoffset, opacity;
+}
+
+.gt-beacon-ring {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: gt-beacon-pulse 3.6s ease-out infinite;
+  will-change: transform, opacity;
+}
+
 @media print {
   body {
     background: #ffffff !important;

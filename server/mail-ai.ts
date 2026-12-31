@@ -21,33 +21,53 @@ export interface FlightAlertResult {
  */
 export async function analyzeFirmMailFlightChanges(
   firmaId: number,
-  options?: { onlyMailIds?: number[]; limit?: number }
+  options?: { userId?: number; onlyMailIds?: number[]; limit?: number }
 ): Promise<FlightAlertResult> {
-  if (!firmaId || firmaId <= 0) return { checked: 0, alerts: [] };
+  const userId = options?.userId ? Number(options.userId) : 0;
+  if ((!firmaId || firmaId <= 0) && userId <= 0) return { checked: 0, alerts: [] };
 
   const limit = Math.min(20, Math.max(1, options?.limit ?? 10));
   let mails: Array<{ id: number; kimdan: string; mavzu: string; matn: string; vaqt: string }> = [];
 
   if (options?.onlyMailIds && options.onlyMailIds.length > 0) {
     const placeholders = options.onlyMailIds.map(() => '?').join(',');
-    mails = db
-      .prepare(
-        `SELECT id, kimdan, mavzu, matn, vaqt
-         FROM pochta_xatlari
-         WHERE firma_id = ? AND papka = 'inbox' AND id IN (${placeholders})
-         ORDER BY id DESC`
-      )
-      .all(firmaId, ...options.onlyMailIds) as typeof mails;
+    mails = userId > 0
+      ? (db
+          .prepare(
+            `SELECT id, kimdan, mavzu, matn, vaqt
+             FROM pochta_xatlari
+             WHERE user_id = ? AND papka = 'inbox' AND id IN (${placeholders})
+             ORDER BY id DESC`
+          )
+          .all(userId, ...options.onlyMailIds) as typeof mails)
+      : (db
+          .prepare(
+            `SELECT id, kimdan, mavzu, matn, vaqt
+             FROM pochta_xatlari
+             WHERE firma_id = ? AND papka = 'inbox' AND id IN (${placeholders})
+             ORDER BY id DESC`
+          )
+          .all(firmaId, ...options.onlyMailIds) as typeof mails);
   } else {
-    mails = db
-      .prepare(
-        `SELECT id, kimdan, mavzu, matn, vaqt
-         FROM pochta_xatlari
-         WHERE firma_id = ? AND papka = 'inbox'
-         ORDER BY id DESC
-         LIMIT ?`
-      )
-      .all(firmaId, limit) as typeof mails;
+    mails = userId > 0
+      ? (db
+          .prepare(
+            `SELECT id, kimdan, mavzu, matn, vaqt
+             FROM pochta_xatlari
+             WHERE user_id = ? AND papka = 'inbox'
+             ORDER BY id DESC
+             LIMIT ?`
+          )
+          .all(userId, limit) as typeof mails)
+      : (db
+          .prepare(
+            `SELECT id, kimdan, mavzu, matn, vaqt
+             FROM pochta_xatlari
+             WHERE firma_id = ? AND papka = 'inbox'
+             ORDER BY id DESC
+             LIMIT ?`
+          )
+          .all(firmaId, limit) as typeof mails);
   }
 
   const candidateMails = mails.filter((m) => FLIGHT_KEYWORDS_RE.test(`${m.mavzu} ${m.matn}`));
@@ -55,42 +75,48 @@ export async function analyzeFirmMailFlightChanges(
     return { checked: 0, alerts: [] };
   }
 
-  const upcomingDeals = db
-    .prepare(
-      `SELECT s.id, s.yonalish, s.nom, s.muddat, s.masul_id,
-              COALESCE(m.ism, s.mijoz_tg, '') as mijoz_ism,
-              COALESCE(m.telefon, '') as mijoz_tel
-       FROM savdolar s
-       LEFT JOIN mijozlar m ON m.id = s.mijoz_id
-       WHERE s.firma_id = ? AND s.bosqich IN ('yangi','jarayonda','taklif','yopildi')
-       ORDER BY s.muddat DESC, s.id DESC
-       LIMIT 30`
-    )
-    .all(firmaId) as Array<{
-    id: number;
-    yonalish: string;
-    nom: string;
-    muddat: string;
-    masul_id: number;
-    mijoz_ism: string;
-    mijoz_tel: string;
-  }>;
+  const upcomingDeals = firmaId > 0
+    ? (db
+        .prepare(
+          `SELECT s.id, s.yonalish, s.nom, s.muddat, s.masul_id,
+                  COALESCE(NULLIF(m.ism,''), s.mijoz_ism, s.mijoz_tg, '') as mijoz_ism,
+                  COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel
+           FROM savdolar s
+           LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+           WHERE s.firma_id = ? AND s.bosqich IN ('yangi','jarayonda','taklif','yopildi')
+           ORDER BY s.muddat DESC, s.id DESC
+           LIMIT 30`
+        )
+        .all(firmaId) as Array<{
+        id: number;
+        yonalish: string;
+        nom: string;
+        muddat: string;
+        masul_id: number;
+        mijoz_ism: string;
+        mijoz_tel: string;
+      }>)
+    : [];
 
   const dealCtx = upcomingDeals
     .map((d) => `#${d.id} | ${d.mijoz_ism || 'Mijoz'} | ${d.yonalish} | Sana: ${d.muddat || '—'} | Izoh: ${d.nom || '—'}`)
     .join('\n');
 
   const botToken = resolveTgBotToken(firmaId);
-  const recipients = db
-    .prepare(
-      "SELECT id, tg_chat FROM users WHERE firma_id = ? AND faol = 1 AND rol = 'boshliq' AND TRIM(COALESCE(tg_chat,'')) != ''"
-    )
-    .all(firmaId) as Array<{ id: number; tg_chat: string }>;
+  const recipients = userId > 0
+    ? (db
+        .prepare("SELECT id, tg_chat FROM users WHERE id = ? AND faol = 1 AND TRIM(COALESCE(tg_chat,'')) != ''")
+        .all(userId) as Array<{ id: number; tg_chat: string }>)
+    : (db
+        .prepare(
+          "SELECT id, tg_chat FROM users WHERE firma_id = ? AND faol = 1 AND rol = 'boshliq' AND TRIM(COALESCE(tg_chat,'')) != ''"
+        )
+        .all(firmaId) as Array<{ id: number; tg_chat: string }>);
 
   const alerts: FlightAlertResult['alerts'] = [];
 
   for (const mail of candidateMails) {
-    const alreadyKey = `mail_ai_alert_${firmaId}_${mail.id}`;
+    const alreadyKey = userId > 0 ? `mail_ai_alert_u_${userId}_${mail.id}` : `mail_ai_alert_${firmaId}_${mail.id}`;
     const already = db
       .prepare('SELECT 1 FROM sozlamalar WHERE firma_id = ? AND kalit = ?')
       .get(firmaId, alreadyKey);

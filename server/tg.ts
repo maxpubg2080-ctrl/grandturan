@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { db, nowIso, todayIso } from './db';
 import { getUnansweredChatsSummary, handleBotCallback, handleBotTextMessage } from './bot';
 import { buildEditedChatReport, chatWithAssistant } from './ai';
+import { analyzeFirmMailFlightChanges } from './mail-ai';
 import { parseAccountingNote, parseExpenseCommand } from '../src/shared/parser';
 import { fmtMoney } from '../src/shared/i18n-core';
 
@@ -50,8 +51,11 @@ export async function syncBotMenuAndCommands(tokenOverride?: string): Promise<{ 
     tgApi(token, 'setMyCommands', {
       commands: [
         { command: 'start', description: 'Boshlash / Obuna' },
-        { command: 'hisobot', description: 'Bugungi hisobot va javobsizlar' },
+        { command: 'hisobot', description: 'Bugungi hisobot, varonka va javobsizlar' },
+        { command: 'savdo', description: "Oxirgi 5 ta savdo ro'yxati" },
+        { command: 'varonka', description: 'Varonka bosqichlari statistikasi' },
         { command: 'javobsiz', description: 'Javob berilmagan chatlar' },
+        { command: 'tahlil', description: 'AI chat va Gmail parvoz tahlili' },
         { command: 'tasdiq', description: 'Kunlik savdolarni tasdiqlash' },
         { command: 'reyting', description: 'KPI va reyting' },
         { command: 'rasxod', description: 'Rasxod kiritish (#rasxod)' },
@@ -119,9 +123,16 @@ async function ensurePin(token: string, firmaId: number, chatId: string) {
 }
 
 function findUser(firmaId: number, chatId: string) {
+  if (firmaId > 0) {
+    return db
+      .prepare("SELECT id, firma_id, ism, rol, til, telegram_raqam, telefon FROM users WHERE tg_chat = ? AND faol = 1 AND (firma_id = ? OR rol = 'ega') LIMIT 1")
+      .get(chatId, firmaId) as
+      | { id: number; firma_id: number | null; ism: string; rol: string; til: string; telegram_raqam?: string; telefon?: string }
+      | undefined;
+  }
   return db
-    .prepare('SELECT id, firma_id, ism, rol, til, telegram_raqam, telefon FROM users WHERE tg_chat = ? AND faol = 1 AND (firma_id = ? OR rol = \'ega\')')
-    .get(chatId, firmaId) as
+    .prepare('SELECT id, firma_id, ism, rol, til, telegram_raqam, telefon FROM users WHERE tg_chat = ? AND faol = 1 ORDER BY id ASC LIMIT 1')
+    .get(chatId) as
     | { id: number; firma_id: number | null; ism: string; rol: string; til: string; telegram_raqam?: string; telefon?: string }
     | undefined;
 }
@@ -289,6 +300,14 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
       await tgSendPlain(token, chatId, "Obuna to'xtatildi. Qayta obuna bo'lish uchun /start yuboring.");
       return;
     }
+    if (/^\/(hisobot|total|javobsiz|kutayotgan|tasdiq|reyting|rasxod|savdo|varonka|tahlil|ai|kim|xa|ha|yes|yoq|yo'q|no|ochir|bekor)\b/i.test(text)) {
+      await tgSend(
+        token,
+        chatId,
+        '🔐 Ushbu buyruq faqat CRM ga ulangan xodimlar uchun.\n\nUlash uchun:\n<code>/login LOGIN PAROL</code>'
+      );
+      return;
+    }
     upsertBotSubscriber(chatId, username, tgName, 1);
     await tgSendPlain(token, chatId, PUBLIC_WELCOME_MESSAGE);
     return;
@@ -337,7 +356,7 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
     return;
   }
 
-  // On-demand personal AI chat analysis + edited reply report directly to this user's own bot chat
+  // On-demand personal AI chat + Gmail flight analysis report strictly for this user
   if (text === '/tahlil' || text.startsWith('/tahlil ')) {
     const report = await buildEditedChatReport({
       firmaId: scopeFirmId,
@@ -345,7 +364,24 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
       userName: user.ism,
       locale: (user.til || 'uz') as 'uz' | 'ru' | 'en',
     });
-    await tgSendPlain(token, chatId, report.text);
+    let fullText = report.text;
+    try {
+      const mailRow = db
+        .prepare('SELECT pochta_email FROM users WHERE id = ?')
+        .get(user.id) as { pochta_email?: string } | undefined;
+      if (mailRow?.pochta_email) {
+        const mailCheck = await analyzeFirmMailFlightChanges(scopeFirmId, { userId: user.id, limit: 10 });
+        if (mailCheck.alerts.length > 0) {
+          const lines = mailCheck.alerts.slice(0, 5).map((a) => `• ${a.subject}: ${a.summary}`);
+          fullText += `\n\n📧 Gmail parvoz o'zgarishlari (${mailCheck.alerts.length}):\n${lines.join('\n')}`;
+        } else {
+          fullText += `\n\n📧 Gmail tekshirildi (${mailCheck.checked} ta xat): parvoz o'zgarishi topilmadi.`;
+        }
+      }
+    } catch {
+      // ignore mail AI errors during on-demand report
+    }
+    await tgSendPlain(token, chatId, fullText);
     return;
   }
 
@@ -471,8 +507,8 @@ export function startBotDailyScheduler(): void {
         const flights = db
           .prepare(
             `SELECT s.id, s.firma_id, s.masul_id, s.yonalish, s.muddat, s.nom,
-                    COALESCE(m.ism, s.mijoz_tg, 'Mijoz') as mijoz_ism,
-                    COALESCE(m.telefon, '') as mijoz_tel,
+                    COALESCE(NULLIF(m.ism,''), s.mijoz_ism, s.mijoz_tg, 'Mijoz') as mijoz_ism,
+                    COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
                     COALESCE(s.mijoz_tg, m.telegram, '') as mijoz_tg,
                     u.tg_chat
              FROM savdolar s
@@ -636,14 +672,16 @@ export function startBotDailyScheduler(): void {
             .all(b.firma_id, `${dateStr}%`, b.firma_id) as Array<{ ism: string; cnt: number; profit: number }>;
           const totalDeals = empRows.reduce((s, r) => s + Number(r.cnt || 0), 0);
           const totalProfit = empRows.reduce((s, r) => s + Number(r.profit || 0), 0);
-          const expRow = db
-            .prepare("SELECT COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM kassa WHERE firma_id = ? AND tur = 'chiqim' AND sana = ?")
-            .get(b.firma_id, dateStr) as { cnt: number; total: number };
+          const expRows = db
+            .prepare('SELECT valyuta, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM rasxodlar WHERE firma_id = ? AND sana = ? GROUP BY valyuta')
+            .all(b.firma_id, dateStr) as Array<{ valyuta: string; cnt: number; total: number }>;
+          const expCount = expRows.reduce((s, r) => s + Number(r.cnt || 0), 0);
+          const expParts = expRows.map((r) => fmtMoney(Number(r.total || 0), r.valyuta === 'USD' ? 'USD' : 'UZS'));
           const empLines = empRows.map((r) => `• ${r.ism}: ${r.cnt} ta · ${fmtMoney(r.profit, 'USD')}`);
           const msg =
             `🏢 ${firmRow?.nom || 'Firma'} — kunlik hisobot (${dateStr})\n` +
             `Jami: ${totalDeals} ta savdo · Foyda: ${fmtMoney(totalProfit, 'USD')}\n` +
-            (expRow.cnt > 0 ? `Rasxod: ${expRow.cnt} ta (${fmtMoney(expRow.total, expRow.total < 5000 ? 'USD' : 'UZS')})\n` : '') +
+            (expCount > 0 ? `Rasxod: ${expCount} ta (${expParts.join(' + ')})\n` : '') +
             `\n${empLines.join('\n')}`;
           await tgSendPlain(token, b.tg_chat, msg);
         }

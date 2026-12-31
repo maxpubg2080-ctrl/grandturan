@@ -4,6 +4,7 @@ import { BACKGROUND_PRESETS, deriveAccentVars, deriveAtmosphereVars, resolveThem
 import { Role } from '../shared/scope';
 import { StarfieldLayer } from '../components/StarfieldLayer';
 import { AuroraLayer } from '../components/AuroraLayer';
+import { FlightRoutesLayer } from '../components/FlightRoutesLayer';
 
 export interface UserProfile {
   id: number;
@@ -443,7 +444,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const resolvedPresetCss =
     bgPreset?.id === 'horizon'
       ? atmoPreview.horizonCss
-      : bgPreset?.id === 'cosmos'
+      : bgPreset?.id === 'cosmos' || bgPreset?.id === 'routes'
       ? atmoPreview.cosmosCss
       : bgPreset?.css || 'none';
 
@@ -488,9 +489,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     >
       <div className="relative min-h-screen w-full overflow-x-hidden">
         {resolvedTheme === 'fazo' && !isCustomImageBg && <StarfieldLayer />}
-        {design.background === 'horizon' && !isCustomImageBg && (
+        {(resolvedTheme === 'fazo' || design.background === 'horizon') && !isCustomImageBg && (
           <AuroraLayer accent={design.accent} theme={resolvedTheme} />
         )}
+        {(design.background === 'routes' ||
+          (resolvedTheme === 'fazo' && (design.background === 'horizon' || design.background === 'cosmos'))) &&
+          !isCustomImageBg && <FlightRoutesLayer accent={design.accent} theme={resolvedTheme} />}
         {bgPreset && bgPreset.id !== 'none' && (
           <div
             aria-hidden="true"

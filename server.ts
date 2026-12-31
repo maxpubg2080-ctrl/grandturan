@@ -470,8 +470,23 @@ app.post('/api/instagram/webhook', (req, res) => {
   try {
     const entries = (req.body?.entry || []) as Array<{ id?: string; messaging?: Array<{ sender?: { id?: string }; message?: { text?: string } }> }>;
     for (const entry of entries) {
-      const firm = db.prepare(`SELECT id FROM firmalar WHERE ig_account = ?`).get(String(entry.id || '')) as { id: number } | undefined;
-      if (!firm) continue;
+      const entryId = String(entry.id || '').trim();
+      const cleanEntry = entryId.replace(/^@/, '').toLowerCase();
+      const allFirms = db
+        .prepare(`SELECT id, ig_account, ig_token FROM firmalar WHERE COALESCE(ig_account, '') != '' OR COALESCE(ig_token, '') != ''`)
+        .all() as Array<{ id: number; ig_account?: string; ig_token?: string }>;
+      let firm = allFirms.find((f) => {
+        const acc = String(f.ig_account || '').trim().replace(/^@/, '').toLowerCase();
+        return acc && (acc === cleanEntry || (cleanEntry && acc.includes(cleanEntry)));
+      });
+      if (!firm && allFirms.length === 1) firm = allFirms[0];
+      if (!firm) {
+        const fallback = db.prepare(`SELECT id FROM firmalar ORDER BY id ASC LIMIT 1`).get() as { id: number } | undefined;
+        if (!fallback) continue;
+        const ownerIg = db.prepare(`SELECT qiymat FROM sozlamalar WHERE firma_id = 0 AND kalit = 'ig_account'`).get() as { qiymat?: string } | undefined;
+        if (!ownerIg?.qiymat) continue;
+        firm = { id: fallback.id };
+      }
       const boss = db.prepare(`SELECT id FROM users WHERE firma_id = ? AND rol = 'boshliq' LIMIT 1`).get(firm.id) as { id: number } | undefined;
       for (const m of entry.messaging || []) {
         const sender = m.sender?.id || 'unknown';
@@ -525,9 +540,33 @@ app.post('/api/whatsapp/webhook', (req, res) => {
     }>;
     for (const entry of entries) {
       for (const ch of entry.changes || []) {
-        const phoneId = ch.value?.metadata?.phone_number_id || '';
-        const firm = db.prepare(`SELECT id FROM firmalar WHERE wa_raqam = ?`).get(phoneId) as { id: number } | undefined;
-        if (!firm) continue;
+        const phoneId = String(ch.value?.metadata?.phone_number_id || '').trim();
+        const displayPhone = String((ch.value?.metadata as { display_phone_number?: string } | undefined)?.display_phone_number || '').trim();
+        const rawDigits = (phoneId || displayPhone).replace(/\D/g, '');
+        const last9 = rawDigits.length >= 9 ? rawDigits.slice(-9) : rawDigits;
+        const displayLast9 = displayPhone.replace(/\D/g, '').slice(-9);
+        const allFirms = db
+          .prepare(`SELECT id, wa_raqam, wa_token FROM firmalar WHERE COALESCE(wa_raqam, '') != '' OR COALESCE(wa_token, '') != ''`)
+          .all() as Array<{ id: number; wa_raqam?: string; wa_token?: string }>;
+        let firm = allFirms.find((f) => {
+          const saved = String(f.wa_raqam || '').trim();
+          const savedDigits = saved.replace(/\D/g, '');
+          const savedLast9 = savedDigits.length >= 9 ? savedDigits.slice(-9) : savedDigits;
+          return (
+            (phoneId && saved === phoneId) ||
+            (rawDigits && savedDigits === rawDigits) ||
+            (last9 && savedLast9 === last9) ||
+            (displayLast9 && savedLast9 === displayLast9)
+          );
+        });
+        if (!firm && allFirms.length === 1) firm = allFirms[0];
+        if (!firm) {
+          const fallback = db.prepare(`SELECT id FROM firmalar ORDER BY id ASC LIMIT 1`).get() as { id: number } | undefined;
+          if (!fallback) continue;
+          const ownerWa = db.prepare(`SELECT qiymat FROM sozlamalar WHERE firma_id = 0 AND kalit = 'wa_raqam'`).get() as { qiymat?: string } | undefined;
+          if (!ownerWa?.qiymat) continue;
+          firm = { id: fallback.id };
+        }
         const boss = db.prepare(`SELECT id FROM users WHERE firma_id = ? AND rol = 'boshliq' LIMIT 1`).get(firm.id) as { id: number } | undefined;
         for (const msg of ch.value?.messages || []) {
           const from = msg.from || 'unknown';
@@ -1040,9 +1079,37 @@ app.get('/api/dashboard', requireAuth, (req, res) => {
       )
       .all();
 
+    const todayExpRows = db
+      .prepare(`SELECT valyuta, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM rasxodlar WHERE sana = ? GROUP BY valyuta`)
+      .all(today) as Array<{ valyuta: string; cnt: number; total: number }>;
+    const monthExpRows = db
+      .prepare(`SELECT valyuta, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM rasxodlar WHERE sana LIKE ? GROUP BY valyuta`)
+      .all(`${today.slice(0, 7)}%`) as Array<{ valyuta: string; cnt: number; total: number }>;
+    const sumExp = (rows: Array<{ valyuta: string; cnt: number; total: number }>) => {
+      let count = 0;
+      let usd = 0;
+      let uzs = 0;
+      for (const r of rows) {
+        count += Number(r.cnt || 0);
+        if (String(r.valyuta || '').toUpperCase() === 'USD') usd += Number(r.total || 0);
+        else uzs += Number(r.total || 0);
+      }
+      return { count, usd, uzs };
+    };
+    const te = sumExp(todayExpRows);
+    const me = sumExp(monthExpRows);
+
     return res.json({
       role: 'ega',
       kpis: { firmCount, activeSubs, totalDeals, totalProfit, mrr },
+      expenseStats: {
+        todayCount: te.count,
+        todayUsd: te.usd,
+        todayUzs: te.uzs,
+        monthCount: me.count,
+        monthUsd: me.usd,
+        monthUzs: me.uzs,
+      },
       recentDeals,
       chart: [
         { label: 'W1', revenue: 4200, profit: 610 },
@@ -1208,6 +1275,28 @@ app.get('/api/dashboard', requireAuth, (req, res) => {
   }
   const leadSources = Array.from(sourceCounts.entries()).map(([name, count]) => ({ name, count }));
 
+  const rScope = scopeSql('r', user);
+  const expMonthKey = activeMonth || today.slice(0, 7);
+  const todayExpRows = db
+    .prepare(`SELECT r.valyuta, COUNT(*) as cnt, COALESCE(SUM(r.summa), 0) as total FROM rasxodlar r WHERE ${rScope.sql} AND r.sana = ? GROUP BY r.valyuta`)
+    .all(...rScope.params, today) as Array<{ valyuta: string; cnt: number; total: number }>;
+  const monthExpRows = db
+    .prepare(`SELECT r.valyuta, COUNT(*) as cnt, COALESCE(SUM(r.summa), 0) as total FROM rasxodlar r WHERE ${rScope.sql} ${isAllMonths ? '' : 'AND r.sana LIKE ?'} GROUP BY r.valyuta`)
+    .all(...rScope.params, ...(isAllMonths ? [] : [`${expMonthKey}%`])) as Array<{ valyuta: string; cnt: number; total: number }>;
+  const sumExp = (rows: Array<{ valyuta: string; cnt: number; total: number }>) => {
+    let count = 0;
+    let usd = 0;
+    let uzs = 0;
+    for (const r of rows) {
+      count += Number(r.cnt || 0);
+      if (String(r.valyuta || '').toUpperCase() === 'USD') usd += Number(r.total || 0);
+      else uzs += Number(r.total || 0);
+    }
+    return { count, usd, uzs };
+  };
+  const te = sumExp(todayExpRows);
+  const me = sumExp(monthExpRows);
+
   res.json({
     role: user.rol,
     selectedMonth: isAllMonths ? 'all' : activeMonth,
@@ -1224,6 +1313,14 @@ app.get('/api/dashboard', requireAuth, (req, res) => {
       tasksTotal,
       conversionPct,
       poolCount: unassignedCount,
+    },
+    expenseStats: {
+      todayCount: te.count,
+      todayUsd: te.usd,
+      todayUzs: te.uzs,
+      monthCount: me.count,
+      monthUsd: me.usd,
+      monthUzs: me.uzs,
     },
     hygiene: {
       noNextStep: noNextStepCount,
@@ -1306,7 +1403,11 @@ app.get('/api/deals', requireAuth, (req, res) => {
   const toDate = String(req.query.to || '').trim();
   const reqFirmId = user.rol === 'ega' ? Number(req.query.firma_id || 0) : 0;
 
-  let sql = `SELECT s.*, f.nom as firma_nom, m.ism as mijoz_nom, m.telefon as mijoz_tel, m.telegram as mijoz_telegram, u.ism as masul_nom,
+  let sql = `SELECT s.*, f.nom as firma_nom,
+                    COALESCE(NULLIF(m.ism,''), s.mijoz_ism, '') as mijoz_nom,
+                    COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
+                    COALESCE(NULLIF(s.mijoz_viloyat,''), m.viloyat, '') as mijoz_viloyat,
+                    m.telegram as mijoz_telegram, u.ism as masul_nom,
                     COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
              FROM savdolar s
              LEFT JOIN firmalar f ON f.id = s.firma_id
@@ -1340,6 +1441,7 @@ app.get('/api/deals', requireAuth, (req, res) => {
         String(r.firma_nom || '').toLowerCase().includes(q) ||
         String(r.mijoz_nom || '').toLowerCase().includes(q) ||
         String(r.mijoz_tel || '').toLowerCase().includes(q) ||
+        String(r.mijoz_viloyat || '').toLowerCase().includes(q) ||
         String(r.mijoz_telegram || '').toLowerCase().includes(q) ||
         String(r.masul_nom || '').toLowerCase().includes(q) ||
         String(r.mijoz_tg || '').toLowerCase().includes(q) ||
@@ -1349,6 +1451,9 @@ app.get('/api/deals', requireAuth, (req, res) => {
   const enriched = rows.map((r) => ({
     ...r,
     firma_nom: String(r.firma_nom || `Firma #${r.firma_id}`),
+    mijoz_ism: String(r.mijoz_ism || r.mijoz_nom || ''),
+    mijoz_tel: String(r.mijoz_tel || ''),
+    mijoz_viloyat: String(r.mijoz_viloyat || ''),
     mijoz_tg: String(r.mijoz_tg || r.mijoz_telegram || ''),
     foyda: Number(r.summa || 0) - Number(r.xarajat || 0),
     qarz: Math.max(0, Number(r.summa || 0) - Number(r.tolangan || 0)),
@@ -1362,7 +1467,11 @@ app.get('/api/deals/:id', requireAuth, (req, res) => {
   const sc = scopeSql('s', user);
   const deal = db
     .prepare(
-      `SELECT s.*, m.ism as mijoz_nom, m.telefon as mijoz_tel, m.telegram as mijoz_telegram, u.ism as masul_nom, u.telefon as masul_tel
+      `SELECT s.*,
+              COALESCE(NULLIF(m.ism,''), s.mijoz_ism, '') as mijoz_nom,
+              COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
+              COALESCE(NULLIF(s.mijoz_viloyat,''), m.viloyat, '') as mijoz_viloyat,
+              m.telegram as mijoz_telegram, u.ism as masul_nom, u.telefon as masul_tel
        FROM savdolar s
        LEFT JOIN mijozlar m ON m.id = s.mijoz_id
        LEFT JOIN users u ON u.id = s.masul_id
@@ -1427,6 +1536,11 @@ app.post('/api/deals', requireAuth, requireWriteAllowed, (req, res) => {
     if (!clientRow) return res.status(403).json({ error: 'FORBIDDEN_CLIENT' });
     validClientId = clientRow.id;
   }
+  const mijozIsm = String(b.mijoz_ism || '').trim().slice(0, 140);
+  const mijozTel = String(b.mijoz_tel || '').trim().slice(0, 60);
+  const mijozViloyat = String(b.mijoz_viloyat || '').trim().slice(0, 100);
+  const mijozTg = String(b.mijoz_tg || '').trim().slice(0, 80);
+
   let assignedUserId = user.id;
   if (user.rol !== 'xodim' && b.masul_id) {
     const uid = Number(b.masul_id);
@@ -1437,10 +1551,22 @@ app.post('/api/deals', requireAuth, requireWriteAllowed, (req, res) => {
     assignedUserId = targetUser.id;
   }
 
+  // Auto-create client inside this firm/user scope when user typed name or phone without picking existing client
+  if (!validClientId && (mijozIsm || mijozTel)) {
+    const autoName = mijozIsm || mijozTg.replace(/^@/, '') || mijozTel;
+    const cr = db
+      .prepare(
+        `INSERT INTO mijozlar (firma_id, masul_id, ism, telefon, telegram, viloyat, manba, izoh, yaratilgan)
+         VALUES (?, ?, ?, ?, ?, ?, 'CRM', '', ?)`
+      )
+      .run(fid, assignedUserId, autoName, mijozTel, mijozTg, mijozViloyat, now);
+    validClientId = Number(cr.lastInsertRowid);
+  }
+
   const r = db
     .prepare(
-      `INSERT INTO savdolar (firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, mijoz_tg, summa, xarajat, valyuta, bosqich, muddat, oxirgi_harakat, tasdiq, kanal, portal_token, portal_tugashi, qarz_muddat, yaratilgan)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'crm', ?, ?, ?, ?)`
+      `INSERT INTO savdolar (firma_id, mijoz_id, masul_id, nom, tur, yonalish, odam, mijoz_tg, mijoz_ism, mijoz_tel, mijoz_viloyat, summa, xarajat, valyuta, bosqich, muddat, oxirgi_harakat, tasdiq, kanal, portal_token, portal_tugashi, qarz_muddat, yaratilgan)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'crm', ?, ?, ?, ?)`
     )
     .run(
       fid,
@@ -1450,7 +1576,10 @@ app.post('/api/deals', requireAuth, requireWriteAllowed, (req, res) => {
       String(b.tur || 'avia'),
       String(b.yonalish || ''),
       Math.max(1, Number(b.odam || 1)),
-      String(b.mijoz_tg || ''),
+      mijozTg,
+      mijozIsm,
+      mijozTel,
+      mijozViloyat,
       summa,
       xarajat,
       String(b.valyuta || 'USD'),
@@ -1509,9 +1638,13 @@ app.put('/api/deals/:id', requireAuth, requireWriteAllowed, (req, res) => {
       nextClientId = null;
     }
   }
+  const nextMijozIsm = b.mijoz_ism !== undefined ? String(b.mijoz_ism || '').trim().slice(0, 140) : String(old.mijoz_ism || '');
+  const nextMijozTel = b.mijoz_tel !== undefined ? String(b.mijoz_tel || '').trim().slice(0, 60) : String(old.mijoz_tel || '');
+  const nextMijozViloyat = b.mijoz_viloyat !== undefined ? String(b.mijoz_viloyat || '').trim().slice(0, 100) : String(old.mijoz_viloyat || '');
+
   db.prepare(
     `UPDATE savdolar
-     SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, summa = ?, xarajat = ?, valyuta = ?, bosqich = ?, muddat = ?, qarz_muddat = ?, oxirgi_harakat = ?
+     SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, mijoz_ism = ?, mijoz_tel = ?, mijoz_viloyat = ?, summa = ?, xarajat = ?, valyuta = ?, bosqich = ?, muddat = ?, qarz_muddat = ?, oxirgi_harakat = ?
      WHERE id = ? AND firma_id = ?`
   ).run(
     nextClientId,
@@ -1520,6 +1653,9 @@ app.put('/api/deals/:id', requireAuth, requireWriteAllowed, (req, res) => {
     String(b.nom ?? b.yonalish ?? old.nom),
     Math.max(1, Number(b.odam ?? old.odam)),
     String(b.mijoz_tg ?? old.mijoz_tg),
+    nextMijozIsm,
+    nextMijozTel,
+    nextMijozViloyat,
     nextSumma,
     nextXarajat,
     String(b.valyuta ?? old.valyuta),
@@ -3842,34 +3978,17 @@ const MAIL_SETTING_KEYS = [
   'pochta_last_sync',
 ] as const;
 
-function getMailFirmConfig(fid: number) {
-  if (fid === 0) {
-    const rows = db
-      .prepare(
-        `SELECT kalit, qiymat FROM sozlamalar
-         WHERE firma_id = 0 AND kalit IN ('pochta_email','pochta_server','pochta_smtp','pochta_pass_enc','pochta_last_sync')`
-      )
-      .all() as Array<{ kalit: string; qiymat: string }>;
-    const map = new Map<string, string>(rows.map((r) => [r.kalit, String(r.qiymat || '')]));
-    return {
-      id: 0,
-      nom: 'GrandTuran CRM',
-      pochta_email: map.get('pochta_email') || '',
-      pochta_server: map.get('pochta_server') || 'imap.gmail.com',
-      pochta_smtp: map.get('pochta_smtp') || 'smtp.gmail.com',
-      pochta_pass_enc: map.get('pochta_pass_enc') || '',
-      pochta_last_sync: map.get('pochta_last_sync') || '',
-    };
-  }
+function getUserMailConfig(userId: number) {
   return db
     .prepare(
-      `SELECT id, nom, pochta_email, pochta_server, pochta_smtp, pochta_pass_enc, pochta_last_sync
-       FROM firmalar WHERE id = ?`
+      `SELECT id, ism, firma_id, pochta_email, pochta_server, pochta_smtp, pochta_pass_enc, pochta_last_sync
+       FROM users WHERE id = ?`
     )
-    .get(fid) as
+    .get(userId) as
     | {
         id: number;
-        nom: string;
+        ism: string;
+        firma_id: number | null;
         pochta_email: string;
         pochta_server: string;
         pochta_smtp: string;
@@ -3879,27 +3998,17 @@ function getMailFirmConfig(fid: number) {
     | undefined;
 }
 
-function saveMailFirmConfig(fid: number, patch: Partial<Record<(typeof MAIL_SETTING_KEYS)[number], string>>) {
-  if (fid === 0) {
-    const upsert = db.prepare(
-      `INSERT INTO sozlamalar (firma_id, kalit, qiymat) VALUES (0, ?, ?)
-       ON CONFLICT(firma_id, kalit) DO UPDATE SET qiymat = excluded.qiymat`
-    );
-    for (const [k, v] of Object.entries(patch)) {
-      if (v !== undefined) upsert.run(k, String(v));
-    }
-    return;
-  }
+function saveUserMailConfig(userId: number, patch: Partial<Record<(typeof MAIL_SETTING_KEYS)[number], string>>) {
   const cols: string[] = [];
   const vals: string[] = [];
   for (const [k, v] of Object.entries(patch)) {
-    if (v !== undefined) {
+    if (v !== undefined && (MAIL_SETTING_KEYS as readonly string[]).includes(k)) {
       cols.push(`${k} = ?`);
       vals.push(String(v));
     }
   }
   if (cols.length > 0) {
-    db.prepare(`UPDATE firmalar SET ${cols.join(', ')} WHERE id = ?`).run(...vals, fid);
+    db.prepare(`UPDATE users SET ${cols.join(', ')} WHERE id = ?`).run(...vals, userId);
   }
 }
 
@@ -3911,23 +4020,11 @@ function isValidMailHost(host: string): boolean {
 
 app.get('/api/mail', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = resolveMailFirmId(user, req.query.firma_id);
-  if (fid === null) {
-    return res.json({
-      account: '',
-      server: 'imap.gmail.com',
-      smtpServer: 'smtp.gmail.com',
-      hasAppPassword: false,
-      lastSync: '',
-      counts: { inbox: 0, unread: 0, sent: 0 },
-      messages: [],
-    });
-  }
   const folder = String(req.query.folder || 'inbox');
   const q = String(req.query.q || '').trim().toLowerCase();
 
-  let sql = `SELECT * FROM pochta_xatlari WHERE firma_id = ?`;
-  const params: Array<string | number> = [fid];
+  let sql = `SELECT * FROM pochta_xatlari WHERE user_id = ?`;
+  const params: Array<string | number> = [user.id];
   if (folder === 'unread') {
     sql += ` AND papka = 'inbox' AND oqildi = 0`;
   } else if (folder === 'sent') {
@@ -3947,17 +4044,17 @@ app.get('/api/mail', requireAuth, (req, res) => {
     );
   }
   const counts = {
-    inbox: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE firma_id = ? AND papka = 'inbox'`).get(fid) as { c: number }).c,
-    unread: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE firma_id = ? AND papka = 'inbox' AND oqildi = 0`).get(fid) as { c: number }).c,
-    sent: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE firma_id = ? AND papka = 'sent'`).get(fid) as { c: number }).c,
+    inbox: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE user_id = ? AND papka = 'inbox'`).get(user.id) as { c: number }).c,
+    unread: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE user_id = ? AND papka = 'inbox' AND oqildi = 0`).get(user.id) as { c: number }).c,
+    sent: (db.prepare(`SELECT COUNT(*) as c FROM pochta_xatlari WHERE user_id = ? AND papka = 'sent'`).get(user.id) as { c: number }).c,
   };
-  const fRow = getMailFirmConfig(fid);
+  const cfg = getUserMailConfig(user.id);
   res.json({
-    account: String(fRow?.pochta_email || ''),
-    server: String(fRow?.pochta_server || 'imap.gmail.com'),
-    smtpServer: String(fRow?.pochta_smtp || 'smtp.gmail.com'),
-    hasAppPassword: Boolean(fRow?.pochta_pass_enc),
-    lastSync: String(fRow?.pochta_last_sync || ''),
+    account: String(cfg?.pochta_email || ''),
+    server: String(cfg?.pochta_server || 'imap.gmail.com'),
+    smtpServer: String(cfg?.pochta_smtp || 'smtp.gmail.com'),
+    hasAppPassword: Boolean(cfg?.pochta_pass_enc),
+    lastSync: String(cfg?.pochta_last_sync || ''),
     counts,
     messages: rows,
   });
@@ -3965,9 +4062,8 @@ app.get('/api/mail', requireAuth, (req, res) => {
 
 app.post('/api/mail/sync', requireAuth, async (req, res) => {
   const { user } = getReqUser(req);
-  const fid = resolveMailFirmId(user, req.body?.firma_id);
-  if (fid === null) return res.status(400).json({ error: 'MAIL_NOT_CONNECTED' });
-  const cfg = getMailFirmConfig(fid);
+  const fid = user.rol === 'ega' ? 0 : (user.firma_id ?? 0);
+  const cfg = getUserMailConfig(user.id);
   const email = String(cfg?.pochta_email || '').trim();
   const appPassword = decryptMailSecret(String(cfg?.pochta_pass_enc || ''), SESSION_SECRET);
   if (!email || !appPassword) {
@@ -3982,17 +4078,18 @@ app.post('/api/mail/sync', requireAuth, async (req, res) => {
       },
       30
     );
-    const existsStmt = db.prepare(`SELECT id FROM pochta_xatlari WHERE firma_id = ? AND ext_uid = ? LIMIT 1`);
+    const existsStmt = db.prepare(`SELECT id FROM pochta_xatlari WHERE user_id = ? AND ext_uid = ? LIMIT 1`);
     const insertStmt = db.prepare(
-      `INSERT INTO pochta_xatlari (firma_id, papka, kimdan, kimdan_ism, kimga, mavzu, matn, oqildi, biriktirma, vaqt, ext_uid)
-       VALUES (?, 'inbox', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO pochta_xatlari (firma_id, user_id, papka, kimdan, kimdan_ism, kimga, mavzu, matn, oqildi, biriktirma, vaqt, ext_uid)
+       VALUES (?, ?, 'inbox', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     );
     let synced = 0;
     const insertedIds: number[] = [];
     for (const m of items) {
-      if (existsStmt.get(fid, m.uid)) continue;
+      if (existsStmt.get(user.id, m.uid)) continue;
       const ir = insertStmt.run(
         fid,
+        user.id,
         m.fromEmail,
         m.fromName,
         m.toEmail,
@@ -4007,10 +4104,10 @@ app.post('/api/mail/sync', requireAuth, async (req, res) => {
       synced += 1;
     }
     const lastSync = nowIso().slice(0, 16);
-    saveMailFirmConfig(fid, { pochta_last_sync: lastSync });
-    // Best-effort AI flight change analysis -> sends alert strictly to this firm's bot chat
-    if (insertedIds.length > 0 && fid > 0) {
-      void analyzeFirmMailFlightChanges(fid, { onlyMailIds: insertedIds }).catch(() => undefined);
+    saveUserMailConfig(user.id, { pochta_last_sync: lastSync });
+    // Best-effort AI flight change analysis -> sends alert strictly to THIS user's own bot chat
+    if (insertedIds.length > 0) {
+      void analyzeFirmMailFlightChanges(fid, { userId: user.id, onlyMailIds: insertedIds }).catch(() => undefined);
     }
     res.json({ ok: true, synced, total: items.length, lastSync });
   } catch (err) {
@@ -4021,10 +4118,9 @@ app.post('/api/mail/sync', requireAuth, async (req, res) => {
 
 app.post('/api/mail/analyze-flights', requireAuth, async (req, res) => {
   const { user } = getReqUser(req);
-  const fid = resolveMailFirmId(user, req.body?.firma_id);
-  if (fid === null || fid <= 0) return res.json({ ok: true, checked: 0, alerts: [] });
+  const fid = user.rol === 'ega' ? 0 : (user.firma_id ?? 0);
   try {
-    const out = await analyzeFirmMailFlightChanges(fid, { limit: 15 });
+    const out = await analyzeFirmMailFlightChanges(fid, { userId: user.id, limit: 15 });
     res.json({ ok: true, ...out });
   } catch {
     res.status(500).json({ ok: false, error: 'AI_ANALYSIS_FAILED' });
@@ -4033,12 +4129,11 @@ app.post('/api/mail/analyze-flights', requireAuth, async (req, res) => {
 
 app.post('/api/mail/send', requireAuth, requireWriteAllowed, async (req, res) => {
   const { user } = getReqUser(req);
-  const fid = resolveMailFirmId(user, req.body?.firma_id);
-  if (fid === null) return res.status(400).json({ error: 'MAIL_NOT_CONNECTED' });
+  const fid = user.rol === 'ega' ? 0 : (user.firma_id ?? 0);
   const { kimga, mavzu, matn } = req.body || {};
   if (!kimga || !mavzu) return res.status(400).json({ error: 'VALIDATION' });
 
-  const cfg = getMailFirmConfig(fid);
+  const cfg = getUserMailConfig(user.id);
   const fromEmail = String(cfg?.pochta_email || '').trim();
   const appPassword = decryptMailSecret(String(cfg?.pochta_pass_enc || ''), SESSION_SECRET);
   if (!fromEmail || !appPassword) {
@@ -4050,7 +4145,7 @@ app.post('/api/mail/send', requireAuth, requireWriteAllowed, async (req, res) =>
       email: fromEmail,
       appPassword,
       smtpHost: String(cfg?.pochta_smtp || 'smtp.gmail.com').trim(),
-      fromName: user.ism || cfg?.nom || 'GrandTuran CRM',
+      fromName: user.ism || cfg?.ism || 'GrandTuran CRM',
       to: String(kimga).trim(),
       subject: String(mavzu).trim(),
       text: String(matn || ''),
@@ -4061,37 +4156,31 @@ app.post('/api/mail/send', requireAuth, requireWriteAllowed, async (req, res) =>
   }
 
   const r = db.prepare(
-    `INSERT INTO pochta_xatlari (firma_id, papka, kimdan, kimdan_ism, kimga, mavzu, matn, oqildi, biriktirma, vaqt)
-     VALUES (?, 'sent', ?, ?, ?, ?, ?, 1, '', ?)`
-  ).run(fid, fromEmail, user.ism, String(kimga).trim(), String(mavzu).trim(), String(matn || ''), nowIso().slice(0, 16));
+    `INSERT INTO pochta_xatlari (firma_id, user_id, papka, kimdan, kimdan_ism, kimga, mavzu, matn, oqildi, biriktirma, vaqt)
+     VALUES (?, ?, 'sent', ?, ?, ?, ?, ?, 1, '', ?)`
+  ).run(fid, user.id, fromEmail, user.ism, String(kimga).trim(), String(mavzu).trim(), String(matn || ''), nowIso().slice(0, 16));
   res.json({ ok: true, id: Number(r.lastInsertRowid) });
 });
 
 app.post('/api/mail/:id/read', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = resolveMailFirmId(user);
-  if (fid === null) return res.json({ ok: true });
-  db.prepare(`UPDATE pochta_xatlari SET oqildi = 1 WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
+  db.prepare(`UPDATE pochta_xatlari SET oqildi = 1 WHERE id = ? AND user_id = ?`).run(Number(req.params.id), user.id);
   res.json({ ok: true });
 });
 
 app.delete('/api/mail/:id', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = resolveMailFirmId(user);
-  if (fid === null) return res.json({ ok: true });
-  db.prepare(`DELETE FROM pochta_xatlari WHERE id = ? AND firma_id = ?`).run(Number(req.params.id), fid);
+  db.prepare(`DELETE FROM pochta_xatlari WHERE id = ? AND user_id = ?`).run(Number(req.params.id), user.id);
   res.json({ ok: true });
 });
 
 app.post('/api/mail/connect', requireAuth, requireWriteAllowed, async (req, res) => {
   const { user } = getReqUser(req);
-  const fid = resolveMailFirmId(user, req.body?.firma_id);
-  if (fid === null) return res.status(400).json({ error: 'VALIDATION' });
+  const fid = user.rol === 'ega' ? 0 : (user.firma_id ?? 0);
   const { email, server, smtpServer, appPassword } = req.body || {};
   const cleanEmail = String(email || '').trim();
-  const isGmail = cleanEmail.toLowerCase().endsWith('@gmail.com');
-  const cleanImap = String(server || '').trim() || (isGmail ? 'imap.gmail.com' : 'imap.gmail.com');
-  const cleanSmtp = String(smtpServer || '').trim() || (isGmail ? 'smtp.gmail.com' : 'smtp.gmail.com');
+  const cleanImap = String(server || '').trim() || 'imap.gmail.com';
+  const cleanSmtp = String(smtpServer || '').trim() || 'smtp.gmail.com';
   if (!cleanEmail || !cleanEmail.includes('@')) {
     return res.status(400).json({ error: 'VALIDATION' });
   }
@@ -4099,7 +4188,7 @@ app.post('/api/mail/connect', requireAuth, requireWriteAllowed, async (req, res)
     return res.status(400).json({ error: 'MAIL_INVALID_SERVER' });
   }
 
-  const existing = getMailFirmConfig(fid);
+  const existing = getUserMailConfig(user.id);
   const newPass = normalizeAppPassword(String(appPassword || ''));
   const finalPass = newPass || decryptMailSecret(String(existing?.pochta_pass_enc || ''), SESSION_SECRET);
   if (!finalPass) {
@@ -4114,14 +4203,14 @@ app.post('/api/mail/connect', requireAuth, requireWriteAllowed, async (req, res)
       return res.status(400).json({ error: 'MAIL_AUTH_FAILED' });
     }
     const enc = encryptMailSecret(newPass, SESSION_SECRET);
-    saveMailFirmConfig(fid, {
+    saveUserMailConfig(user.id, {
       pochta_email: cleanEmail,
       pochta_server: cleanImap,
       pochta_smtp: cleanSmtp,
       pochta_pass_enc: enc,
     });
   } else {
-    saveMailFirmConfig(fid, {
+    saveUserMailConfig(user.id, {
       pochta_email: cleanEmail,
       pochta_server: cleanImap,
       pochta_smtp: cleanSmtp,
@@ -4132,8 +4221,8 @@ app.post('/api/mail/connect', requireAuth, requireWriteAllowed, async (req, res)
     firma_id: fid || null,
     kim_id: user.id,
     amal: 'mail_connect',
-    jadval: fid === 0 ? 'sozlamalar' : 'firmalar',
-    jadval_id: fid,
+    jadval: 'users',
+    jadval_id: user.id,
     yangi: { email: cleanEmail, imap: cleanImap, smtp: cleanSmtp, verified: Boolean(finalPass) },
     ip: clientIp(req),
   });
@@ -4142,15 +4231,14 @@ app.post('/api/mail/connect', requireAuth, requireWriteAllowed, async (req, res)
 
 app.delete('/api/mail/disconnect', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = resolveMailFirmId(user);
-  if (fid === null) return res.json({ ok: true });
-  saveMailFirmConfig(fid, { pochta_email: '', pochta_pass_enc: '', pochta_last_sync: '' });
+  const fid = user.rol === 'ega' ? 0 : (user.firma_id ?? 0);
+  saveUserMailConfig(user.id, { pochta_email: '', pochta_pass_enc: '', pochta_last_sync: '' });
   logAudit({
     firma_id: fid || null,
     kim_id: user.id,
     amal: 'mail_disconnect',
-    jadval: fid === 0 ? 'sozlamalar' : 'firmalar',
-    jadval_id: fid,
+    jadval: 'users',
+    jadval_id: user.id,
     ip: clientIp(req),
   });
   res.json({ ok: true });
@@ -4253,8 +4341,7 @@ app.get('/api/integrations', requireAuth, (req, res) => {
   const mySessionMismatch = Boolean(
     mySession && mySession.phone && myPhone && last9Digits(mySession.phone) !== last9Digits(myPhone)
   );
-  const mailFid = resolveMailFirmId(user);
-  const mailCfg = mailFid !== null ? getMailFirmConfig(mailFid) : null;
+  const mailCfg = getUserMailConfig(user.id);
   const botToken = resolveBotTokenForUser(firm);
   const hasEskiz = Boolean(process.env.ESKIZ_EMAIL && process.env.ESKIZ_PASSWORD && user.telefon);
   const hasTgBot = Boolean(botToken && user.tg_chat);
@@ -4267,8 +4354,16 @@ app.get('/api/integrations', requireAuth, (req, res) => {
         | { tg_kanal?: string; fb_ads_id?: string; fb_ads_token?: string }
         | undefined)
     : undefined;
-  const tgChannel = String(extraFirm?.tg_kanal || '');
-  const fbAdsId = String(extraFirm?.fb_ads_id || '');
+  let tgChannel = String(extraFirm?.tg_kanal || '');
+  let fbAdsId = String(extraFirm?.fb_ads_id || '');
+  if (!fid && user.rol === 'ega') {
+    const sRows = db
+      .prepare(`SELECT kalit, qiymat FROM sozlamalar WHERE firma_id = 0 AND kalit IN ('tg_kanal', 'fb_ads_id')`)
+      .all() as Array<{ kalit: string; qiymat: string }>;
+    const sMap = new Map(sRows.map((r) => [r.kalit, String(r.qiymat || '')]));
+    tgChannel = sMap.get('tg_kanal') || '';
+    fbAdsId = sMap.get('fb_ads_id') || '';
+  }
   const fbAdsConnected = Boolean(fbAdsId);
 
   res.json({
@@ -4826,33 +4921,50 @@ app.delete('/api/integrations/whatsapp', requireAuth, requireWriteAllowed, (req,
 app.post('/api/integrations/telegram-channel', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const fid = effectiveFirmId(user, req.body?.firma_id);
-  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
   const raw = String(req.body?.channel || '').trim();
   if (!raw) return res.status(400).json({ error: 'VALIDATION' });
-  const clean = raw.startsWith('@') || /^-?\d+$/.test(raw) ? raw : `@${raw.replace(/^https?:\/\/t\.me\//i, '').replace(/\/.*/, '')}`;
-  db.prepare(`UPDATE firmalar SET tg_kanal = ? WHERE id = ?`).run(clean.slice(0, 120), fid);
+  const clean = (raw.startsWith('@') || /^-?\d+$/.test(raw) ? raw : `@${raw.replace(/^https?:\/\/t\.me\//i, '').replace(/\/.*/, '')}`).slice(0, 120);
+  if (fid) {
+    db.prepare(`UPDATE firmalar SET tg_kanal = ? WHERE id = ?`).run(clean, fid);
+  } else if (user.rol === 'ega') {
+    db.prepare(`INSERT INTO sozlamalar (firma_id, kalit, qiymat) VALUES (0, 'tg_kanal', ?) ON CONFLICT(firma_id, kalit) DO UPDATE SET qiymat = excluded.qiymat`).run(clean);
+  } else {
+    return res.status(400).json({ error: 'NO_FIRM' });
+  }
   res.json({ ok: true, channel: clean });
 });
 
 app.delete('/api/integrations/telegram-channel', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const fid = effectiveFirmId(user, req.query.firma_id);
-  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
-  db.prepare(`UPDATE firmalar SET tg_kanal = '' WHERE id = ?`).run(fid);
+  if (fid) {
+    db.prepare(`UPDATE firmalar SET tg_kanal = '' WHERE id = ?`).run(fid);
+  } else if (user.rol === 'ega') {
+    db.prepare(`INSERT INTO sozlamalar (firma_id, kalit, qiymat) VALUES (0, 'tg_kanal', '') ON CONFLICT(firma_id, kalit) DO UPDATE SET qiymat = excluded.qiymat`).run();
+  } else {
+    return res.status(400).json({ error: 'NO_FIRM' });
+  }
   res.json({ ok: true });
 });
 
 app.post('/api/integrations/facebook-ads', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const fid = effectiveFirmId(user, req.body?.firma_id);
-  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
   const adId = String(req.body?.accountId || '').trim().slice(0, 120);
   const token = String(req.body?.token || '').trim();
   if (!adId) return res.status(400).json({ error: 'VALIDATION' });
-  if (token) {
-    db.prepare(`UPDATE firmalar SET fb_ads_id = ?, fb_ads_token = ? WHERE id = ?`).run(adId, encryptMailSecret(token, SESSION_SECRET), fid);
+  if (fid) {
+    if (token) {
+      db.prepare(`UPDATE firmalar SET fb_ads_id = ?, fb_ads_token = ? WHERE id = ?`).run(adId, encryptMailSecret(token, SESSION_SECRET), fid);
+    } else {
+      db.prepare(`UPDATE firmalar SET fb_ads_id = ? WHERE id = ?`).run(adId, fid);
+    }
+  } else if (user.rol === 'ega') {
+    const upsert = db.prepare(`INSERT INTO sozlamalar (firma_id, kalit, qiymat) VALUES (0, ?, ?) ON CONFLICT(firma_id, kalit) DO UPDATE SET qiymat = excluded.qiymat`);
+    upsert.run('fb_ads_id', adId);
+    if (token) upsert.run('fb_ads_token_enc', encryptMailSecret(token, SESSION_SECRET));
   } else {
-    db.prepare(`UPDATE firmalar SET fb_ads_id = ? WHERE id = ?`).run(adId, fid);
+    return res.status(400).json({ error: 'NO_FIRM' });
   }
   res.json({ ok: true, accountId: adId });
 });
@@ -4860,8 +4972,15 @@ app.post('/api/integrations/facebook-ads', requireAuth, requireWriteAllowed, (re
 app.delete('/api/integrations/facebook-ads', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const fid = effectiveFirmId(user, req.query.firma_id);
-  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
-  db.prepare(`UPDATE firmalar SET fb_ads_id = '', fb_ads_token = '' WHERE id = ?`).run(fid);
+  if (fid) {
+    db.prepare(`UPDATE firmalar SET fb_ads_id = '', fb_ads_token = '' WHERE id = ?`).run(fid);
+  } else if (user.rol === 'ega') {
+    const upsert = db.prepare(`INSERT INTO sozlamalar (firma_id, kalit, qiymat) VALUES (0, ?, '') ON CONFLICT(firma_id, kalit) DO UPDATE SET qiymat = excluded.qiymat`);
+    upsert.run('fb_ads_id');
+    upsert.run('fb_ads_token_enc');
+  } else {
+    return res.status(400).json({ error: 'NO_FIRM' });
+  }
   res.json({ ok: true });
 });
 
@@ -4926,6 +5045,7 @@ app.post('/api/course/tts', requireAuth, async (req, res) => {
 
 app.get('/api/archive', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
   const sc = scopeSql('a', user);
   const month = String(req.query.month || 'all').trim();
   const type = String(req.query.type || 'all').trim();
@@ -4959,6 +5079,7 @@ app.get('/api/archive', requireAuth, (req, res) => {
         String(r.sarlavha || '').toLowerCase().includes(q) ||
         String(r.tafsilot || '').toLowerCase().includes(q) ||
         String(r.firma_nom || '').toLowerCase().includes(q) ||
+        String(r.masul_nom || '').toLowerCase().includes(q) ||
         String(r.oy || '').includes(q)
     );
   }
@@ -4966,6 +5087,21 @@ app.get('/api/archive', requireAuth, (req, res) => {
   const monthsRows = db
     .prepare(`SELECT DISTINCT oy FROM arxiv_yozuvlar a WHERE ${sc.sql} ORDER BY oy DESC`)
     .all(...sc.params) as Array<{ oy: string }>;
+
+  const employees =
+    user.rol === 'ega'
+      ? (db.prepare(`SELECT id, ism, firma_id, rol FROM users WHERE faol = 1 ORDER BY ism ASC`).all() as Array<{
+          id: number;
+          ism: string;
+          firma_id: number | null;
+          rol: string;
+        }>)
+      : (db.prepare(`SELECT id, ism, firma_id, rol FROM users WHERE firma_id = ? AND faol = 1 ORDER BY ism ASC`).all(user.firma_id) as Array<{
+          id: number;
+          ism: string;
+          firma_id: number | null;
+          rol: string;
+        }>);
 
   let totalSum = 0;
   let totalProfit = 0;
@@ -4986,6 +5122,7 @@ app.get('/api/archive', requireAuth, (req, res) => {
   res.json({
     items: rows.map((r) => ({ ...r, firma_nom: String(r.firma_nom || `Firma #${r.firma_id}`) })),
     months: monthsRows.map((m) => m.oy),
+    employees,
     summary: {
       count: rows.length,
       totalSum,
@@ -4996,7 +5133,9 @@ app.get('/api/archive', requireAuth, (req, res) => {
   });
 });
 
-app.get('/api/archive/template.xlsx', requireAuth, async (_req, res) => {
+app.get('/api/archive/template.xlsx', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
   const wb = new ExcelJS.Workbook();
   const s1 = wb.addWorksheet('Savdolar');
   s1.columns = [
@@ -5042,9 +5181,14 @@ app.get('/api/archive/template.xlsx', requireAuth, async (_req, res) => {
 
 app.get('/api/archive/export.xlsx', requireAuth, async (req, res) => {
   const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
   const sc = scopeSql('a', user);
   const reqFirmId = user.rol === 'ega' ? Number(req.query.firma_id || 0) : 0;
-  let sql = `SELECT a.*, f.nom as firma_nom FROM arxiv_yozuvlar a LEFT JOIN firmalar f ON f.id = a.firma_id WHERE ${sc.sql}`;
+  let sql = `SELECT a.*, f.nom as firma_nom, u.ism as masul_nom
+             FROM arxiv_yozuvlar a
+             LEFT JOIN firmalar f ON f.id = a.firma_id
+             LEFT JOIN users u ON u.id = a.masul_id
+             WHERE ${sc.sql}`;
   const params: Array<string | number> = [...sc.params];
   if (user.rol === 'ega' && Number.isFinite(reqFirmId) && reqFirmId > 0) {
     sql += ` AND a.firma_id = ?`;
@@ -5058,11 +5202,12 @@ app.get('/api/archive/export.xlsx', requireAuth, async (req, res) => {
   sheet.columns = [
     { header: 'Oy', key: 'oy', width: 12 },
     { header: 'Firma', key: 'firma_nom', width: 20 },
+    { header: 'Xodim', key: 'masul_nom', width: 20 },
     { header: 'Tur', key: 'tur', width: 12 },
     { header: 'Sarlavha', key: 'sarlavha', width: 30 },
     { header: 'Tafsilot', key: 'tafsilot', width: 34 },
     { header: 'Summa', key: 'summa', width: 14 },
-    { header: 'Foyda', key: 'foyda', width: 14 },
+    { header: 'Foyda / Zarar', key: 'foyda', width: 14 },
     { header: 'Valyuta', key: 'valyuta', width: 10 },
     { header: 'Sana', key: 'arxiv_vaqt', width: 20 },
   ];
@@ -5297,6 +5442,10 @@ app.post('/api/archive/import', requireAuth, requireWriteAllowed, upload.single(
     return res.status(400).json({ error: 'PARSE_FAILED', detail: String((e as Error).message || e) });
   }
 
+  if (parsedRows.length === 0) {
+    return res.status(400).json({ error: 'NO_ROWS' });
+  }
+
   let imported = 0;
   let skipped = 0;
   let activeCreated = 0;
@@ -5385,33 +5534,139 @@ app.post('/api/archive/import', requireAuth, requireWriteAllowed, upload.single(
 
 app.post('/api/archive', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = effectiveFirmId(user, req.body?.firma_id) ?? 1;
-  const { tur, manba_id, sarlavha, tafsilot, summa, foyda, oy, data } = req.body || {};
-  if (!sarlavha) return res.status(400).json({ error: 'VALIDATION' });
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
+  const fid =
+    user.rol === 'ega'
+      ? effectiveFirmId(user, req.body?.firma_id) ?? (db.prepare(`SELECT id FROM firmalar ORDER BY id ASC LIMIT 1`).get() as { id: number } | undefined)?.id ?? null
+      : user.firma_id;
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const { tur, manba_id, sarlavha, tafsilot, summa, foyda, oy, valyuta, masul_id, data } = req.body || {};
+  const cleanTitle = String(sarlavha || '').trim();
+  if (!cleanTitle) return res.status(400).json({ error: 'VALIDATION' });
   const safeTur = ['savdo', 'mijoz', 'zarar'].includes(String(tur)) ? String(tur) : 'savdo';
+  const safeVal = String(valyuta || 'USD').toUpperCase() === 'UZS' ? 'UZS' : 'USD';
+  const numSum = Math.abs(parseFlexibleNumber(summa || 0));
+  const rawProfit = foyda !== undefined && foyda !== '' ? parseFlexibleNumber(foyda) : safeTur === 'zarar' ? -numSum : 0;
+  const safeProfit = safeTur === 'zarar' ? -Math.abs(rawProfit !== 0 ? rawProfit : numSum) : rawProfit;
+  const safeMonth = parseFlexibleMonth(oy || todayIso().slice(0, 7));
+  let safeOwnerId = user.id;
+  if (masul_id) {
+    const candidate = db.prepare(`SELECT id, firma_id FROM users WHERE id = ?`).get(Number(masul_id)) as { id: number; firma_id: number | null } | undefined;
+    if (candidate && (user.rol === 'ega' || candidate.firma_id === fid)) safeOwnerId = candidate.id;
+  }
+  const payload = {
+    ...(data && typeof data === 'object' ? data : {}),
+    tur: safeTur,
+    yonalish: cleanTitle,
+    ism: cleanTitle,
+    summa: numSum,
+    foyda: safeProfit,
+    xarajat: Math.max(0, numSum - safeProfit),
+    valyuta: safeVal,
+    muddat: `${safeMonth}-01`,
+    izoh: String(tafsilot || ''),
+  };
   const r = db
     .prepare(
       `INSERT INTO arxiv_yozuvlar (firma_id, masul_id, tur, manba_id, sarlavha, tafsilot, summa, foyda, valyuta, oy, data_json, arxiv_vaqt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'USD', ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       fid,
-      user.id,
+      safeOwnerId,
       safeTur,
       manba_id ? Number(manba_id) : null,
-      String(sarlavha),
-      String(tafsilot || ''),
-      Number(summa || 0),
-      safeTur === 'zarar' ? -Math.abs(Number(foyda || summa || 0)) : Number(foyda || 0),
-      String(oy || todayIso().slice(0, 7)),
-      JSON.stringify(data || {}),
+      cleanTitle.slice(0, 200),
+      String(tafsilot || '').slice(0, 500),
+      numSum,
+      safeProfit,
+      safeVal,
+      safeMonth,
+      JSON.stringify(payload),
       nowIso()
     );
-  res.status(201).json({ id: Number(r.lastInsertRowid) });
+  res.status(201).json({ ok: true, id: Number(r.lastInsertRowid) });
+});
+
+app.put('/api/archive/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const existing = db.prepare(`SELECT * FROM arxiv_yozuvlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (!existing) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  const { tur, sarlavha, tafsilot, summa, foyda, oy, valyuta, masul_id } = req.body || {};
+  const nextTur = ['savdo', 'mijoz', 'zarar'].includes(String(tur)) ? String(tur) : String(existing.tur || 'savdo');
+  const nextTitle = String(sarlavha ?? existing.sarlavha ?? '').trim();
+  if (!nextTitle) return res.status(400).json({ error: 'VALIDATION' });
+  const nextDesc = String(tafsilot ?? existing.tafsilot ?? '').trim();
+  const nextVal = String(valyuta ?? existing.valyuta ?? 'USD').toUpperCase() === 'UZS' ? 'UZS' : 'USD';
+  const nextSum = Math.abs(parseFlexibleNumber(summa ?? existing.summa ?? 0));
+  const rawProfit = foyda !== undefined && foyda !== '' ? parseFlexibleNumber(foyda) : Number(existing.foyda || 0);
+  const nextProfit = nextTur === 'zarar' ? -Math.abs(rawProfit !== 0 ? rawProfit : nextSum) : rawProfit;
+  const nextMonth = parseFlexibleMonth(oy ?? existing.oy ?? todayIso().slice(0, 7));
+
+  let nextOwnerId = Number(existing.masul_id || user.id);
+  if (masul_id !== undefined && masul_id !== '') {
+    const candidate = db.prepare(`SELECT id, firma_id FROM users WHERE id = ?`).get(Number(masul_id)) as { id: number; firma_id: number | null } | undefined;
+    if (candidate && (user.rol === 'ega' || candidate.firma_id === Number(existing.firma_id))) {
+      nextOwnerId = candidate.id;
+    }
+  }
+
+  let prevJson: Record<string, unknown> = {};
+  try {
+    prevJson = JSON.parse(String(existing.data_json || '{}'));
+  } catch {
+    prevJson = {};
+  }
+  const nextJson = {
+    ...prevJson,
+    tur: nextTur,
+    yonalish: nextTitle,
+    ism: nextTitle,
+    summa: nextSum,
+    foyda: nextProfit,
+    xarajat: Math.max(0, nextSum - nextProfit),
+    valyuta: nextVal,
+    muddat: `${nextMonth}-01`,
+    izoh: nextDesc,
+  };
+
+  db.prepare(
+    `UPDATE arxiv_yozuvlar
+     SET masul_id = ?, tur = ?, sarlavha = ?, tafsilot = ?, summa = ?, foyda = ?, valyuta = ?, oy = ?, data_json = ?
+     WHERE id = ? AND ${sc.sql}`
+  ).run(
+    nextOwnerId,
+    nextTur,
+    nextTitle.slice(0, 200),
+    nextDesc.slice(0, 500),
+    nextSum,
+    nextProfit,
+    nextVal,
+    nextMonth,
+    JSON.stringify(nextJson),
+    id,
+    ...sc.params
+  );
+
+  logAudit({
+    firma_id: Number(existing.firma_id),
+    kim_id: user.id,
+    amal: 'archive_update',
+    jadval: 'arxiv_yozuvlar',
+    jadval_id: id,
+    yangi: { sarlavha: nextTitle, tur: nextTur, summa: nextSum, foyda: nextProfit, valyuta: nextVal, oy: nextMonth },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, id });
 });
 
 app.post('/api/archive/:id/restore', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
   const id = Number(req.params.id);
   const sc = scopeSql('', user);
   const item = db.prepare(`SELECT * FROM arxiv_yozuvlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;

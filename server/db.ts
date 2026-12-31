@@ -557,6 +557,17 @@ function runMigrations() {
     `ALTER TABLE support_messages ADD COLUMN media_url TEXT DEFAULT ''`,
     `ALTER TABLE support_messages ADD COLUMN media_type TEXT DEFAULT ''`,
     `ALTER TABLE support_messages ADD COLUMN media_name TEXT DEFAULT ''`,
+    `ALTER TABLE users ADD COLUMN pochta_email TEXT DEFAULT ''`,
+    `ALTER TABLE users ADD COLUMN pochta_server TEXT DEFAULT 'imap.gmail.com'`,
+    `ALTER TABLE users ADD COLUMN pochta_smtp TEXT DEFAULT 'smtp.gmail.com'`,
+    `ALTER TABLE users ADD COLUMN pochta_pass_enc TEXT DEFAULT ''`,
+    `ALTER TABLE users ADD COLUMN pochta_last_sync TEXT DEFAULT ''`,
+    `ALTER TABLE pochta_xatlari ADD COLUMN user_id INTEGER`,
+    `ALTER TABLE mijozlar ADD COLUMN viloyat TEXT DEFAULT ''`,
+    `ALTER TABLE savdolar ADD COLUMN mijoz_ism TEXT DEFAULT ''`,
+    `ALTER TABLE savdolar ADD COLUMN mijoz_tel TEXT DEFAULT ''`,
+    `ALTER TABLE savdolar ADD COLUMN mijoz_viloyat TEXT DEFAULT ''`,
+    `CREATE INDEX IF NOT EXISTS idx_pochta_user ON pochta_xatlari(user_id, papka, vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_owner ON suhbatlar(masul_id, kanal, oxirgi_vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_firma_ext ON suhbatlar(firma_id, tashqi_id)`,
     `CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat_id ON xabarlar(suhbat_id, id)`,
@@ -567,6 +578,41 @@ function runMigrations() {
     } catch {
       // column or index already exists
     }
+  }
+
+  // Safely migrate legacy owner-level mail settings (firma_id = 0) ONLY to the ega account (never to employees/firms)
+  try {
+    const owner = db
+      .prepare(`SELECT id, pochta_email FROM users WHERE rol = 'ega' AND faol = 1 ORDER BY id ASC LIMIT 1`)
+      .get() as { id: number; pochta_email: string } | undefined;
+    if (owner && !String(owner.pochta_email || '').trim()) {
+      const legacyRows = db
+        .prepare(
+          `SELECT kalit, qiymat FROM sozlamalar
+           WHERE firma_id = 0 AND kalit IN ('pochta_email','pochta_server','pochta_smtp','pochta_pass_enc','pochta_last_sync')`
+        )
+        .all() as Array<{ kalit: string; qiymat: string }>;
+      if (legacyRows.length > 0) {
+        const m = new Map(legacyRows.map((r) => [r.kalit, String(r.qiymat || '')]));
+        const legacyEmail = m.get('pochta_email') || '';
+        if (legacyEmail) {
+          db.prepare(
+            `UPDATE users SET pochta_email = ?, pochta_server = ?, pochta_smtp = ?, pochta_pass_enc = ?, pochta_last_sync = ?
+             WHERE id = ?`
+          ).run(
+            legacyEmail,
+            m.get('pochta_server') || 'imap.gmail.com',
+            m.get('pochta_smtp') || 'smtp.gmail.com',
+            m.get('pochta_pass_enc') || '',
+            m.get('pochta_last_sync') || '',
+            owner.id
+          );
+          db.prepare(`UPDATE pochta_xatlari SET user_id = ? WHERE firma_id = 0 AND (user_id IS NULL OR user_id = 0)`).run(owner.id);
+        }
+      }
+    }
+  } catch {
+    // ignore migration failure on fresh db
   }
 
   // Safely backfill users.telegram_raqam from telefon where empty and unique (no duplicate phone across accounts)

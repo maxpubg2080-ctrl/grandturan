@@ -160,7 +160,7 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
               <button
                 type="button"
                 onClick={() =>
-                  saveDesignInstant({ mode: 'fazo', accent: '#0146D1', background: 'horizon', overlayOpacity: 38, blur: 0 })
+                  saveDesignInstant({ mode: 'fazo', accent: '#0146D1', background: 'routes', overlayOpacity: 36, blur: 0 })
                 }
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] cursor-pointer"
               >

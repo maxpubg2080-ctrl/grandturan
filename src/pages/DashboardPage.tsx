@@ -21,6 +21,7 @@ import {
   Hourglass,
   MessageSquare,
   Plus,
+  Receipt,
   ShoppingBag,
   Target,
   TrendingUp,
@@ -47,6 +48,14 @@ interface DashData {
   selectedMonth?: string;
   availableMonths?: string[];
   kpis: Record<string, number>;
+  expenseStats?: {
+    todayCount: number;
+    todayUsd: number;
+    todayUzs: number;
+    monthCount: number;
+    monthUsd: number;
+    monthUzs: number;
+  };
   hygiene?: {
     noNextStep: number;
     stale3d: number;
@@ -371,27 +380,71 @@ export function DashboardPage({ onNavigate }: { onNavigate: (path: string) => vo
         </div>
       )}
 
-      {/* Push Notifications Strip */}
-      {!pushEnabled && (
+      {/* Push Notifications & Rasxod Statistics */}
+      <div className={`grid grid-cols-1 ${!pushEnabled ? 'lg:grid-cols-2' : ''} gap-4`}>
+        {!pushEnabled && (
+          <div className="gt-card p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
+                <BellRing size={17} />
+              </span>
+              <div>
+                <div className="text-sm font-semibold text-[var(--text)]">{t('dash.push_title')}</div>
+                <div className="text-xs text-[var(--text-muted)]">{t('dash.push_desc')}</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleEnablePush}
+              className="gt-btn-primary px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {t('dash.push_enable')}
+            </button>
+          </div>
+        )}
+
         <div className="gt-card p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
-              <BellRing size={17} />
+          <div className="flex items-start gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0">
+              <Receipt size={17} />
             </span>
-            <div>
-              <div className="text-sm font-semibold text-[var(--text)]">{t('dash.push_title')}</div>
-              <div className="text-xs text-[var(--text-muted)]">{t('dash.push_desc')}</div>
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-[var(--text)]">
+                {locale === 'ru' ? 'Статистика расходов' : locale === 'en' ? 'Expense statistics' : 'Rasxod statistikasi'}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 mt-1 text-xs">
+                <span className="text-[var(--text-muted)]">
+                  {locale === 'ru' ? 'Сегодня' : locale === 'en' ? 'Today' : 'Bugun'}:{' '}
+                  <strong className="font-mono-num text-[var(--text)]">{data.expenseStats?.todayCount || 0} ta</strong>
+                  {(data.expenseStats?.todayUsd || 0) > 0 && (
+                    <span className="font-mono-num text-rose-400 ml-1">({fmtMoney(data.expenseStats?.todayUsd || 0, 'USD')})</span>
+                  )}
+                  {(data.expenseStats?.todayUzs || 0) > 0 && (
+                    <span className="font-mono-num text-rose-400 ml-1">({fmtMoney(data.expenseStats?.todayUzs || 0, 'UZS')})</span>
+                  )}
+                </span>
+                <span className="text-[var(--text-muted)]">
+                  {locale === 'ru' ? 'Месяц' : locale === 'en' ? 'Month' : 'Oylik'}:{' '}
+                  <strong className="font-mono-num text-[var(--text)]">{data.expenseStats?.monthCount || 0} ta</strong>
+                  {(data.expenseStats?.monthUsd || 0) > 0 && (
+                    <span className="font-mono-num text-rose-400 ml-1">({fmtMoney(data.expenseStats?.monthUsd || 0, 'USD')})</span>
+                  )}
+                  {(data.expenseStats?.monthUzs || 0) > 0 && (
+                    <span className="font-mono-num text-rose-400 ml-1">({fmtMoney(data.expenseStats?.monthUzs || 0, 'UZS')})</span>
+                  )}
+                </span>
+              </div>
             </div>
           </div>
           <button
             type="button"
-            onClick={handleEnablePush}
-            className="gt-btn-primary px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+            onClick={() => onNavigate('/hisobot')}
+            className="gt-btn-secondary px-3.5 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
           >
-            {t('dash.push_enable')}
+            {locale === 'ru' ? 'Открыть' : locale === 'en' ? 'Open' : 'Ko‘rish'}
           </button>
         </div>
-      )}
+      </div>
 
       {/* Analytics Row: Smooth Profit Curve + Lead Sources Donut */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">

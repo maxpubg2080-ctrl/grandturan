@@ -28,8 +28,10 @@ interface DealRow {
   firma_nom?: string;
   mijoz_id: number | null;
   mijoz_nom: string;
+  mijoz_ism?: string;
   mijoz_tg: string;
   mijoz_tel?: string;
+  mijoz_viloyat?: string;
   tur: string;
   yonalish: string;
   odam: number;
@@ -154,6 +156,9 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const [form, setForm] = useState({
     firma_id: '',
     mijoz_id: '',
+    mijoz_ism: '',
+    mijoz_tel: '',
+    mijoz_viloyat: '',
     tur: 'viza',
     yonalish: '',
     odam: '1',
@@ -238,6 +243,9 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
     setForm({
       firma_id: isOwner ? (selectedFirmId !== 'all' ? selectedFirmId : String(firms[0]?.id || '')) : '',
       mijoz_id: '',
+      mijoz_ism: '',
+      mijoz_tel: '',
+      mijoz_viloyat: '',
       tur: 'viza',
       yonalish: '',
       odam: '1',
@@ -258,6 +266,9 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
     setForm({
       firma_id: String(d.firma_id || ''),
       mijoz_id: d.mijoz_id ? String(d.mijoz_id) : '',
+      mijoz_ism: d.mijoz_ism || d.mijoz_nom || '',
+      mijoz_tel: d.mijoz_tel || '',
+      mijoz_viloyat: d.mijoz_viloyat || '',
       tur: d.tur,
       yonalish: d.yonalish,
       odam: String(d.odam),
@@ -815,6 +826,11 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                                 {d.mijoz_tel}
                               </div>
                             )}
+                            {d.mijoz_viloyat && (
+                              <div className="text-[11px] text-[var(--text-muted)] leading-tight truncate">
+                                {d.mijoz_viloyat}
+                              </div>
+                            )}
                           </td>
                           <td className="text-right font-mono-num text-[var(--text-secondary)] whitespace-nowrap">
                             {fmtMoney(d.xarajat, d.valyuta)}
@@ -1022,6 +1038,60 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                {locale === 'ru' ? 'Имя клиента' : locale === 'en' ? 'Client name' : 'Ism'}
+              </label>
+              <input
+                className="gt-input w-full px-3 py-2 text-sm"
+                value={form.mijoz_ism}
+                onChange={(e) => setForm({ ...form, mijoz_ism: e.target.value })}
+                placeholder={locale === 'ru' ? 'Али Валиев' : locale === 'en' ? 'Ali Valiyev' : 'Ali Valiyev'}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                {locale === 'ru' ? 'Телефон' : locale === 'en' ? 'Phone' : 'Telefon raqam'}
+              </label>
+              <input
+                type="tel"
+                className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+                value={form.mijoz_tel}
+                onChange={(e) => setForm({ ...form, mijoz_tel: e.target.value })}
+                placeholder="+998901234567"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                {locale === 'ru' ? 'Регион' : locale === 'en' ? 'Region' : 'Viloyat'}
+              </label>
+              <input
+                list="uz-regions"
+                className="gt-input w-full px-3 py-2 text-sm"
+                value={form.mijoz_viloyat}
+                onChange={(e) => setForm({ ...form, mijoz_viloyat: e.target.value })}
+                placeholder={locale === 'ru' ? 'Ташкент' : locale === 'en' ? 'Tashkent' : 'Toshkent'}
+              />
+              <datalist id="uz-regions">
+                <option value="Toshkent shahri" />
+                <option value="Toshkent viloyati" />
+                <option value="Samarqand" />
+                <option value="Buxoro" />
+                <option value="Andijon" />
+                <option value="Farg'ona" />
+                <option value="Namangan" />
+                <option value="Qashqadaryo" />
+                <option value="Surxondaryo" />
+                <option value="Xorazm" />
+                <option value="Navoiy" />
+                <option value="Jizzax" />
+                <option value="Sirdaryo" />
+                <option value="Qoraqalpog'iston" />
+              </datalist>
             </div>
           </div>
 

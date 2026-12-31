@@ -74,7 +74,7 @@ export function isChatOwnedByUser(
 }
 
 export function canAccessRoute(rol: Role, routeKey: string): boolean {
-  const bossOrOwner = new Set(['kassa', 'qarzlar', 'eslatmalar', 'xodimlar', 'import']);
+  const bossOrOwner = new Set(['kassa', 'qarzlar', 'eslatmalar', 'xodimlar', 'import', 'arxiv']);
   const egaOnly = new Set(['firmalar', 'tariflar', 'bot', 'audit']);
   const shared = new Set([
     'dashboard',
@@ -94,7 +94,6 @@ export function canAccessRoute(rol: Role, routeKey: string): boolean {
     'pochta',
     'ulanishlar',
     'profilim',
-    'arxiv',
     'sozlama',
     'support',
   ]);

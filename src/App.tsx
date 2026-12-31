@@ -164,7 +164,7 @@ function Router() {
     content = <ToursPage onNavigate={navigate} />;
   } else if (pathname === '/arxiv') {
     pageTitle = t('nav.archive');
-    content = <ArchivePage />;
+    content = canAccessRoute(user.rol, 'arxiv') ? <ArchivePage /> : deny;
   } else if (pathname === '/support') {
     pageTitle = t('support.title');
     content = <SupportPage />;

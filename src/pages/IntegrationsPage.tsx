@@ -330,8 +330,17 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       showToast(t('common.saved'));
       setChannelModal(null);
       await load();
-    } catch {
-      showToast(t('errors.server'));
+    } catch (err) {
+      const code = (err as Error).message;
+      const nice =
+        code === 'VALIDATION'
+          ? channelModal === 'wa'
+            ? 'WhatsApp raqam kamida 9 ta raqamdan iborat bo‘lishi kerak (+998901234567)'
+            : 'Instagram @username kiriting'
+          : code === 'NO_FIRM'
+          ? 'Firma tanlanmagan'
+          : t('errors.server');
+      showToast(nice);
     } finally {
       setSavingChannel(false);
     }
@@ -365,8 +374,9 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       });
       showToast(t('common.saved'));
       await load();
-    } catch {
-      showToast(t('errors.server'));
+    } catch (err) {
+      const code = (err as Error).message;
+      showToast(code === 'VALIDATION' ? 'Kanal @username yoki ID kiriting' : code === 'NO_FIRM' ? 'Firma tanlanmagan' : t('errors.server'));
     } finally {
       setSavingTgChannel(false);
     }
@@ -399,8 +409,9 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       setFbModalOpen(false);
       setFbToken('');
       await load();
-    } catch {
-      showToast(t('errors.server'));
+    } catch (err) {
+      const code = (err as Error).message;
+      showToast(code === 'VALIDATION' ? 'Ad Account ID kiriting (masalan: act_123456)' : code === 'NO_FIRM' ? 'Firma tanlanmagan' : t('errors.server'));
     } finally {
       setSavingFb(false);
     }
@@ -1254,9 +1265,9 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
               />
             </label>
 
-            <details className="text-[11px] text-[var(--text-muted)]">
-              <summary className="cursor-pointer hover:text-[var(--text)]">{t('integ.webhook_label')}</summary>
-              <div className="mt-2 flex items-center gap-2">
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] p-3 space-y-2 text-[11px]">
+              <div className="font-semibold text-[var(--text)]">{t('integ.webhook_label')} (Meta / Cloud API)</div>
+              <div className="flex items-center gap-2">
                 <code className="flex-1 truncate px-2 py-1 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[10px]">
                   {`${window.location.origin}/api/${channelModal === 'ig' ? 'instagram' : 'whatsapp'}/webhook`}
                 </code>
@@ -1266,15 +1277,32 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
                     navigator.clipboard?.writeText(
                       `${window.location.origin}/api/${channelModal === 'ig' ? 'instagram' : 'whatsapp'}/webhook`
                     );
-                    showToast(t('common.saved'));
+                    showToast(t('common.copied'));
                   }}
-                  className="gt-btn-secondary p-1.5 cursor-pointer"
+                  className="gt-btn-secondary p-1.5 cursor-pointer shrink-0"
                   aria-label="Copy webhook URL"
                 >
                   <Copy size={12} />
                 </button>
               </div>
-            </details>
+              <div className="flex items-center gap-2">
+                <span className="text-[var(--text-muted)] shrink-0">Verify token:</span>
+                <code className="flex-1 truncate px-2 py-1 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[10px]">
+                  {channelModal === 'ig' ? 'gtcrm-verify' : 'gtcrm-wa-verify'}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(channelModal === 'ig' ? 'gtcrm-verify' : 'gtcrm-wa-verify');
+                    showToast(t('common.copied'));
+                  }}
+                  className="gt-btn-secondary p-1.5 cursor-pointer shrink-0"
+                  aria-label="Copy verify token"
+                >
+                  <Copy size={12} />
+                </button>
+              </div>
+            </div>
 
             <div className="flex items-center justify-between gap-2 pt-1">
               {(channelModal === 'ig' ? data.instagramConnected : data.whatsappConnected) ? (

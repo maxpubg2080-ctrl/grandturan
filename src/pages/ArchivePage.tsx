@@ -7,6 +7,8 @@ import {
   DollarSign,
   Download,
   FileSpreadsheet,
+  Pencil,
+  Plus,
   RotateCcw,
   Search,
   Trash2,
@@ -36,9 +38,17 @@ interface ArchiveItem {
   arxiv_vaqt: string;
 }
 
+interface EmployeeOpt {
+  id: number;
+  ism: string;
+  firma_id: number | null;
+  rol: string;
+}
+
 interface ArchiveResponse {
   items: ArchiveItem[];
   months: string[];
+  employees?: EmployeeOpt[];
   summary: {
     count: number;
     totalSum: number;
@@ -100,6 +110,22 @@ const LABELS: Record<Locale, Record<string, string>> = {
     importing: 'Yuklanmoqda...',
     importDone: 'Yuklandi',
     importFailed: 'Yuklashda xatolik yuz berdi',
+    addBtn: 'Yangi yozuv',
+    createTitle: 'Arxivga yangi yozuv qo‘shish',
+    editTitle: 'Arxiv yozuvini tahrirlash',
+    saved: 'Arxiv yozuvi saqlandi',
+    colEmployee: 'Xodim',
+    titleLabel: 'Sarlavha / Xizmat / Sabab *',
+    descLabel: 'Tafsilot / Izoh',
+    amountLabel: 'Summa (brutto / rasxod)',
+    profitLabel: 'Foyda (zarar uchun manfiy yoki summa)',
+    monthLabel: 'Oy (YYYY-MM)',
+    currencyLabel: 'Valyuta',
+    employeeLabel: 'Xodim (mas‘ul)',
+    errNoFirm: 'Avval qaysi firmaga yuklanishini tanlang',
+    errNoRows: 'Fayl yoki matndan birorta ham yozuv topilmadi. Formatni tekshiring.',
+    errParse: 'Fayl yoki matnni o‘qib bo‘lmadi. .xlsx, .csv, .json yoki | bilan ajratilgan matn ishlating.',
+    errValidation: 'Sarlavhani kiriting.',
   },
   ru: {
     subtitle: 'История сделок, клиентов, расходов/убытков и перенос базы из старой CRM',
@@ -141,6 +167,22 @@ const LABELS: Record<Locale, Record<string, string>> = {
     importing: 'Импорт...',
     importDone: 'Импортировано',
     importFailed: 'Ошибка при импорте',
+    addBtn: 'Новая запись',
+    createTitle: 'Добавить запись в архив',
+    editTitle: 'Редактировать запись архива',
+    saved: 'Запись архива сохранена',
+    colEmployee: 'Сотрудник',
+    titleLabel: 'Название / Услуга / Причина *',
+    descLabel: 'Детали / Примечание',
+    amountLabel: 'Сумма (брутто / расход)',
+    profitLabel: 'Прибыль (для убытка — расход)',
+    monthLabel: 'Месяц (ГГГГ-ММ)',
+    currencyLabel: 'Валюта',
+    employeeLabel: 'Сотрудник',
+    errNoFirm: 'Сначала выберите целевую компанию',
+    errNoRows: 'В файле или тексте не найдено строк. Проверьте формат.',
+    errParse: 'Не удалось прочитать файл или текст.',
+    errValidation: 'Введите название.',
   },
   en: {
     subtitle: 'History of deals, clients, expenses/losses, and legacy CRM migration',
@@ -182,6 +224,22 @@ const LABELS: Record<Locale, Record<string, string>> = {
     importing: 'Importing...',
     importDone: 'Imported',
     importFailed: 'Import failed',
+    addBtn: 'Add record',
+    createTitle: 'Add archive record',
+    editTitle: 'Edit archive record',
+    saved: 'Archive record saved',
+    colEmployee: 'Employee',
+    titleLabel: 'Title / Service / Reason *',
+    descLabel: 'Details / Note',
+    amountLabel: 'Amount (gross / expense)',
+    profitLabel: 'Profit (or loss amount)',
+    monthLabel: 'Month (YYYY-MM)',
+    currencyLabel: 'Currency',
+    employeeLabel: 'Employee',
+    errNoFirm: 'Select a target company first',
+    errNoRows: 'No valid rows found in file or text. Check format.',
+    errParse: 'Could not parse file or text.',
+    errValidation: 'Title is required.',
   },
 };
 
@@ -220,6 +278,23 @@ export function ArchivePage() {
   const [alsoCreateActive, setAlsoCreateActive] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<string | null>(null);
+
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingItem, setEditingItem] = useState<ArchiveItem | null>(null);
+  const [savingForm, setSavingForm] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [formState, setFormState] = useState({
+    tur: 'savdo' as 'savdo' | 'mijoz' | 'zarar',
+    oy: currentMonth,
+    sarlavha: '',
+    tafsilot: '',
+    summa: '',
+    foyda: '',
+    valyuta: 'USD' as 'USD' | 'UZS',
+    firma_id: '',
+    masul_id: '',
+  });
 
   const load = useCallback(() => {
     setLoading(true);
@@ -269,6 +344,89 @@ export function ArchivePage() {
     }
   };
 
+  const openCreateModal = () => {
+    setEditingItem(null);
+    setFormError(null);
+    setFormState({
+      tur: 'savdo',
+      oy: month !== 'all' ? month : currentMonth,
+      sarlavha: '',
+      tafsilot: '',
+      summa: '',
+      foyda: '',
+      valyuta: 'USD',
+      firma_id: importFirmId || (firms[0] ? String(firms[0].id) : ''),
+      masul_id: user ? String(user.id) : '',
+    });
+    setFormOpen(true);
+  };
+
+  const openEditModal = (item: ArchiveItem) => {
+    setEditingItem(item);
+    setFormError(null);
+    setFormState({
+      tur: (['savdo', 'mijoz', 'zarar'].includes(item.tur) ? item.tur : 'savdo') as 'savdo' | 'mijoz' | 'zarar',
+      oy: item.oy || currentMonth,
+      sarlavha: item.sarlavha || '',
+      tafsilot: item.tafsilot || '',
+      summa: item.summa ? String(item.summa) : '',
+      foyda: item.foyda !== 0 ? String(item.tur === 'zarar' ? Math.abs(item.foyda) : item.foyda) : '',
+      valyuta: item.valyuta === 'UZS' ? 'UZS' : 'USD',
+      firma_id: String(item.firma_id || ''),
+      masul_id: item.masul_id ? String(item.masul_id) : '',
+    });
+    setFormOpen(true);
+  };
+
+  const handleSaveForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formState.sarlavha.trim()) {
+      setFormError(L.errValidation);
+      return;
+    }
+    setSavingForm(true);
+    setFormError(null);
+    try {
+      const payload = {
+        tur: formState.tur,
+        oy: formState.oy,
+        sarlavha: formState.sarlavha.trim(),
+        tafsilot: formState.tafsilot.trim(),
+        summa: formState.summa ? Number(formState.summa) : 0,
+        foyda:
+          formState.foyda !== ''
+            ? Number(formState.foyda)
+            : formState.tur === 'zarar'
+            ? -Math.abs(Number(formState.summa || 0))
+            : 0,
+        valyuta: formState.valyuta,
+        firma_id: isOwner && formState.firma_id ? Number(formState.firma_id) : undefined,
+        masul_id: formState.masul_id ? Number(formState.masul_id) : undefined,
+      };
+      if (editingItem) {
+        await apiFetch(`/api/archive/${editingItem.id}`, {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        });
+      } else {
+        await apiFetch('/api/archive', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+      }
+      showToast(L.saved);
+      setFormOpen(false);
+      load();
+    } catch (err) {
+      const msg = (err as Error).message;
+      const nice = msg === 'NO_FIRM' ? L.errNoFirm : msg === 'VALIDATION' ? L.errValidation : t('errors.server');
+      setFormError(nice);
+      showToast(nice);
+    } finally {
+      setSavingForm(false);
+    }
+  };
+
   const handleImportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!importFile && !pasteText.trim()) return;
@@ -300,10 +458,18 @@ export function ArchivePage() {
           }),
         });
       }
-      const json = (await res.json()) as { ok?: boolean; imported?: number; skipped?: number; activeCreated?: number; error?: string };
+      const json = (await res.json()) as { ok?: boolean; imported?: number; skipped?: number; activeCreated?: number; error?: string; detail?: string };
       if (!res.ok || !json.ok) {
-        showToast(L.importFailed);
-        setImportResult(L.importFailed);
+        const nice =
+          json.error === 'NO_FIRM'
+            ? L.errNoFirm
+            : json.error === 'NO_ROWS'
+            ? L.errNoRows
+            : json.error === 'PARSE_FAILED'
+            ? `${L.errParse}${json.detail ? ` (${json.detail})` : ''}`
+            : L.importFailed;
+        showToast(nice);
+        setImportResult(nice);
         return;
       }
       const msg = `${L.importDone}: ${json.imported || 0}${json.activeCreated ? ` (+${json.activeCreated} active)` : ''}${json.skipped ? ` · skipped ${json.skipped}` : ''}`;
@@ -357,9 +523,17 @@ export function ArchivePage() {
                 setImportResult(null);
                 setImportOpen(true);
               }}
-              className="gt-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap cursor-pointer disabled:opacity-40"
+              className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap cursor-pointer disabled:opacity-40"
             >
               <Upload size={13} /> {L.importBtn}
+            </button>
+            <button
+              type="button"
+              disabled={readOnly}
+              onClick={openCreateModal}
+              className="gt-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap cursor-pointer disabled:opacity-40"
+            >
+              <Plus size={14} /> {L.addBtn}
             </button>
           </div>
         )}
@@ -495,6 +669,7 @@ export function ArchivePage() {
               <tr>
                 <th>{L.colMonth}</th>
                 {isOwner && <th>{L.colFirm}</th>}
+                <th>{L.colEmployee}</th>
                 <th>{L.colType}</th>
                 <th>{L.colTitle}</th>
                 <th className="text-right">{L.colAmount}</th>
@@ -506,13 +681,13 @@ export function ArchivePage() {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={isOwner ? 8 : 7} className="text-center py-10 text-xs text-[var(--text-muted)]">
+                  <td colSpan={isOwner ? 9 : 8} className="text-center py-10 text-xs text-[var(--text-muted)]">
                     {t('app.loading')}
                   </td>
                 </tr>
               ) : data.items.length === 0 ? (
                 <tr>
-                  <td colSpan={isOwner ? 8 : 7} className="text-center py-12 text-xs text-[var(--text-muted)]">
+                  <td colSpan={isOwner ? 9 : 8} className="text-center py-12 text-xs text-[var(--text-muted)]">
                     {L.empty}
                   </td>
                 </tr>
@@ -529,6 +704,9 @@ export function ArchivePage() {
                           {item.firma_nom || `Firma #${item.firma_id}`}
                         </td>
                       )}
+                      <td className="text-xs text-[var(--text-secondary)] whitespace-nowrap max-w-[130px] truncate">
+                        {item.masul_nom || '—'}
+                      </td>
                       <td>
                         <span
                           className={`inline-flex items-center gap-1.5 text-xs font-semibold whitespace-nowrap ${
@@ -570,6 +748,18 @@ export function ArchivePage() {
                       </td>
                       <td className="text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          {canManage && (
+                            <button
+                              type="button"
+                              disabled={readOnly}
+                              onClick={() => openEditModal(item)}
+                              aria-label={t('common.edit')}
+                              title={t('common.edit')}
+                              className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] text-[var(--text-secondary)] hover:text-[var(--accent)] hover:border-[var(--accent)] cursor-pointer disabled:opacity-40"
+                            >
+                              <Pencil size={12} />
+                            </button>
+                          )}
                           {item.tur !== 'zarar' && (
                             <button
                               type="button"
@@ -685,6 +875,152 @@ export function ArchivePage() {
               className="gt-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-40"
             >
               {importing ? L.importing : L.importRun}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Create / Edit Archive Record Modal */}
+      <Modal
+        open={formOpen}
+        title={editingItem ? L.editTitle : L.createTitle}
+        onClose={() => setFormOpen(false)}
+      >
+        <form onSubmit={handleSaveForm} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.colType}</label>
+              <select
+                className="gt-input w-full px-3 py-2 text-xs"
+                value={formState.tur}
+                onChange={(e) => setFormState((s) => ({ ...s, tur: e.target.value as 'savdo' | 'mijoz' | 'zarar' }))}
+              >
+                <option value="savdo">{L.deals}</option>
+                <option value="mijoz">{L.clients}</option>
+                <option value="zarar">{L.losses}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.monthLabel}</label>
+              <input
+                type="month"
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+                value={formState.oy}
+                onChange={(e) => setFormState((s) => ({ ...s, oy: e.target.value }))}
+              />
+            </div>
+          </div>
+
+          {isOwner && !editingItem && firms.length > 0 && (
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.firmLabel}</label>
+              <select
+                className="gt-input w-full px-3 py-2 text-xs"
+                value={formState.firma_id}
+                onChange={(e) => setFormState((s) => ({ ...s, firma_id: e.target.value }))}
+              >
+                {firms.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.nom}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {(data.employees?.length || 0) > 0 && (
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.employeeLabel}</label>
+              <select
+                className="gt-input w-full px-3 py-2 text-xs"
+                value={formState.masul_id}
+                onChange={(e) => setFormState((s) => ({ ...s, masul_id: e.target.value }))}
+              >
+                <option value="">—</option>
+                {(data.employees || []).map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.ism} ({emp.rol})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.titleLabel}</label>
+            <input
+              type="text"
+              required
+              className="gt-input w-full px-3 py-2 text-xs"
+              value={formState.sarlavha}
+              onChange={(e) => setFormState((s) => ({ ...s, sarlavha: e.target.value }))}
+              placeholder={formState.tur === 'zarar' ? 'Masalan: Ofis ijara / Qaytarilgan bilet' : 'Masalan: 1ta saudia visa · Ali Valiyev'}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.amountLabel}</label>
+              <input
+                type="number"
+                step="0.01"
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+                value={formState.summa}
+                onChange={(e) => setFormState((s) => ({ ...s, summa: e.target.value }))}
+                placeholder="0"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.profitLabel}</label>
+              <input
+                type="number"
+                step="0.01"
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+                value={formState.foyda}
+                onChange={(e) => setFormState((s) => ({ ...s, foyda: e.target.value }))}
+                placeholder={formState.tur === 'zarar' ? '-450' : '0'}
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.currencyLabel}</label>
+              <select
+                className="gt-input w-full px-3 py-2 text-xs font-mono-num"
+                value={formState.valyuta}
+                onChange={(e) => setFormState((s) => ({ ...s, valyuta: e.target.value as 'USD' | 'UZS' }))}
+              >
+                <option value="USD">USD ($)</option>
+                <option value="UZS">UZS (so‘m)</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">{L.descLabel}</label>
+            <textarea
+              rows={3}
+              className="gt-input w-full px-3 py-2 text-xs"
+              value={formState.tafsilot}
+              onChange={(e) => setFormState((s) => ({ ...s, tafsilot: e.target.value }))}
+              placeholder="Eski CRM / telefon / izoh..."
+            />
+          </div>
+
+          {formError && (
+            <div className="rounded-[var(--radius-sm)] border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400">
+              {formError}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
+            <button type="button" onClick={() => setFormOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+              {t('common.cancel')}
+            </button>
+            <button
+              type="submit"
+              disabled={savingForm || !formState.sarlavha.trim()}
+              className="gt-btn-primary px-4 py-2 text-xs cursor-pointer disabled:opacity-40"
+            >
+              {savingForm ? t('app.loading') : t('common.save')}
             </button>
           </div>
         </form>

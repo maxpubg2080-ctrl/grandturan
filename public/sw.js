@@ -1,5 +1,5 @@
-const CACHE_NAME = 'grandturan-crm-v1';
-const APP_SHELL = ['/', '/manifest.json', '/icons/icon-192.svg', '/icons/icon-512.svg'];
+const CACHE_NAME = 'grandturan-crm-v2';
+const APP_SHELL = ['/', '/manifest.json', '/favicon.ico', '/icons/favicon-32.png', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

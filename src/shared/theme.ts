@@ -30,6 +30,7 @@ export interface BackgroundPreset {
 
 export const BACKGROUND_PRESETS: BackgroundPreset[] = [
   { id: 'none', labelKey: 'design.bg.none', css: 'none' },
+  { id: 'routes', labelKey: 'design.bg.routes', css: 'dynamic-routes' },
   { id: 'cosmos', labelKey: 'design.bg.cosmos', css: 'dynamic-cosmos' },
   { id: 'horizon', labelKey: 'design.bg.horizon', css: 'dynamic-horizon' },
   {
