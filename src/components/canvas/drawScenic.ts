@@ -766,7 +766,8 @@ export function startScenicLoop(
             { y: h * 0.73, amp: 64, spd: 14, freq: 0.0055, col: 'rgba(30,41,59,0.62)' },
             { y: h * 0.84, amp: 48, spd: 22, freq: 0.007, col: 'rgba(15,23,42,0.78)' },
           ];
-      for (const rd of ridges) {
+      for (let ri = 0; ri < ridges.length; ri++) {
+        const rd = ridges[ri];
         ctx.fillStyle = rd.col;
         ctx.beginPath();
         ctx.moveTo(0, h);
@@ -781,6 +782,31 @@ export function startScenicLoop(
         ctx.lineTo(w, h);
         ctx.closePath();
         ctx.fill();
+
+        // Crisp rim highlight catching sunlight/moonlight along peak ridge
+        ctx.strokeStyle = isLight ? 'rgba(255,255,255,0.42)' : 'rgba(186,230,253,0.22)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 24) {
+          const px = x + t * rd.spd;
+          const ry =
+            rd.y -
+            Math.abs(Math.sin(px * rd.freq)) * rd.amp -
+            Math.sin(px * rd.freq * 2.3) * (rd.amp * 0.3);
+          if (x === 0) ctx.moveTo(x, ry);
+          else ctx.lineTo(x, ry);
+        }
+        ctx.stroke();
+
+        // Valley atmospheric mist veil between ridges
+        if (ri < 2) {
+          const mist = ctx.createLinearGradient(0, rd.y - 10, 0, rd.y + 95);
+          mist.addColorStop(0, 'rgba(255,255,255,0)');
+          mist.addColorStop(0.6, isLight ? 'rgba(241,245,249,0.24)' : 'rgba(148,163,184,0.10)');
+          mist.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.fillStyle = mist;
+          ctx.fillRect(0, rd.y - 10, w, 105);
+        }
       }
     } else if (mode === 'lake') {
       const horizonY = h * 0.56;
@@ -805,12 +831,36 @@ export function startScenicLoop(
       ctx.arc(ox, horizonY - 24, 150, 0, Math.PI * 2);
       ctx.fill();
 
+      // Distant mountain range silhouette + mirrored lake reflection
+      ctx.fillStyle = isLight ? 'rgba(51,65,85,0.34)' : 'rgba(15,23,42,0.72)';
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY);
+      for (let x = 0; x <= w; x += 28) {
+        const mh = Math.abs(Math.sin(x * 0.0048)) * 58 + Math.cos(x * 0.011) * 18;
+        ctx.lineTo(x, horizonY - mh);
+      }
+      ctx.lineTo(w, horizonY);
+      ctx.closePath();
+      ctx.fill();
+
       // Water surface
       const water = ctx.createLinearGradient(0, horizonY, 0, h);
-      water.addColorStop(0, isLight ? 'rgba(14,165,233,0.28)' : 'rgba(30,58,138,0.42)');
-      water.addColorStop(1, isLight ? 'rgba(2,132,199,0.34)' : 'rgba(2,6,23,0.72)');
+      water.addColorStop(0, isLight ? 'rgba(14,165,233,0.32)' : 'rgba(30,58,138,0.46)');
+      water.addColorStop(1, isLight ? 'rgba(2,132,199,0.38)' : 'rgba(2,6,23,0.76)');
       ctx.fillStyle = water;
       ctx.fillRect(0, horizonY, w, h - horizonY);
+
+      // Soft mirrored silhouette reflection
+      ctx.fillStyle = isLight ? 'rgba(51,65,85,0.16)' : 'rgba(15,23,42,0.36)';
+      ctx.beginPath();
+      ctx.moveTo(0, horizonY);
+      for (let x = 0; x <= w; x += 28) {
+        const mh = Math.abs(Math.sin(x * 0.0048)) * 46 + Math.cos(x * 0.011) * 14;
+        ctx.lineTo(x, horizonY + mh + Math.sin(t * 2 + x * 0.04) * 3);
+      }
+      ctx.lineTo(w, horizonY);
+      ctx.closePath();
+      ctx.fill();
 
       // Rippling reflection shimmer bars
       for (let i = 0; i < 26; i++) {

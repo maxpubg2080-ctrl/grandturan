@@ -343,8 +343,8 @@ test('parser handles dan/ga sotildi, comma/dot foyda, unknown profile nick, one-
   assert.equal(expUsd.izoh, 'reklama');
 });
 
-test('background catalog has exact 40 presets, zero removed promo names, max-3 combo cap, and vivid opacity floor', () => {
-  assert.equal(BACKGROUND_PRESETS.length, 40);
+test('background catalog has exact 50 presets, zero removed promo names, max-3 combo cap, and vivid opacity floor', () => {
+  assert.equal(BACKGROUND_PRESETS.length, 50);
   assert.equal(MAX_COMBO_LAYERS, 3);
   const ids = new Set(BACKGROUND_PRESETS.map((p) => p.id));
   for (const kept of ['none', 'cosmos', 'horizon', 'routes', 'grid']) {
@@ -366,6 +366,16 @@ test('background catalog has exact 40 presets, zero removed promo names, max-3 c
     'lake',
     'fireworks',
     'bokeh',
+    'forest',
+    'desert',
+    'moonlight',
+    'volcano',
+    'canyon',
+    'coral',
+    'milkyway',
+    'bamboo',
+    'thundercloud',
+    'sunrise_sea',
   ]) {
     assert.equal(ids.has(scenic as any), true, `Missing new scenic preset ${scenic}`);
   }

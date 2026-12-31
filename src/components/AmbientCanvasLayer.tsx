@@ -11,6 +11,7 @@ import {
   drawSixArmSnowflake,
 } from './canvas/drawHelpers';
 import { SCENIC_CANVAS_IDS, ScenicCanvasMode, startScenicLoop } from './canvas/drawScenic';
+import { EXTRA_SCENIC_IDS, ExtraScenicMode, startExtraScenicLoop } from './canvas/drawScenicExtra';
 
 type ParticleMode =
   | 'cosmos'
@@ -28,7 +29,7 @@ type ParticleMode =
   | 'ripples'
   | 'leaves';
 
-export type AnyCanvasMode = ParticleMode | ScenicCanvasMode;
+export type AnyCanvasMode = ParticleMode | ScenicCanvasMode | ExtraScenicMode;
 
 export const CANVAS_LAYER_IDS = new Set<BackgroundLayerId>([
   'cosmos',
@@ -63,6 +64,17 @@ export const CANVAS_LAYER_IDS = new Set<BackgroundLayerId>([
   'lake',
   'fireworks',
   'bokeh',
+  // 10 extra realistic scenic modes (50 total catalog)
+  'forest',
+  'desert',
+  'moonlight',
+  'volcano',
+  'canyon',
+  'coral',
+  'milkyway',
+  'bamboo',
+  'thundercloud',
+  'sunrise_sea',
 ]);
 
 interface Particle {
@@ -217,6 +229,9 @@ export function AmbientCanvasLayer({
     // Delegate the 17 scenic / volumetric cloud / foam wave modes cleanly
     if (SCENIC_CANVAS_IDS.has(mode)) {
       return startScenicLoop(canvas, mode as ScenicCanvasMode, theme);
+    }
+    if (EXTRA_SCENIC_IDS.has(mode)) {
+      return startExtraScenicLoop(canvas, mode as ExtraScenicMode, theme);
     }
 
     const pMode = mode as ParticleMode;

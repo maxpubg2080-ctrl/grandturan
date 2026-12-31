@@ -67,7 +67,18 @@ export type BackgroundLayerId =
   | 'mountains'
   | 'lake'
   | 'fireworks'
-  | 'bokeh';
+  | 'bokeh'
+  // 10 Extra Ultra-Realistic Scenic (50 total)
+  | 'forest'
+  | 'desert'
+  | 'moonlight'
+  | 'volcano'
+  | 'canyon'
+  | 'coral'
+  | 'milkyway'
+  | 'bamboo'
+  | 'thundercloud'
+  | 'sunrise_sea';
 
 export type BackgroundGroup = 'core' | 'season' | 'weather' | 'nature' | 'scenic';
 
@@ -82,11 +93,11 @@ export interface BackgroundPreset {
 }
 
 /**
- * Exactly 40 strictly independent backgrounds:
+ * Exactly 50 strictly independent backgrounds:
  * - 5 core kept presets
  * - 20 upgraded atmospheric / seasonal / weather / nature animations
- * - 15 new ultra-realistic scenic & cinematic animations
- * Every visual preset is genuinely animated and adapts cleanly to Kun (day), Tun (dark), and Fazo modes.
+ * - 25 ultra-realistic scenic & cinematic animations
+ * Every visual preset has a crisp procedural miniature preview and adapts cleanly to Kun (day), Tun (dark), and Fazo modes.
  */
 export const BACKGROUND_PRESETS: BackgroundPreset[] = [
   // --- Core 5 ---
@@ -493,6 +504,98 @@ export const BACKGROUND_PRESETS: BackgroundPreset[] = [
     dayFriendly: true,
     combinable: true,
   },
+
+  // --- 10 Extra Ultra-Realistic Scenic Backgrounds (50 total) ---
+  {
+    id: 'forest',
+    labelKey: 'design.bg.forest',
+    kind: 'canvas',
+    group: 'nature',
+    swatch: 'linear-gradient(180deg, #062c24 0%, #0f4c3f 55%, #041f19 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'desert',
+    labelKey: 'design.bg.desert',
+    kind: 'canvas',
+    group: 'scenic',
+    swatch: 'linear-gradient(180deg, #38bdf8 0%, #fed7aa 48%, #f59e0b 75%, #78350f 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'moonlight',
+    labelKey: 'design.bg.moonlight',
+    kind: 'canvas',
+    group: 'scenic',
+    swatch: 'linear-gradient(180deg, #020617 0%, #0f172a 65%, #1e293b 100%)',
+    dayFriendly: false,
+    combinable: true,
+  },
+  {
+    id: 'volcano',
+    labelKey: 'design.bg.volcano',
+    kind: 'canvas',
+    group: 'scenic',
+    swatch: 'linear-gradient(180deg, #09050a 0%, #450a0a 58%, #ea580c 100%)',
+    dayFriendly: false,
+    combinable: true,
+  },
+  {
+    id: 'canyon',
+    labelKey: 'design.bg.canyon',
+    kind: 'canvas',
+    group: 'scenic',
+    swatch: 'linear-gradient(180deg, #0ea5e9 0%, #fb923c 48%, #c2410c 82%, #7c2d12 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'coral',
+    labelKey: 'design.bg.coral',
+    kind: 'canvas',
+    group: 'scenic',
+    swatch: 'linear-gradient(180deg, #06b6d4 0%, #0e7490 55%, #082f49 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'milkyway',
+    labelKey: 'design.bg.milkyway',
+    kind: 'canvas',
+    group: 'scenic',
+    swatch: 'linear-gradient(135deg, #020617 0%, #1e1b4b 50%, #020617 100%)',
+    dayFriendly: false,
+    combinable: true,
+  },
+  {
+    id: 'bamboo',
+    labelKey: 'design.bg.bamboo',
+    kind: 'canvas',
+    group: 'nature',
+    swatch: 'linear-gradient(180deg, #065f46 0%, #047857 55%, #022c22 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'thundercloud',
+    labelKey: 'design.bg.thundercloud',
+    kind: 'canvas',
+    group: 'weather',
+    swatch: 'linear-gradient(180deg, #0f172a 0%, #1e293b 55%, #334155 100%)',
+    dayFriendly: false,
+    combinable: true,
+  },
+  {
+    id: 'sunrise_sea',
+    labelKey: 'design.bg.sunrise_sea',
+    kind: 'canvas',
+    group: 'scenic',
+    swatch: 'linear-gradient(180deg, #1e293b 0%, #f97316 38%, #fef08a 54%, #082f49 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
 ];
 
 export const VALID_BG_IDS = new Set<BackgroundLayerId>(
@@ -506,6 +609,9 @@ export const COMBO_PRESETS: Array<{ id: string; labelKey: string; layers: Backgr
   { id: 'mountains_birds', labelKey: 'design.combo.mountains_birds', layers: ['mountains', 'birds'] },
   { id: 'glass_bokeh', labelKey: 'design.combo.glass_bokeh', layers: ['rain_glass', 'bokeh'] },
   { id: 'lantern_firefly', labelKey: 'design.combo.lantern_firefly', layers: ['lanterns', 'fireflies'] },
+  { id: 'moon_clouds', labelKey: 'design.combo.moon_clouds', layers: ['moonlight', 'clouds'] },
+  { id: 'forest_sun', labelKey: 'design.combo.forest_sun', layers: ['forest', 'sunrays'] },
+  { id: 'milky_meteors', labelKey: 'design.combo.milky_meteors', layers: ['milkyway', 'meteors'] },
 ];
 
 export function isCustomBackgroundImage(bg?: string | null): boolean {

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Bell, ImagePlus, Layers, Moon, Palette, RotateCcw, Sparkles, Sun, Trash2 } from 'lucide-react';
 import { useApp } from '../lib/context';
+import { PresetThumbnail } from './PresetThumbnail';
 import { Locale } from '../shared/i18n-core';
 import {
   ACCENT_PRESETS,
@@ -310,13 +311,9 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
                           : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                       }`}
                     >
-                      <span
-                        className="h-4 w-full"
-                        style={{
-                          backgroundImage: bg.swatch,
-                          backgroundSize: bg.id === 'grid' ? '8px 8px, 8px 8px, cover' : 'cover',
-                        }}
-                      />
+                      <span className="h-9 w-full block overflow-hidden bg-slate-950">
+                        <PresetThumbnail id={bg.id} />
+                      </span>
                       <span className="px-1 py-0.5 text-[9.5px] font-medium text-[var(--text)] truncate bg-[var(--surface-subtle)]">
                         {t(bg.labelKey)}
                       </span>

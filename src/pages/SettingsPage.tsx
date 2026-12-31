@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, Layers, Palette, RotateCcw, Save, Sparkles, SunMoon, Upload, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { SegmentedTabs } from '../components/UI';
+import { PresetThumbnail } from '../components/PresetThumbnail';
 import { ImportPage } from './AdminPages';
 import {
   ACCENT_PRESETS,
@@ -295,7 +296,7 @@ export function SettingsPage() {
               </div>
             </div>
 
-            {/* Section 3: 40 Realistic Animated Backgrounds + Combo Mixer */}
+            {/* Section 3: 50 Ultra-Realistic Animated Backgrounds + Combo Mixer */}
             <div className="p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-start gap-3">
@@ -384,7 +385,7 @@ export function SettingsPage() {
                   </div>
                 )}
 
-                {/* Category filter tabs for 40 presets */}
+                {/* Category filter tabs for 50 presets */}
                 <div className="flex flex-wrap items-center gap-1.5">
                   {(['all', 'core', 'season', 'weather', 'nature', 'scenic'] as const).map((g) => {
                     const count = g === 'all' ? BACKGROUND_PRESETS.length : BACKGROUND_PRESETS.filter((p) => p.group === g).length;
@@ -406,8 +407,8 @@ export function SettingsPage() {
                   })}
                 </div>
 
-                {/* Compact 40-preset animated gallery (5-col on desktop) */}
-                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 max-h-[340px] overflow-y-auto pr-1">
+                {/* Crisp 50-preset realistic miniature gallery (5-col on desktop) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-2.5 max-h-[420px] overflow-y-auto pr-1">
                   {BACKGROUND_PRESETS.filter((bp) => bgGroup === 'all' || bp.group === bgGroup).map((bp) => {
                     const selected =
                       bp.id === 'none'
@@ -420,28 +421,23 @@ export function SettingsPage() {
                         key={bp.id}
                         type="button"
                         onClick={() => handleSelectBg(bp.id)}
-                        className={`group relative flex flex-col overflow-hidden rounded-[8px] border text-left cursor-pointer transition-all ${
+                        className={`group relative flex flex-col overflow-hidden rounded-[9px] border text-left cursor-pointer transition-all hover:scale-[1.02] ${
                           selected
-                            ? 'border-[var(--accent)] ring-2 ring-[var(--accent-weak)]'
+                            ? 'border-[var(--accent)] ring-2 ring-[var(--accent-weak)] shadow-md'
                             : maxedOut
                               ? 'border-[var(--border)] opacity-55 hover:opacity-80'
-                              : 'border-[var(--border)] hover:border-[var(--border-strong)]'
+                              : 'border-[var(--border)] hover:border-[var(--accent)]/60'
                         }`}
                       >
-                        <div
-                          className="h-9 w-full relative"
-                          style={{
-                            backgroundImage: bp.swatch,
-                            backgroundSize: bp.id === 'grid' ? '10px 10px, 10px 10px, cover' : 'cover',
-                          }}
-                        >
+                        <div className="h-14 w-full relative overflow-hidden bg-slate-950">
+                          <PresetThumbnail id={bp.id} />
                           {selected && (
-                            <span className="absolute top-1 right-1 min-w-4 h-4 px-1 rounded-full bg-[var(--accent)] text-white text-[9px] font-bold flex items-center justify-center shadow">
+                            <span className="absolute top-1.5 right-1.5 min-w-4 h-4 px-1 rounded-full bg-[var(--accent)] text-white text-[9px] font-bold flex items-center justify-center shadow">
                               {comboOrder > 0 ? comboOrder : <Check size={10} strokeWidth={3} />}
                             </span>
                           )}
                         </div>
-                        <div className="px-1.5 py-1 bg-[var(--surface-subtle)] text-[10px] font-medium text-[var(--text)] truncate text-center">
+                        <div className="px-1.5 py-1.5 bg-[var(--surface-subtle)] text-[10.5px] font-medium text-[var(--text)] truncate text-center">
                           {t(bp.labelKey)}
                         </div>
                       </button>
