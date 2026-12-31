@@ -1,10 +1,19 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Dict, Locale, normalizeLocale, resolveLocale, translateFromDicts } from '../shared/i18n-core';
-import { BACKGROUND_PRESETS, deriveAccentVars, deriveAtmosphereVars, resolveThemeMode, ThemeMode } from '../shared/theme';
+import {
+  deriveAccentVars,
+  deriveAtmosphereVars,
+  getBackgroundCssLayer,
+  isCustomBackgroundImage,
+  parseBackgroundLayers,
+  resolveThemeMode,
+  ThemeMode,
+} from '../shared/theme';
 import { Role } from '../shared/scope';
 import { StarfieldLayer } from '../components/StarfieldLayer';
 import { AuroraLayer } from '../components/AuroraLayer';
 import { FlightRoutesLayer } from '../components/FlightRoutesLayer';
+import { SamarkandLayer } from '../components/SamarkandLayer';
 
 export interface UserProfile {
   id: number;
@@ -438,22 +447,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [authHeaders]
   );
 
-  // Resolve custom background CSS layer (including dynamic accent-tinted Ufq & Fazo)
-  const bgPreset = BACKGROUND_PRESETS.find((p) => p.id === design.background);
+  // Strictly decoupled independent background layer stack (single preset OR combo:id1+id2)
   const atmoPreview = deriveAtmosphereVars(design.accent, resolvedTheme);
-  const resolvedPresetCss =
-    bgPreset?.id === 'horizon'
-      ? atmoPreview.horizonCss
-      : bgPreset?.id === 'cosmos' || bgPreset?.id === 'routes'
-      ? atmoPreview.cosmosCss
-      : bgPreset?.css || 'none';
-
-  const isCustomImageBg = Boolean(
-    design.background &&
-      (design.background.startsWith('/api/bg/') ||
-        design.background.startsWith('http') ||
-        design.background.startsWith('data:image/'))
-  );
+  const isCustomImageBg = isCustomBackgroundImage(design.background);
+  const activeBgLayers = isCustomImageBg ? [] : parseBackgroundLayers(design.background);
+  const layerOpacity = Math.max(0.18, 1 - design.overlayOpacity / 120);
 
   return (
     <AppContext.Provider
@@ -488,23 +486,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       <div className="relative min-h-screen w-full overflow-x-hidden">
-        {resolvedTheme === 'fazo' && !isCustomImageBg && <StarfieldLayer />}
-        {(resolvedTheme === 'fazo' || design.background === 'horizon') && !isCustomImageBg && (
-          <AuroraLayer accent={design.accent} theme={resolvedTheme} />
-        )}
-        {(design.background === 'routes' ||
-          (resolvedTheme === 'fazo' && (design.background === 'horizon' || design.background === 'cosmos'))) &&
-          !isCustomImageBg && <FlightRoutesLayer accent={design.accent} theme={resolvedTheme} />}
-        {bgPreset && bgPreset.id !== 'none' && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none fixed inset-0 z-0 transition-all duration-300"
-            style={{
-              backgroundImage: resolvedPresetCss,
-              backgroundSize: bgPreset.id === 'grid' ? '32px 32px' : 'cover',
-              opacity: Math.max(0.38, 1 - design.overlayOpacity / 150),
-            }}
-          />
+        {!isCustomImageBg && activeBgLayers.length > 0 && (
+          <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden" style={{ opacity: layerOpacity }}>
+            {activeBgLayers.map((layerId) => {
+              if (layerId === 'cosmos') return <StarfieldLayer key={layerId} />;
+              if (layerId === 'horizon') return <AuroraLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
+              if (layerId === 'routes') return <FlightRoutesLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
+              if (layerId === 'samarkand') return <SamarkandLayer key={layerId} theme={resolvedTheme} />;
+              const css = getBackgroundCssLayer(layerId, design.accent, resolvedTheme);
+              if (!css) return null;
+              return (
+                <div
+                  key={layerId}
+                  className="pointer-events-none fixed inset-0 z-0 transition-all duration-300"
+                  style={{
+                    backgroundImage: css.backgroundImage,
+                    backgroundSize: css.backgroundSize || 'cover',
+                    filter: design.blur > 0 ? `blur(${Math.min(design.blur, 8)}px)` : undefined,
+                  }}
+                />
+              );
+            })}
+          </div>
         )}
         {isCustomImageBg && (
           <>

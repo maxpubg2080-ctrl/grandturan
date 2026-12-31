@@ -4918,6 +4918,41 @@ app.delete('/api/integrations/whatsapp', requireAuth, requireWriteAllowed, (req,
   res.json({ ok: true });
 });
 
+app.post('/api/integrations/whatsapp/test', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const waCfg = readChannelConfig(user, 'wa');
+  if (!waCfg.account) return res.status(400).json({ error: 'WA_NOT_CONNECTED' });
+  const fid =
+    user.rol === 'ega'
+      ? effectiveFirmId(user, req.body?.firma_id) ??
+        (db.prepare(`SELECT id FROM firmalar ORDER BY id ASC LIMIT 1`).get() as { id: number } | undefined)?.id ??
+        null
+      : user.firma_id;
+  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const now = nowIso();
+  const ext = `wa:test_${user.id}`;
+  const text = `WhatsApp ulanish testi (${waCfg.account}) — GrandTuran CRM ga xabar muvaffaqiyatli keldi.`;
+  let chat = db.prepare(`SELECT id FROM suhbatlar WHERE firma_id = ? AND tashqi_id = ?`).get(fid, ext) as { id: number } | undefined;
+  if (!chat) {
+    const r = db
+      .prepare(
+        `INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, yaratilgan)
+         VALUES (?, ?, 'wa', ?, ?, ?, ?, ?, 1, ?)`
+      )
+      .run(fid, user.id, ext, `WhatsApp ${waCfg.account}`, text.slice(0, 120), now, now, now);
+    chat = { id: Number(r.lastInsertRowid) };
+  } else {
+    db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, oqilmagan = oqilmagan + 1 WHERE id = ?`).run(text.slice(0, 120), now, chat.id);
+  }
+  db.prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'mijoz', ?, 1, ?, 'wa')`).run(
+    fid,
+    chat.id,
+    text,
+    now
+  );
+  res.json({ ok: true, chatId: chat.id, waLink: `https://wa.me/${waCfg.account.replace(/\D/g, '')}` });
+});
+
 app.post('/api/integrations/telegram-channel', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const fid = effectiveFirmId(user, req.body?.firma_id);

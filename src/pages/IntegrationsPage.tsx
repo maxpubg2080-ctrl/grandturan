@@ -118,6 +118,12 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
   const [channelToken, setChannelToken] = useState('');
   const [savingChannel, setSavingChannel] = useState(false);
 
+  // Dedicated Telegram-style inline WhatsApp quick-connect state
+  const [waPhoneInput, setWaPhoneInput] = useState('');
+  const [waTokenInput, setWaTokenInput] = useState('');
+  const [waBusy, setWaBusy] = useState(false);
+  const [waTesting, setWaTesting] = useState(false);
+
   // Telegram channel & Facebook Ads Manager state
   const [tgChannelInput, setTgChannelInput] = useState('');
   const [savingTgChannel, setSavingTgChannel] = useState(false);
@@ -150,6 +156,7 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       const res = await apiFetch<typeof data>('/api/integrations');
       setData(res);
       setPhoneInput(res.myTelegramPhone || '');
+      setWaPhoneInput(res.whatsappNumber || '');
       setTgChannelInput(res.telegramChannel || '');
       try {
         const sRows = await apiFetch<Array<{ id: number; nom: string; url: string; oxirgi_soni: number; oxirgi_sinx: string }>>('/api/integrations/sheets');
@@ -360,6 +367,58 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
       showToast(t('errors.server'));
     } finally {
       setSavingChannel(false);
+    }
+  };
+
+  const handleQuickSaveWa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const digits = waPhoneInput.replace(/\D/g, '');
+    if (digits.length < 9) {
+      showToast('WhatsApp raqam kamida 9 ta raqamdan iborat bo‘lishi kerak (+998901234567)');
+      return;
+    }
+    setWaBusy(true);
+    try {
+      await apiFetch('/api/integrations/whatsapp', {
+        method: 'POST',
+        body: JSON.stringify({ phone: waPhoneInput.trim(), token: waTokenInput.trim() }),
+      });
+      setWaTokenInput('');
+      showToast('WhatsApp muvaffaqiyatli ulandi!');
+      await load();
+    } catch (err) {
+      const code = (err as Error).message;
+      showToast(code === 'VALIDATION' ? 'WhatsApp raqamni to‘g‘ri kiriting (+998901234567)' : t('errors.server'));
+    } finally {
+      setWaBusy(false);
+    }
+  };
+
+  const handleQuickDisconnectWa = async () => {
+    setWaBusy(true);
+    try {
+      await apiFetch('/api/integrations/whatsapp', { method: 'DELETE' });
+      setWaPhoneInput('');
+      setWaTokenInput('');
+      showToast(t('integ.web_unlinked_ok'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setWaBusy(false);
+    }
+  };
+
+  const handleTestWa = async () => {
+    setWaTesting(true);
+    try {
+      await apiFetch('/api/integrations/whatsapp/test', { method: 'POST' });
+      showToast('Test xabar Suhbatlar bo‘limiga tushdi!');
+    } catch (err) {
+      const code = (err as Error).message;
+      showToast(code === 'WA_NOT_CONNECTED' ? 'Avval WhatsApp raqamini ulang' : t('errors.server'));
+    } finally {
+      setWaTesting(false);
     }
   };
 
@@ -778,6 +837,132 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
             </div>
           </form>
         </div>
+      </div>
+
+      {/* Quick Inline WhatsApp Card (Telegram-style 1-step phone connect) */}
+      <div className="gt-card p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+            <MessageCircle size={14} className="text-emerald-400" /> WhatsApp — Tezkor ulash
+          </div>
+          <Badge ok={data.whatsappConnected} />
+        </div>
+        <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+          Telegram kabi oson: WhatsApp raqamingizni kiriting va <strong>Ulash</strong> tugmasini bosing. Mijozlar uchun tayyor <code className="font-mono-num">wa.me</code> havolasi darhol yaratiladi, avtomatik yozishmalarni Suhbatlarga olish uchun esa pastdagi Meta Cloud API bo‘limidan foydalanishingiz mumkin.
+        </p>
+
+        <form onSubmit={handleQuickSaveWa} className="flex flex-wrap items-center gap-2">
+          <input
+            type="tel"
+            value={waPhoneInput}
+            onChange={(e) => setWaPhoneInput(e.target.value)}
+            placeholder="+998 90 123 45 67"
+            aria-label="WhatsApp raqam"
+            className="gt-input flex-1 min-w-[200px] px-3 py-2 text-sm font-mono-num"
+          />
+          <button
+            type="submit"
+            disabled={waBusy || !waPhoneInput.trim()}
+            className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+          >
+            {waBusy && <Loader2 size={13} className="animate-spin" />}
+            <span>{data.whatsappConnected ? 'Yangilash' : 'Ulash'}</span>
+          </button>
+          {data.whatsappConnected && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = data.whatsappNumber.replace(/\D/g, '');
+                  navigator.clipboard?.writeText(`https://wa.me/${clean}`);
+                  showToast(t('common.copied'));
+                }}
+                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer"
+              >
+                <Copy size={12} /> wa.me havola
+              </button>
+              <button
+                type="button"
+                disabled={waTesting}
+                onClick={handleTestWa}
+                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs cursor-pointer disabled:opacity-60"
+              >
+                {waTesting ? <Loader2 size={12} className="animate-spin" /> : <CheckCircle2 size={12} className="text-emerald-400" />}
+                Test xabar
+              </button>
+              <button
+                type="button"
+                disabled={waBusy}
+                onClick={handleQuickDisconnectWa}
+                className="gt-btn-secondary px-3 py-2 text-xs text-rose-400 hover:border-rose-400 cursor-pointer"
+              >
+                {t('mail.disconnect')}
+              </button>
+            </>
+          )}
+        </form>
+
+        {data.whatsappConnected && data.whatsappNumber && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+            <span className="text-[var(--text-muted)]">Mijoz yozish havolasi:</span>
+            <code className="px-2 py-0.5 rounded bg-[var(--surface-subtle)] border border-[var(--border)] font-mono-num text-[11px]">
+              {`https://wa.me/${data.whatsappNumber.replace(/\D/g, '')}`}
+            </code>
+          </div>
+        )}
+
+        <details className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-[11px]">
+          <summary className="cursor-pointer font-semibold text-[var(--text-secondary)] hover:text-[var(--text)]">
+            Avtomatik Meta Cloud API sozlamalari (ixtiyoriy)
+          </summary>
+          <div className="mt-3 space-y-2.5">
+            <label className="block space-y-1 text-[var(--text-muted)]">
+              <span>Access Token (Meta Developers → WhatsApp → API Setup)</span>
+              <input
+                type="password"
+                autoComplete="new-password"
+                value={waTokenInput}
+                onChange={(e) => setWaTokenInput(e.target.value)}
+                placeholder="EAA..."
+                className="gt-input w-full px-3 py-1.5 text-xs font-mono-num"
+              />
+            </label>
+            <div className="flex items-center gap-2">
+              <span className="text-[var(--text-muted)] shrink-0">Webhook:</span>
+              <code className="flex-1 truncate px-2 py-1 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[10px]">
+                {`${window.location.origin}/api/whatsapp/webhook`}
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(`${window.location.origin}/api/whatsapp/webhook`);
+                  showToast(t('common.copied'));
+                }}
+                className="gt-btn-secondary p-1.5 cursor-pointer shrink-0"
+                aria-label="Copy WhatsApp webhook URL"
+              >
+                <Copy size={12} />
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="text-[var(--text-muted)] shrink-0">Verify token:</span>
+              <code className="flex-1 truncate px-2 py-1 rounded bg-[var(--surface)] border border-[var(--border)] font-mono-num text-[10px]">
+                gtcrm-wa-verify
+              </code>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText('gtcrm-wa-verify');
+                  showToast(t('common.copied'));
+                }}
+                className="gt-btn-secondary p-1.5 cursor-pointer shrink-0"
+                aria-label="Copy WhatsApp verify token"
+              >
+                <Copy size={12} />
+              </button>
+            </div>
+          </div>
+        </details>
       </div>
 
       {/* Owner-only Telegram Session Audit & Fix Panel */}

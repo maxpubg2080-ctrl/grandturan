@@ -1,9 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Layers, Palette, RotateCcw, Save, Sparkles, SunMoon, Upload } from 'lucide-react';
+import { Check, Layers, Palette, RotateCcw, Save, Sparkles, SunMoon, Upload, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { SegmentedTabs } from '../components/UI';
 import { ImportPage } from './AdminPages';
-import { ACCENT_PRESETS, BACKGROUND_PRESETS, DEFAULT_LOGO_BLUE, isValidHex, ThemeMode } from '../shared/theme';
+import {
+  ACCENT_PRESETS,
+  BACKGROUND_PRESETS,
+  BackgroundLayerId,
+  COMBO_PRESETS,
+  DEFAULT_LOGO_BLUE,
+  isComboBackground,
+  isCustomBackgroundImage,
+  isValidHex,
+  parseBackgroundLayers,
+  serializeComboLayers,
+  ThemeMode,
+} from '../shared/theme';
 
 export function SettingsPage() {
   const { t, user, apiFetch, showToast, design, applyDesignPreview, saveDesignInstant, refreshAuth } = useApp();
@@ -32,10 +44,38 @@ export function SettingsPage() {
   } | null>(null);
   const [aiTestResult, setAiTestResult] = useState<Record<string, { ok: boolean; detail: string; model: string }> | null>(null);
   const [customHex, setCustomHex] = useState(design.accent);
+  const [comboMode, setComboMode] = useState(() => isComboBackground(design.background));
 
   useEffect(() => {
     setCustomHex(design.accent);
   }, [design.accent]);
+
+  useEffect(() => {
+    if (isComboBackground(design.background)) setComboMode(true);
+  }, [design.background]);
+
+  const activeLayers = parseBackgroundLayers(design.background);
+  const isCustomBg = isCustomBackgroundImage(design.background);
+  const formatBgLabel = () => {
+    if (isCustomBg) return 'Photo';
+    if (activeLayers.length === 0) return t('design.bg.none');
+    return activeLayers.map((id) => t(`design.bg.${id}`)).join(' + ');
+  };
+
+  const handleSelectBg = (id: BackgroundLayerId) => {
+    if (id === 'none') {
+      setComboMode(false);
+      saveDesignInstant({ background: 'none' });
+      return;
+    }
+    if (!comboMode) {
+      saveDesignInstant({ background: id });
+      return;
+    }
+    const exists = activeLayers.includes(id);
+    const next = exists ? activeLayers.filter((l) => l !== id) : [...activeLayers, id];
+    saveDesignInstant({ background: serializeComboLayers(next) });
+  };
 
   useEffect(() => {
     if (!isOwner) {
@@ -96,12 +136,13 @@ export function SettingsPage() {
     const def = {
       mode: 'fazo' as ThemeMode,
       accent: DEFAULT_LOGO_BLUE,
-      background: 'horizon',
-      overlayOpacity: 38,
+      background: 'cosmos',
+      overlayOpacity: 24,
       blur: 0,
       density: 'comfortable' as const,
       radius: 14,
     };
+    setComboMode(false);
     saveDesignInstant(def);
     setCustomHex(DEFAULT_LOGO_BLUE);
   };
@@ -247,39 +288,135 @@ export function SettingsPage() {
               </div>
             </div>
 
-            {/* Section 3: Background & Yog'du Aurora */}
+            {/* Section 3: 15 Independent Backgrounds + Combo Mixer */}
             <div className="p-5 sm:p-6 space-y-4">
-              <div className="flex items-start gap-3">
-                <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
-                  <Sparkles size={17} />
-                </span>
-                <div>
-                  <div className="text-sm font-semibold text-[var(--text)]">{t('design.background')}</div>
-                  <div className="text-xs text-[var(--text-muted)] mt-0.5">{t('design.bg.horizon')} · {t('design.bg.cosmos')}</div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
+                    <Sparkles size={17} />
+                  </span>
+                  <div>
+                    <div className="text-sm font-semibold text-[var(--text)]">{t('design.background')}</div>
+                    <div className="text-xs text-[var(--text-muted)] mt-0.5">
+                      {BACKGROUND_PRESETS.length} ta · {comboMode ? t('design.combo.hint') : formatBgLabel()}
+                    </div>
+                  </div>
                 </div>
-              </div>
-              <div className="pl-0 sm:pl-12 space-y-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  {BACKGROUND_PRESETS.map((bp) => (
-                    <button
-                      key={bp.id}
-                      type="button"
-                      onClick={() => saveDesignInstant({ background: bp.id })}
-                      className={`px-3.5 py-2 text-xs rounded-[var(--radius-sm)] border cursor-pointer transition-colors ${
-                        design.background === bp.id
-                          ? 'border-[var(--accent)] bg-[var(--accent)] text-white font-semibold'
-                          : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
-                      }`}
-                    >
-                      {t(bp.labelKey)}
-                    </button>
-                  ))}
-                  <label className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs cursor-pointer">
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !comboMode;
+                      setComboMode(next);
+                      if (!next && activeLayers.length > 1) {
+                        saveDesignInstant({ background: activeLayers[0] });
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[var(--radius-sm)] border cursor-pointer transition-colors ${
+                      comboMode
+                        ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-sm'
+                        : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <Layers size={13} />
+                    <span>{t('design.combo.toggle')}</span>
+                  </button>
+                  <label className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer whitespace-nowrap">
                     <Upload size={13} /> {t('design.bg_upload')}
                     <input type="file" accept=".jpg,.jpeg,.png,.webp" className="hidden" onChange={uploadBg} />
                   </label>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              </div>
+
+              <div className="pl-0 sm:pl-12 space-y-3.5">
+                {/* Active Combo chips & 1-click Combo Presets */}
+                {comboMode && (
+                  <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-[var(--text)]">
+                        {t('design.combo.selected')}: {activeLayers.length}
+                      </span>
+                      {activeLayers.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => saveDesignInstant({ background: 'none' })}
+                          className="text-[11px] font-semibold text-[var(--danger)] hover:underline cursor-pointer"
+                        >
+                          {t('design.combo.clear')}
+                        </button>
+                      )}
+                    </div>
+                    {activeLayers.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeLayers.map((id) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => handleSelectBg(id)}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--danger)] cursor-pointer"
+                          >
+                            <span>{t(`design.bg.${id}`)}</span>
+                            <X size={11} className="text-[var(--text-muted)]" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {COMBO_PRESETS.map((cp) => (
+                        <button
+                          key={cp.id}
+                          type="button"
+                          onClick={() => saveDesignInstant({ background: serializeComboLayers(cp.layers) })}
+                          className="px-2.5 py-1 rounded-[6px] text-[10px] font-semibold border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer"
+                        >
+                          + {t(cp.labelKey)}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Compact 15-preset visual gallery */}
+                <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+                  {BACKGROUND_PRESETS.map((bp) => {
+                    const selected =
+                      bp.id === 'none'
+                        ? !isCustomBg && activeLayers.length === 0
+                        : !isCustomBg && activeLayers.includes(bp.id);
+                    return (
+                      <button
+                        key={bp.id}
+                        type="button"
+                        onClick={() => handleSelectBg(bp.id)}
+                        className={`group relative flex flex-col overflow-hidden rounded-[8px] border text-left cursor-pointer transition-all ${
+                          selected
+                            ? 'border-[var(--accent)] ring-2 ring-[var(--accent-weak)]'
+                            : 'border-[var(--border)] hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <div
+                          className="h-9 w-full relative"
+                          style={{
+                            backgroundImage: bp.swatch,
+                            backgroundSize: bp.id === 'grid' || bp.id === 'matrix' ? '10px 10px, 10px 10px, cover' : 'cover',
+                          }}
+                        >
+                          {selected && (
+                            <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[var(--accent)] text-white flex items-center justify-center shadow">
+                              <Check size={10} strokeWidth={3} />
+                            </span>
+                          )}
+                        </div>
+                        <div className="px-1.5 py-1 bg-[var(--surface-subtle)] text-[10px] font-medium text-[var(--text)] truncate text-center">
+                          {t(bp.labelKey)}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                   <div>
                     <label className="flex justify-between text-xs text-[var(--text-muted)] mb-1.5">
                       <span>{t('design.opacity')}</span>
@@ -371,7 +508,7 @@ export function SettingsPage() {
             <div className="gt-hero-card p-5 space-y-1.5">
               <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold">{t('app.name')}</div>
               <div className="font-mono-num text-2xl font-bold text-white">{design.accent}</div>
-              <div className="text-xs text-white/75">{t(`theme.${design.mode}`)} · {design.background.startsWith('/api/') ? 'Photo' : t(`design.bg.${design.background}`)}</div>
+              <div className="text-xs text-white/75 truncate">{t(`theme.${design.mode}`)} · {formatBgLabel()}</div>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)]">
@@ -381,7 +518,7 @@ export function SettingsPage() {
               <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)]">
                 <div className="text-[10px] uppercase text-[var(--text-muted)]">{t('design.background')}</div>
                 <div className="text-xs font-semibold text-[var(--text)] mt-0.5 truncate">
-                  {design.background.startsWith('/api/') ? 'Photo' : t(`design.bg.${design.background}`)}
+                  {formatBgLabel()}
                 </div>
               </div>
             </div>

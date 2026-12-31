@@ -1,8 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, ImagePlus, Moon, Palette, RotateCcw, Sparkles, Sun, Trash2 } from 'lucide-react';
+import { Bell, ImagePlus, Layers, Moon, Palette, RotateCcw, Sparkles, Sun, Trash2 } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { Locale } from '../shared/i18n-core';
-import { ACCENT_PRESETS, BACKGROUND_PRESETS, isValidHex, ThemeMode } from '../shared/theme';
+import {
+  ACCENT_PRESETS,
+  BACKGROUND_PRESETS,
+  BackgroundLayerId,
+  isComboBackground,
+  isCustomBackgroundImage,
+  isValidHex,
+  parseBackgroundLayers,
+  serializeComboLayers,
+  ThemeMode,
+} from '../shared/theme';
 
 interface NotificationItem {
   id: string;
@@ -42,9 +52,13 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
   const { t, design, saveDesignInstant, applyDesignPreview, authHeaders, user, showToast } = useApp();
   const [open, setOpen] = useState(false);
   const [hexDraft, setHexDraft] = useState(design.accent);
+  const [comboMode, setComboMode] = useState(() => isComboBackground(design.background));
   const [uploading, setUploading] = useState(false);
   const popRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const activeLayers = parseBackgroundLayers(design.background);
+  const isCustomBg = isCustomBackgroundImage(design.background);
 
   useEffect(() => {
     setHexDraft(design.accent);
@@ -159,9 +173,10 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
               <div className="text-xs font-semibold text-[var(--text)]">{t('theme.palette_title')}</div>
               <button
                 type="button"
-                onClick={() =>
-                  saveDesignInstant({ mode: 'fazo', accent: '#0146D1', background: 'routes', overlayOpacity: 36, blur: 0 })
-                }
+                onClick={() => {
+                  setComboMode(false);
+                  saveDesignInstant({ mode: 'fazo', accent: '#0146D1', background: 'cosmos', overlayOpacity: 24, blur: 0 });
+                }}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] cursor-pointer"
               >
                 <RotateCcw size={12} /> {t('theme.reset_default')}
@@ -239,22 +254,68 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
 
             {/* Background Preset & Custom Photo Upload */}
             <div className="space-y-2">
-              <div className="text-[11px] font-medium text-[var(--text-muted)]">{t('design.background')}</div>
-              <div className="flex flex-wrap gap-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[var(--text-muted)]">
+                  {t('design.background')} ({BACKGROUND_PRESETS.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !comboMode;
+                    setComboMode(next);
+                    if (!next && activeLayers.length > 1) saveDesignInstant({ background: activeLayers[0] });
+                  }}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded-[5px] border cursor-pointer ${
+                    comboMode
+                      ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
+                      : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  <Layers size={10} /> {t('design.combo.toggle')}
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-1 max-h-[156px] overflow-y-auto pr-0.5">
                 {BACKGROUND_PRESETS.map((bg) => {
-                  const active = design.background === bg.id;
+                  const active =
+                    bg.id === 'none'
+                      ? !isCustomBg && activeLayers.length === 0
+                      : !isCustomBg && activeLayers.includes(bg.id);
+                  const onPick = () => {
+                    if (bg.id === 'none') {
+                      setComboMode(false);
+                      saveDesignInstant({ background: 'none' });
+                      return;
+                    }
+                    if (!comboMode) {
+                      saveDesignInstant({ background: bg.id as BackgroundLayerId });
+                      return;
+                    }
+                    const next = activeLayers.includes(bg.id)
+                      ? activeLayers.filter((l) => l !== bg.id)
+                      : [...activeLayers, bg.id];
+                    saveDesignInstant({ background: serializeComboLayers(next) });
+                  };
                   return (
                     <button
                       key={bg.id}
                       type="button"
-                      onClick={() => saveDesignInstant({ background: bg.id })}
-                      className={`px-2 py-1 text-[11px] font-medium rounded-[6px] border cursor-pointer ${
+                      onClick={onPick}
+                      className={`flex flex-col overflow-hidden rounded-[6px] border cursor-pointer transition-colors ${
                         active
-                          ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
-                          : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+                          ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]'
+                          : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                       }`}
                     >
-                      {t(bg.labelKey)}
+                      <span
+                        className="h-4 w-full"
+                        style={{
+                          backgroundImage: bg.swatch,
+                          backgroundSize: bg.id === 'grid' || bg.id === 'matrix' ? '8px 8px, 8px 8px, cover' : 'cover',
+                        }}
+                      />
+                      <span className="px-1 py-0.5 text-[9.5px] font-medium text-[var(--text)] truncate bg-[var(--surface-subtle)]">
+                        {t(bg.labelKey)}
+                      </span>
                     </button>
                   );
                 })}
