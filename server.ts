@@ -25,7 +25,7 @@ import { analyzeImageText, buildEditedChatReport, chatWithAssistant, getMonthlyU
 import { generateProposalPdf } from './server/pdf';
 import { buildSampleImportWorkbook, buildStyledWorkbook } from './server/excel';
 import { buildUserKpiSummary, handleBotCallback, handleBotTextMessage, verifyTelegramInitData } from './server/bot';
-import { broadcastToSubscribers, resolveTgBotToken, startBotPolling, syncBotMenuAndCommands, tgRouter, tgSendPlain } from './server/tg';
+import { broadcastToSubscribers, resolveTgBotToken, restartBotPolling, startBotPolling, syncBotMenuAndCommands, tgRouter, tgSendPlain } from './server/tg';
 import { startWatchers } from './server/watch';
 import { analyzeFirmMailFlightChanges } from './server/mail-ai';
 import { canAccessRoute, isChatOwnedByUser, personalChatScope, Role, scopeSql } from './src/shared/scope';
@@ -4366,6 +4366,11 @@ app.get('/api/integrations', requireAuth, (req, res) => {
   }
   const fbAdsConnected = Boolean(fbAdsId);
 
+  const maskedBot = botToken ? `${botToken.slice(0, 6)}...${botToken.slice(-4)}` : '';
+  const botCacheKey = botToken ? crypto.createHash('sha256').update(botToken).digest('hex').slice(0, 16) : '';
+  const cachedBotUser = botCacheKey ? botUsernameCache.get(botCacheKey)?.username || '' : '';
+  const canEditBotToken = user.rol === 'ega' || user.rol === 'boshliq';
+
   res.json({
     // Personal Telegram is strictly per-account (never marked connected merely because firm has a bot token)
     telegramConnected: Boolean(myPhone || user.tg_chat),
@@ -4384,6 +4389,9 @@ app.get('/api/integrations', requireAuth, (req, res) => {
     twoFaHasBot: hasTgBot,
     twoFaHasSms: hasEskiz,
     firmBotConfigured: Boolean(botToken),
+    firmBotMasked: maskedBot,
+    firmBotUsername: cachedBotUser,
+    canEditBotToken,
     instagramConnected: Boolean(igCfg.account),
     instagramAccount: igCfg.account,
     instagramHasToken: Boolean(igCfg.hasToken),
@@ -4398,6 +4406,88 @@ app.get('/api/integrations', requireAuth, (req, res) => {
     emailAddress: String(mailCfg?.pochta_email || ''),
     departments,
   });
+});
+
+app.post('/api/integrations/bot-token', requireAuth, requireWriteAllowed, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+  const rawToken = String(req.body?.token || '').trim();
+  if (!/^\d{6,14}:[A-Za-z0-9_-]{25,}$/.test(rawToken)) {
+    return res.status(400).json({ error: 'INVALID_BOT_TOKEN_FORMAT' });
+  }
+
+  // Verify token against Telegram Bot API when reachable
+  let botUsername = '';
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${rawToken}/getMe`);
+    const data = (await r.json().catch(() => null)) as { ok?: boolean; error_code?: number; result?: { username?: string } } | null;
+    if (r.status === 401 || data?.error_code === 401 || data?.ok === false) {
+      return res.status(400).json({ error: 'INVALID_BOT_TOKEN' });
+    }
+    if (data?.ok && data.result?.username) {
+      botUsername = String(data.result.username);
+      const hash = crypto.createHash('sha256').update(rawToken).digest('hex').slice(0, 16);
+      botUsernameCache.set(hash, { username: botUsername, exp: Date.now() + 10 * 60 * 1000 });
+    }
+  } catch {
+    // Allow saving if outbound network is temporarily blocked
+  }
+
+  const targetFirmId = user.rol === 'ega' ? effectiveFirmId(user, req.body?.firma_id) ?? firm?.id ?? 1 : user.firma_id;
+  if (!targetFirmId) {
+    return res.status(400).json({ error: 'NO_FIRM' });
+  }
+  const exists = db.prepare(`SELECT id FROM firmalar WHERE id = ?`).get(targetFirmId) as { id: number } | undefined;
+  if (!exists) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+
+  db.prepare(`UPDATE firmalar SET bot_token = ? WHERE id = ?`).run(rawToken, targetFirmId);
+  logAudit({
+    firma_id: targetFirmId,
+    kim_id: user.id,
+    amal: 'update_bot_token',
+    jadval: 'firmalar',
+    jadval_id: targetFirmId,
+    yangi: { configured: true, username: botUsername },
+    ip: clientIp(req),
+  });
+
+  // Automatically sync WebApp menu button & restart polling with new token
+  void syncBotMenuAndCommands(rawToken).catch(() => undefined);
+  restartBotPolling();
+
+  res.json({
+    ok: true,
+    firmBotConfigured: true,
+    firmBotMasked: `${rawToken.slice(0, 6)}...${rawToken.slice(-4)}`,
+    firmBotUsername: botUsername,
+  });
+});
+
+app.delete('/api/integrations/bot-token', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user, firm } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+  const targetFirmId = user.rol === 'ega' ? effectiveFirmId(user, req.query?.firma_id) ?? firm?.id ?? 1 : user.firma_id;
+  if (!targetFirmId) {
+    return res.status(400).json({ error: 'NO_FIRM' });
+  }
+  db.prepare(`UPDATE firmalar SET bot_token = '' WHERE id = ?`).run(targetFirmId);
+  logAudit({
+    firma_id: targetFirmId,
+    kim_id: user.id,
+    amal: 'delete_bot_token',
+    jadval: 'firmalar',
+    jadval_id: targetFirmId,
+    yangi: { configured: false },
+    ip: clientIp(req),
+  });
+  restartBotPolling();
+  res.json({ ok: true, firmBotConfigured: false, firmBotMasked: '', firmBotUsername: '' });
 });
 
 function resolvePythonBin(): string {

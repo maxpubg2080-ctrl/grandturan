@@ -9,6 +9,7 @@ import {
   isComboBackground,
   isCustomBackgroundImage,
   isValidHex,
+  MAX_COMBO_LAYERS,
   parseBackgroundLayers,
   serializeComboLayers,
   ThemeMode,
@@ -175,7 +176,7 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
                 type="button"
                 onClick={() => {
                   setComboMode(false);
-                  saveDesignInstant({ mode: 'fazo', accent: '#0146D1', background: 'cosmos', overlayOpacity: 24, blur: 0 });
+                  saveDesignInstant({ mode: 'fazo', accent: '#0146D1', background: 'cosmos', overlayOpacity: 20, blur: 0 });
                 }}
                 className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--accent)] cursor-pointer"
               >
@@ -271,10 +272,10 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
                       : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
-                  <Layers size={10} /> {t('design.combo.toggle')}
+                  <Layers size={10} /> {t('design.combo.toggle')}{comboMode ? ` (${activeLayers.length}/${MAX_COMBO_LAYERS})` : ''}
                 </button>
               </div>
-              <div className="grid grid-cols-3 gap-1 max-h-[156px] overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-3 gap-1 max-h-[196px] overflow-y-auto pr-0.5">
                 {BACKGROUND_PRESETS.map((bg) => {
                   const active =
                     bg.id === 'none'
@@ -290,9 +291,12 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
                       saveDesignInstant({ background: bg.id as BackgroundLayerId });
                       return;
                     }
-                    const next = activeLayers.includes(bg.id)
-                      ? activeLayers.filter((l) => l !== bg.id)
-                      : [...activeLayers, bg.id];
+                    const exists = activeLayers.includes(bg.id);
+                    if (!exists && activeLayers.length >= MAX_COMBO_LAYERS) {
+                      showToast(t('design.combo.max3'));
+                      return;
+                    }
+                    const next = exists ? activeLayers.filter((l) => l !== bg.id) : [...activeLayers, bg.id];
                     saveDesignInstant({ background: serializeComboLayers(next) });
                   };
                   return (
@@ -310,7 +314,7 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
                         className="h-4 w-full"
                         style={{
                           backgroundImage: bg.swatch,
-                          backgroundSize: bg.id === 'grid' || bg.id === 'matrix' ? '8px 8px, 8px 8px, cover' : 'cover',
+                          backgroundSize: bg.id === 'grid' ? '8px 8px, 8px 8px, cover' : 'cover',
                         }}
                       />
                       <span className="px-1 py-0.5 text-[9.5px] font-medium text-[var(--text)] truncate bg-[var(--surface-subtle)]">

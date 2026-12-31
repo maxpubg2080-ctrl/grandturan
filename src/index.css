@@ -468,6 +468,120 @@ body {
   will-change: transform, opacity;
 }
 
+/* Animated ambient weather, season, and atmospheric layers */
+@keyframes gt-grid-drift {
+  0% { background-position: 0 0; }
+  100% { background-position: 38px 38px; }
+}
+
+@keyframes gt-grid-scan {
+  0% { transform: translate3d(0, -180px, 0); opacity: 0; }
+  12% { opacity: 0.9; }
+  88% { opacity: 0.9; }
+  100% { transform: translate3d(0, 105vh, 0); opacity: 0; }
+}
+
+@keyframes gt-cloud-drift {
+  0% { transform: translate3d(-12vw, 0, 0) scale(1); }
+  50% { transform: translate3d(18vw, -8px, 0) scale(1.06); }
+  100% { transform: translate3d(-12vw, 0, 0) scale(1); }
+}
+
+@keyframes gt-fog-slide-a {
+  0%, 100% { transform: translate3d(-6%, 0, 0); opacity: 0.72; }
+  50% { transform: translate3d(6%, -12px, 0); opacity: 0.96; }
+}
+
+@keyframes gt-fog-slide-b {
+  0%, 100% { transform: translate3d(7%, 0, 0); opacity: 0.68; }
+  50% { transform: translate3d(-7%, 10px, 0); opacity: 0.95; }
+}
+
+@keyframes gt-wave-rotate {
+  0% { transform: translate3d(-4%, 0, 0) rotate(0deg); }
+  50% { transform: translate3d(4%, -10px, 0) rotate(2.5deg); }
+  100% { transform: translate3d(-4%, 0, 0) rotate(0deg); }
+}
+
+@keyframes gt-breathe-slow {
+  0%, 100% { transform: scale(1); opacity: 0.86; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+
+@keyframes gt-sunrays-spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes gt-spectrum-shift {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.gt-grid-drift {
+  animation: gt-grid-drift 18s linear infinite;
+}
+
+.gt-grid-scan {
+  animation: gt-grid-scan 8.5s linear infinite;
+  will-change: transform, opacity;
+}
+
+.gt-cloud-drift-slow {
+  animation: gt-cloud-drift 38s ease-in-out infinite;
+  will-change: transform;
+}
+
+.gt-cloud-drift-mid {
+  animation: gt-cloud-drift 28s ease-in-out infinite reverse;
+  will-change: transform;
+}
+
+.gt-cloud-drift-fast {
+  animation: gt-cloud-drift 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+.gt-fog-bank-a {
+  animation: gt-fog-slide-a 24s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.gt-fog-bank-b {
+  animation: gt-fog-slide-b 31s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.gt-wave-slide-a {
+  animation: gt-wave-rotate 14s ease-in-out infinite;
+  will-change: transform;
+}
+
+.gt-wave-slide-b {
+  animation: gt-wave-rotate 19s ease-in-out infinite reverse;
+  will-change: transform;
+}
+
+.gt-wave-slide-c {
+  animation: gt-wave-rotate 25s ease-in-out infinite;
+  will-change: transform;
+}
+
+.gt-breathe-slow {
+  animation: gt-breathe-slow 14s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.gt-sunrays-spin {
+  animation: gt-sunrays-spin 64s linear infinite;
+  will-change: transform;
+}
+
+.gt-spectrum-shift {
+  animation: gt-spectrum-shift 16s ease-in-out infinite;
+}
+
 @media print {
   body {
     background: #ffffff !important;

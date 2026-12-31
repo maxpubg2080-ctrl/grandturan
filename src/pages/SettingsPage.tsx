@@ -12,6 +12,7 @@ import {
   isComboBackground,
   isCustomBackgroundImage,
   isValidHex,
+  MAX_COMBO_LAYERS,
   parseBackgroundLayers,
   serializeComboLayers,
   ThemeMode,
@@ -73,6 +74,10 @@ export function SettingsPage() {
       return;
     }
     const exists = activeLayers.includes(id);
+    if (!exists && activeLayers.length >= MAX_COMBO_LAYERS) {
+      showToast(t('design.combo.max3'));
+      return;
+    }
     const next = exists ? activeLayers.filter((l) => l !== id) : [...activeLayers, id];
     saveDesignInstant({ background: serializeComboLayers(next) });
   };
@@ -137,7 +142,7 @@ export function SettingsPage() {
       mode: 'fazo' as ThemeMode,
       accent: DEFAULT_LOGO_BLUE,
       background: 'cosmos',
-      overlayOpacity: 24,
+      overlayOpacity: 20,
       blur: 0,
       density: 'comfortable' as const,
       radius: 14,
@@ -298,7 +303,7 @@ export function SettingsPage() {
                   <div>
                     <div className="text-sm font-semibold text-[var(--text)]">{t('design.background')}</div>
                     <div className="text-xs text-[var(--text-muted)] mt-0.5">
-                      {BACKGROUND_PRESETS.length} ta · {comboMode ? t('design.combo.hint') : formatBgLabel()}
+                      {BACKGROUND_PRESETS.length} ta · {comboMode ? `${t('design.combo.hint')} (${activeLayers.length}/${MAX_COMBO_LAYERS})` : formatBgLabel()}
                     </div>
                   </div>
                 </div>
@@ -320,7 +325,7 @@ export function SettingsPage() {
                     }`}
                   >
                     <Layers size={13} />
-                    <span>{t('design.combo.toggle')}</span>
+                    <span>{t('design.combo.toggle')}{comboMode ? ` (${activeLayers.length}/${MAX_COMBO_LAYERS})` : ''}</span>
                   </button>
                   <label className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer whitespace-nowrap">
                     <Upload size={13} /> {t('design.bg_upload')}
@@ -335,7 +340,7 @@ export function SettingsPage() {
                   <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-[var(--text)]">
-                        {t('design.combo.selected')}: {activeLayers.length}
+                        {t('design.combo.selected')}: {activeLayers.length} / {MAX_COMBO_LAYERS}
                       </span>
                       {activeLayers.length > 0 && (
                         <button
@@ -377,13 +382,15 @@ export function SettingsPage() {
                   </div>
                 )}
 
-                {/* Compact 15-preset visual gallery */}
+                {/* Compact 25-preset animated gallery (5x5 on desktop) */}
                 <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                   {BACKGROUND_PRESETS.map((bp) => {
                     const selected =
                       bp.id === 'none'
                         ? !isCustomBg && activeLayers.length === 0
                         : !isCustomBg && activeLayers.includes(bp.id);
+                    const comboOrder = comboMode && selected && bp.id !== 'none' ? activeLayers.indexOf(bp.id) + 1 : 0;
+                    const maxedOut = comboMode && !selected && bp.id !== 'none' && activeLayers.length >= MAX_COMBO_LAYERS;
                     return (
                       <button
                         key={bp.id}
@@ -392,19 +399,21 @@ export function SettingsPage() {
                         className={`group relative flex flex-col overflow-hidden rounded-[8px] border text-left cursor-pointer transition-all ${
                           selected
                             ? 'border-[var(--accent)] ring-2 ring-[var(--accent-weak)]'
-                            : 'border-[var(--border)] hover:border-[var(--border-strong)]'
+                            : maxedOut
+                              ? 'border-[var(--border)] opacity-55 hover:opacity-80'
+                              : 'border-[var(--border)] hover:border-[var(--border-strong)]'
                         }`}
                       >
                         <div
                           className="h-9 w-full relative"
                           style={{
                             backgroundImage: bp.swatch,
-                            backgroundSize: bp.id === 'grid' || bp.id === 'matrix' ? '10px 10px, 10px 10px, cover' : 'cover',
+                            backgroundSize: bp.id === 'grid' ? '10px 10px, 10px 10px, cover' : 'cover',
                           }}
                         >
                           {selected && (
-                            <span className="absolute top-1 right-1 w-4 h-4 rounded-full bg-[var(--accent)] text-white flex items-center justify-center shadow">
-                              <Check size={10} strokeWidth={3} />
+                            <span className="absolute top-1 right-1 min-w-4 h-4 px-1 rounded-full bg-[var(--accent)] text-white text-[9px] font-bold flex items-center justify-center shadow">
+                              {comboOrder > 0 ? comboOrder : <Check size={10} strokeWidth={3} />}
                             </span>
                           )}
                         </div>

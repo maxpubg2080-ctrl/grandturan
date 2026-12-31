@@ -1,6 +1,8 @@
 export type ThemeMode = 'light' | 'dark' | 'fazo' | 'auto';
 export type DensityMode = 'comfortable' | 'compact';
 
+export const MAX_COMBO_LAYERS = 3;
+
 export interface AccentPreset {
   id: string;
   labelKey: string;
@@ -24,146 +26,314 @@ export const ACCENT_PRESETS: AccentPreset[] = [
 
 export type BackgroundLayerId =
   | 'none'
+  // 5 core kept presets
   | 'cosmos'
   | 'horizon'
   | 'routes'
   | 'grid'
-  | 'samarkand'
-  | 'silkroad'
-  | 'sunset'
-  | 'ocean'
-  | 'emerald'
-  | 'royal'
-  | 'matrix'
-  | 'nebula'
-  | 'marble'
-  | 'prism';
+  // 20 new animated atmospheric / seasonal / weather / nature presets
+  | 'snow'
+  | 'rain'
+  | 'storm'
+  | 'clouds'
+  | 'spring'
+  | 'summer'
+  | 'autumn'
+  | 'fog'
+  | 'wind'
+  | 'waves'
+  | 'bubbles'
+  | 'fireflies'
+  | 'meteors'
+  | 'dawn'
+  | 'dusk'
+  | 'frost'
+  | 'ripples'
+  | 'sunrays'
+  | 'spectrum'
+  | 'leaves';
+
+export type BackgroundGroup = 'core' | 'season' | 'weather' | 'nature';
 
 export interface BackgroundPreset {
   id: BackgroundLayerId;
   labelKey: string;
-  kind: 'none' | 'component' | 'css';
+  kind: 'none' | 'component' | 'canvas' | 'css' | 'hybrid';
+  group: BackgroundGroup;
   swatch: string;
+  dayFriendly: boolean;
   combinable: boolean;
 }
 
 /**
- * 15 strictly independent backgrounds (none + 14 distinct visual themes).
- * Every preset renders ONLY its own layer unless combined explicitly via `combo:id1+id2`.
+ * Exactly 25 strictly independent backgrounds (5 kept core + 20 new animated atmospheric/seasonal/weather/nature).
+ * Every visual preset is genuinely animated and adapts cleanly to Kun (day), Tun (dark), and Fazo modes.
+ * Zero promotional/landmark names.
  */
 export const BACKGROUND_PRESETS: BackgroundPreset[] = [
+  // --- Core 5 ---
   {
     id: 'none',
     labelKey: 'design.bg.none',
     kind: 'none',
+    group: 'core',
     swatch: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
+    dayFriendly: true,
     combinable: false,
   },
   {
     id: 'cosmos',
     labelKey: 'design.bg.cosmos',
     kind: 'component',
-    swatch: 'radial-gradient(circle at 24% 30%, #fff 1px, transparent 1.5px), radial-gradient(circle at 72% 62%, #bae6fd 1px, transparent 1.6px), radial-gradient(circle at 52% 20%, #fff 0.9px, transparent 1.4px), radial-gradient(circle at 80% 24%, #e0f2fe 1.2px, transparent 1.8px), linear-gradient(135deg, #030712 0%, #0b1330 100%)',
+    group: 'core',
+    swatch:
+      'radial-gradient(circle at 22% 28%, #ffffff 1.3px, transparent 2px), radial-gradient(circle at 72% 62%, #bae6fd 1.2px, transparent 1.8px), radial-gradient(circle at 52% 18%, #fef08a 1px, transparent 1.6px), radial-gradient(circle at 82% 24%, #e0f2fe 1.4px, transparent 2px), radial-gradient(circle at 36% 74%, #cbd5e1 1px, transparent 1.6px), linear-gradient(135deg, #020617 0%, #0f1b3d 100%)',
+    dayFriendly: false,
     combinable: true,
   },
   {
     id: 'horizon',
     labelKey: 'design.bg.horizon',
     kind: 'component',
-    swatch: 'radial-gradient(ellipse 80% 60% at 22% 28%, rgba(16,185,129,0.85), transparent 65%), radial-gradient(ellipse 75% 58% at 78% 35%, rgba(139,92,246,0.8), transparent 65%), linear-gradient(135deg, #061426 0%, #0b1c3d 100%)',
+    group: 'core',
+    swatch:
+      'radial-gradient(ellipse 80% 60% at 22% 28%, rgba(16,185,129,0.88), transparent 65%), radial-gradient(ellipse 75% 58% at 78% 35%, rgba(139,92,246,0.84), transparent 65%), linear-gradient(135deg, #061426 0%, #0b1c3d 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
     id: 'routes',
     labelKey: 'design.bg.routes',
     kind: 'component',
-    swatch: 'radial-gradient(circle at 56% 52%, #fbbf24 2px, transparent 4px), radial-gradient(circle at 22% 35%, #38bdf8 1.5px, transparent 3px), radial-gradient(circle at 82% 40%, #38bdf8 1.5px, transparent 3px), linear-gradient(135deg, #071226 0%, #0f274c 100%)',
+    group: 'core',
+    swatch:
+      'radial-gradient(circle at 56% 52%, #fbbf24 2.2px, transparent 4.2px), radial-gradient(circle at 20% 34%, #38bdf8 1.6px, transparent 3.2px), radial-gradient(circle at 84% 40%, #38bdf8 1.6px, transparent 3.2px), linear-gradient(135deg, #071226 0%, #102a52 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
     id: 'grid',
     labelKey: 'design.bg.grid',
     kind: 'css',
-    swatch: 'linear-gradient(to right, rgba(148,163,184,0.3) 1px, transparent 1px), linear-gradient(to bottom, rgba(148,163,184,0.3) 1px, transparent 1px), linear-gradient(135deg, #0c162b 0%, #16223e 100%)',
+    group: 'core',
+    swatch:
+      'linear-gradient(to right, rgba(56,189,248,0.34) 1px, transparent 1px), linear-gradient(to bottom, rgba(56,189,248,0.34) 1px, transparent 1px), linear-gradient(135deg, #0c162b 0%, #172546 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+
+  // --- 20 New Animated Weather / Season / Nature Presets ---
+  {
+    id: 'snow',
+    labelKey: 'design.bg.snow',
+    kind: 'canvas',
+    group: 'season',
+    swatch:
+      'radial-gradient(circle at 18% 26%, #ffffff 2px, transparent 3px), radial-gradient(circle at 46% 64%, #e0f2fe 1.6px, transparent 2.6px), radial-gradient(circle at 76% 32%, #ffffff 1.8px, transparent 2.8px), radial-gradient(circle at 86% 74%, #bae6fd 1.5px, transparent 2.5px), linear-gradient(160deg, #1e3a5f 0%, #6495c4 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'samarkand',
-    labelKey: 'design.bg.samarkand',
-    kind: 'component',
-    swatch: 'radial-gradient(circle at 20% 25%, rgba(6,182,212,0.75), transparent 60%), radial-gradient(circle at 80% 75%, rgba(245,158,11,0.55), transparent 60%), linear-gradient(135deg, #06283d 0%, #0a4d68 100%)',
+    id: 'rain',
+    labelKey: 'design.bg.rain',
+    kind: 'canvas',
+    group: 'weather',
+    swatch:
+      'repeating-linear-gradient(108deg, transparent 0px, transparent 10px, rgba(186,230,253,0.46) 10px, rgba(186,230,253,0.46) 11.5px), linear-gradient(160deg, #0f2540 0%, #274c77 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'silkroad',
-    labelKey: 'design.bg.silkroad',
+    id: 'storm',
+    labelKey: 'design.bg.storm',
+    kind: 'hybrid',
+    group: 'weather',
+    swatch:
+      'radial-gradient(ellipse 40% 70% at 62% 28%, rgba(224,242,254,0.85), transparent 60%), linear-gradient(160deg, #0b132b 0%, #1c2541 55%, #3a506b 100%)',
+    dayFriendly: false,
+    combinable: true,
+  },
+  {
+    id: 'clouds',
+    labelKey: 'design.bg.clouds',
     kind: 'css',
-    swatch: 'radial-gradient(ellipse 90% 60% at 15% 85%, rgba(217,119,6,0.7), transparent 62%), radial-gradient(ellipse 75% 55% at 85% 20%, rgba(251,191,36,0.45), transparent 62%), linear-gradient(135deg, #1c120a 0%, #3b2210 100%)',
+    group: 'weather',
+    swatch:
+      'radial-gradient(ellipse 70% 42% at 28% 58%, rgba(255,255,255,0.86), transparent 72%), radial-gradient(ellipse 65% 40% at 72% 42%, rgba(255,255,255,0.78), transparent 72%), linear-gradient(180deg, #38bdf8 0%, #bae6fd 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'sunset',
-    labelKey: 'design.bg.sunset',
-    kind: 'css',
-    swatch: 'radial-gradient(ellipse 90% 65% at 80% 18%, rgba(251,146,60,0.8), transparent 62%), radial-gradient(ellipse 80% 65% at 20% 82%, rgba(236,72,153,0.75), transparent 62%), linear-gradient(135deg, #1f1037 0%, #4c1d3d 100%)',
+    id: 'spring',
+    labelKey: 'design.bg.spring',
+    kind: 'canvas',
+    group: 'season',
+    swatch:
+      'radial-gradient(ellipse 5px 3px at 26% 32%, #fbcfe8 70%, transparent 100%), radial-gradient(ellipse 5px 3px at 72% 48%, #f9a8d4 70%, transparent 100%), radial-gradient(ellipse 4px 2.5px at 54% 72%, #fde68a 70%, transparent 100%), linear-gradient(135deg, #0ea5e9 0%, #f9a8d4 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'ocean',
-    labelKey: 'design.bg.ocean',
-    kind: 'css',
-    swatch: 'radial-gradient(ellipse 85% 60% at 25% 15%, rgba(34,211,238,0.68), transparent 60%), radial-gradient(ellipse 85% 65% at 80% 90%, rgba(14,165,233,0.65), transparent 62%), linear-gradient(160deg, #021d33 0%, #064e6b 100%)',
+    id: 'summer',
+    labelKey: 'design.bg.summer',
+    kind: 'hybrid',
+    group: 'season',
+    swatch:
+      'radial-gradient(circle at 82% 18%, #fde047 0%, rgba(251,191,36,0.6) 32%, transparent 65%), linear-gradient(145deg, #0284c7 0%, #38bdf8 55%, #fde68a 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'emerald',
-    labelKey: 'design.bg.emerald',
-    kind: 'css',
-    swatch: 'radial-gradient(ellipse 85% 55% at 15% 20%, rgba(16,185,129,0.65), transparent 60%), radial-gradient(ellipse 70% 60% at 85% 80%, rgba(5,150,105,0.5), transparent 60%), linear-gradient(135deg, #041d17 0%, #064e3b 100%)',
+    id: 'autumn',
+    labelKey: 'design.bg.autumn',
+    kind: 'canvas',
+    group: 'season',
+    swatch:
+      'radial-gradient(ellipse 6px 3.5px at 28% 36%, #f97316 70%, transparent 100%), radial-gradient(ellipse 6px 3.5px at 70% 56%, #eab308 70%, transparent 100%), radial-gradient(ellipse 5px 3px at 48% 24%, #dc2626 70%, transparent 100%), linear-gradient(145deg, #431407 0%, #9a3412 52%, #d97706 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'royal',
-    labelKey: 'design.bg.royal',
+    id: 'fog',
+    labelKey: 'design.bg.fog',
     kind: 'css',
-    swatch: 'radial-gradient(circle at 12% 12%, rgba(251,191,36,0.48), transparent 52%), radial-gradient(circle at 88% 86%, rgba(59,130,246,0.6), transparent 58%), linear-gradient(135deg, #06091a 0%, #111936 100%)',
+    group: 'weather',
+    swatch:
+      'radial-gradient(ellipse 95% 42% at 22% 72%, rgba(226,232,240,0.82), transparent 72%), radial-gradient(ellipse 90% 38% at 78% 34%, rgba(203,213,225,0.65), transparent 72%), linear-gradient(180deg, #334155 0%, #94a3b8 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'matrix',
-    labelKey: 'design.bg.matrix',
-    kind: 'css',
-    swatch: 'radial-gradient(circle, rgba(148,163,184,0.55) 1px, transparent 1.2px), linear-gradient(135deg, #0a1020 0%, #111b35 100%)',
+    id: 'wind',
+    labelKey: 'design.bg.wind',
+    kind: 'canvas',
+    group: 'weather',
+    swatch:
+      'linear-gradient(168deg, transparent 22%, rgba(224,242,254,0.58) 24%, transparent 28%, transparent 56%, rgba(186,230,253,0.55) 58%, transparent 62%), linear-gradient(135deg, #0c4a6e 0%, #0284c7 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'nebula',
-    labelKey: 'design.bg.nebula',
+    id: 'waves',
+    labelKey: 'design.bg.waves',
     kind: 'css',
-    swatch: 'radial-gradient(circle at 22% 28%, rgba(217,70,239,0.68), transparent 56%), radial-gradient(circle at 78% 72%, rgba(34,211,238,0.62), transparent 56%), linear-gradient(135deg, #0c0524 0%, #1e0b42 100%)',
+    group: 'nature',
+    swatch:
+      'radial-gradient(ellipse 95% 40% at 50% 92%, rgba(56,189,248,0.85), transparent 70%), radial-gradient(ellipse 90% 35% at 50% 68%, rgba(14,165,233,0.6), transparent 70%), linear-gradient(180deg, #082f49 0%, #0369a1 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'marble',
-    labelKey: 'design.bg.marble',
-    kind: 'css',
-    swatch: 'repeating-linear-gradient(122deg, rgba(255,255,255,0.08) 0px, rgba(255,255,255,0.08) 2px, transparent 2px, transparent 14px), linear-gradient(135deg, #0b1120 0%, #1e293b 100%)',
+    id: 'bubbles',
+    labelKey: 'design.bg.bubbles',
+    kind: 'canvas',
+    group: 'nature',
+    swatch:
+      'radial-gradient(circle at 28% 58%, rgba(255,255,255,0.72) 2px, rgba(56,189,248,0.28) 6px, transparent 7px), radial-gradient(circle at 72% 38%, rgba(255,255,255,0.72) 1.5px, rgba(167,139,250,0.3) 5px, transparent 6px), linear-gradient(135deg, #0e7490 0%, #2563eb 100%)',
+    dayFriendly: true,
     combinable: true,
   },
   {
-    id: 'prism',
-    labelKey: 'design.bg.prism',
+    id: 'fireflies',
+    labelKey: 'design.bg.fireflies',
+    kind: 'canvas',
+    group: 'nature',
+    swatch:
+      'radial-gradient(circle at 24% 62%, #fef08a 1.8px, rgba(250,204,21,0.3) 5px, transparent 8px), radial-gradient(circle at 70% 34%, #a7f3d0 1.8px, rgba(52,211,153,0.3) 5px, transparent 8px), linear-gradient(135deg, #06281e 0%, #0f3d2e 100%)',
+    dayFriendly: false,
+    combinable: true,
+  },
+  {
+    id: 'meteors',
+    labelKey: 'design.bg.meteors',
+    kind: 'canvas',
+    group: 'nature',
+    swatch:
+      'linear-gradient(142deg, transparent 36%, rgba(224,242,254,0.85) 37.5%, rgba(56,189,248,0.3) 44%, transparent 48%), linear-gradient(135deg, #030712 0%, #1e1b4b 100%)',
+    dayFriendly: false,
+    combinable: true,
+  },
+  {
+    id: 'dawn',
+    labelKey: 'design.bg.dawn',
     kind: 'css',
-    swatch: 'linear-gradient(135deg, rgba(56,189,248,0.34) 0%, transparent 45%), linear-gradient(225deg, rgba(168,85,247,0.38) 0%, transparent 48%), linear-gradient(45deg, rgba(16,185,129,0.3) 0%, transparent 48%), linear-gradient(135deg, #080f23 0%, #151d3a 100%)',
+    group: 'nature',
+    swatch:
+      'radial-gradient(ellipse 90% 60% at 50% 88%, #fed7aa 0%, #fda4af 45%, transparent 78%), linear-gradient(180deg, #38bdf8 0%, #bae6fd 52%, #fef3c7 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'dusk',
+    labelKey: 'design.bg.dusk',
+    kind: 'css',
+    group: 'nature',
+    swatch:
+      'radial-gradient(ellipse 90% 65% at 78% 20%, rgba(251,146,60,0.88), transparent 64%), radial-gradient(ellipse 80% 60% at 22% 85%, rgba(236,72,153,0.82), transparent 64%), linear-gradient(135deg, #1e1b4b 0%, #581c87 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'frost',
+    labelKey: 'design.bg.frost',
+    kind: 'hybrid',
+    group: 'season',
+    swatch:
+      'radial-gradient(circle at 30% 30%, #ffffff 1px, rgba(186,230,253,0.5) 3px, transparent 6px), radial-gradient(circle at 74% 66%, #e0f2fe 1.2px, rgba(125,211,252,0.5) 4px, transparent 8px), linear-gradient(135deg, #0c4a6e 0%, #7dd3fc 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'ripples',
+    labelKey: 'design.bg.ripples',
+    kind: 'canvas',
+    group: 'nature',
+    swatch:
+      'radial-gradient(circle at 50% 50%, transparent 18%, rgba(56,189,248,0.6) 20%, transparent 22%, transparent 38%, rgba(125,211,252,0.45) 40%, transparent 42%), linear-gradient(135deg, #082f49 0%, #0e7490 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'sunrays',
+    labelKey: 'design.bg.sunrays',
+    kind: 'css',
+    group: 'weather',
+    swatch:
+      'conic-gradient(from 190deg at 90% 0%, rgba(254,240,138,0.82) 0deg, transparent 22deg, rgba(253,224,71,0.55) 40deg, transparent 62deg, rgba(254,240,138,0.7) 80deg, transparent 120deg), linear-gradient(155deg, #0284c7 0%, #38bdf8 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'spectrum',
+    labelKey: 'design.bg.spectrum',
+    kind: 'css',
+    group: 'weather',
+    swatch:
+      'linear-gradient(125deg, rgba(244,114,182,0.72) 0%, rgba(251,191,36,0.65) 25%, rgba(52,211,153,0.65) 50%, rgba(56,189,248,0.72) 75%, rgba(167,139,250,0.72) 100%)',
+    dayFriendly: true,
+    combinable: true,
+  },
+  {
+    id: 'leaves',
+    labelKey: 'design.bg.leaves',
+    kind: 'canvas',
+    group: 'nature',
+    swatch:
+      'radial-gradient(ellipse 6px 3.5px at 30% 34%, #4ade80 70%, transparent 100%), radial-gradient(ellipse 6px 3.5px at 72% 62%, #10b981 70%, transparent 100%), radial-gradient(ellipse 5px 3px at 56% 24%, #bef264 70%, transparent 100%), linear-gradient(145deg, #052e16 0%, #15803d 100%)',
+    dayFriendly: true,
     combinable: true,
   },
 ];
 
+export const VALID_BG_IDS = new Set<BackgroundLayerId>(
+  BACKGROUND_PRESETS.filter((p) => p.id !== 'none').map((p) => p.id)
+);
+
 export const COMBO_PRESETS: Array<{ id: string; labelKey: string; layers: BackgroundLayerId[] }> = [
-  { id: 'vip_full', labelKey: 'design.combo.vip', layers: ['cosmos', 'horizon', 'routes'] },
-  { id: 'fazo_aurora', labelKey: 'design.combo.fazo_aurora', layers: ['cosmos', 'horizon'] },
-  { id: 'fazo_routes', labelKey: 'design.combo.fazo_routes', layers: ['cosmos', 'routes'] },
-  { id: 'east_magic', labelKey: 'design.combo.east_magic', layers: ['samarkand', 'silkroad'] },
+  { id: 'fazo_full', labelKey: 'design.combo.vip', layers: ['cosmos', 'horizon', 'routes'] },
+  { id: 'winter_mist', labelKey: 'design.combo.winter_mist', layers: ['snow', 'fog'] },
+  { id: 'spring_sun', labelKey: 'design.combo.spring_sun', layers: ['spring', 'sunrays'] },
+  { id: 'storm_night', labelKey: 'design.combo.storm_night', layers: ['storm', 'clouds'] },
 ];
 
 export function isCustomBackgroundImage(bg?: string | null): boolean {
@@ -177,75 +347,48 @@ export function isComboBackground(bg?: string | null): boolean {
 
 export function parseBackgroundLayers(bg?: string | null): BackgroundLayerId[] {
   if (!bg || bg === 'none' || isCustomBackgroundImage(bg)) return [];
-  const valid = new Set(BACKGROUND_PRESETS.filter((p) => p.id !== 'none').map((p) => p.id));
   if (bg.startsWith('combo:')) {
     const raw = bg
       .slice('combo:'.length)
       .split('+')
       .map((s) => s.trim() as BackgroundLayerId)
-      .filter((id) => valid.has(id));
-    return Array.from(new Set(raw));
+      .filter((id) => VALID_BG_IDS.has(id));
+    return Array.from(new Set(raw)).slice(0, MAX_COMBO_LAYERS);
   }
   const single = bg.trim() as BackgroundLayerId;
-  return valid.has(single) ? [single] : [];
+  return VALID_BG_IDS.has(single) ? [single] : [];
 }
 
 export function serializeComboLayers(layers: BackgroundLayerId[]): string {
-  const unique = Array.from(new Set(layers.filter((l) => l && l !== 'none')));
+  const unique = Array.from(new Set(layers.filter((l) => l && l !== 'none' && VALID_BG_IDS.has(l)))).slice(
+    0,
+    MAX_COMBO_LAYERS
+  );
   if (unique.length === 0) return 'none';
   if (unique.length === 1) return unique[0];
   return `combo:${unique.join('+')}`;
 }
 
-export function getBackgroundCssLayer(id: BackgroundLayerId, accent: string, mode: 'light' | 'dark' | 'fazo'): { backgroundImage: string; backgroundSize?: string } | null {
-  const { r, g, b } = hexToRgb(normalizeHex(accent));
-  const m = mode === 'light' ? 0.55 : mode === 'dark' ? 0.85 : 1;
-  switch (id) {
-    case 'grid':
-      return {
-        backgroundImage: `linear-gradient(to right, rgba(${mode === 'light' ? '15,23,42' : '148,163,184'},${mode === 'light' ? 0.08 : 0.14}) 1px, transparent 1px), linear-gradient(to bottom, rgba(${mode === 'light' ? '15,23,42' : '148,163,184'},${mode === 'light' ? 0.08 : 0.14}) 1px, transparent 1px)`,
-        backgroundSize: '34px 34px',
-      };
-    case 'matrix':
-      return {
-        backgroundImage: `radial-gradient(circle, rgba(${mode === 'light' ? '15,23,42' : '186,230,253'},${mode === 'light' ? 0.14 : 0.24}) 1.15px, transparent 1.25px)`,
-        backgroundSize: '26px 26px',
-      };
-    case 'silkroad':
-      return {
-        backgroundImage: `radial-gradient(ellipse 900px 520px at 14% 92%, rgba(217,119,6,${0.34 * m}), transparent 62%), radial-gradient(ellipse 760px 480px at 88% 12%, rgba(251,191,36,${0.24 * m}), transparent 60%), radial-gradient(ellipse 680px 380px at 54% 48%, rgba(180,83,9,${0.18 * m}), transparent 65%)`,
-      };
-    case 'sunset':
-      return {
-        backgroundImage: `radial-gradient(ellipse 920px 520px at 86% 12%, rgba(251,146,60,${0.42 * m}), transparent 60%), radial-gradient(ellipse 840px 520px at 12% 88%, rgba(236,72,153,${0.36 * m}), transparent 62%), radial-gradient(ellipse 740px 440px at 52% 48%, rgba(139,92,246,${0.26 * m}), transparent 64%)`,
-      };
-    case 'ocean':
-      return {
-        backgroundImage: `radial-gradient(ellipse 960px 540px at 20% 8%, rgba(34,211,238,${0.36 * m}), transparent 62%), radial-gradient(ellipse 880px 520px at 86% 88%, rgba(14,165,233,${0.34 * m}), transparent 62%), radial-gradient(ellipse 760px 420px at 52% 52%, rgba(2,132,199,${0.22 * m}), transparent 65%)`,
-      };
-    case 'emerald':
-      return {
-        backgroundImage: `radial-gradient(ellipse 920px 540px at 16% 16%, rgba(16,185,129,${0.36 * m}), transparent 62%), radial-gradient(ellipse 780px 480px at 88% 82%, rgba(5,150,105,${0.28 * m}), transparent 62%), linear-gradient(128deg, transparent 22%, rgba(52,211,153,${0.10 * m}) 46%, transparent 66%)`,
-      };
-    case 'royal':
-      return {
-        backgroundImage: `radial-gradient(ellipse 720px 460px at 10% 8%, rgba(251,191,36,${0.22 * m}), transparent 58%), radial-gradient(ellipse 920px 560px at 90% 88%, rgba(${r},${g},${b},${0.42 * m}), transparent 62%), radial-gradient(ellipse 680px 420px at 52% 100%, rgba(99,102,241,${0.24 * m}), transparent 62%)`,
-      };
-    case 'nebula':
-      return {
-        backgroundImage: `radial-gradient(ellipse 880px 560px at 18% 22%, rgba(217,70,239,${0.36 * m}), transparent 60%), radial-gradient(ellipse 840px 540px at 84% 76%, rgba(34,211,238,${0.32 * m}), transparent 60%), radial-gradient(ellipse 760px 460px at 56% 12%, rgba(124,58,237,${0.32 * m}), transparent 62%)`,
-      };
-    case 'marble':
-      return {
-        backgroundImage: `repeating-linear-gradient(122deg, rgba(${mode === 'light' ? '15,23,42' : '226,232,240'},${mode === 'light' ? 0.035 : 0.045}) 0px, rgba(${mode === 'light' ? '15,23,42' : '226,232,240'},${mode === 'light' ? 0.035 : 0.045}) 1px, transparent 1px, transparent 36px), radial-gradient(ellipse 840px 540px at 78% 24%, rgba(${r},${g},${b},${0.22 * m}), transparent 64%)`,
-      };
-    case 'prism':
-      return {
-        backgroundImage: `linear-gradient(135deg, rgba(56,189,248,${0.22 * m}) 0%, transparent 44%), linear-gradient(225deg, rgba(168,85,247,${0.24 * m}) 0%, transparent 46%), linear-gradient(45deg, rgba(16,185,129,${0.18 * m}) 0%, transparent 46%), linear-gradient(315deg, rgba(${r},${g},${b},${0.24 * m}) 0%, transparent 48%)`,
-      };
-    default:
-      return null;
+/**
+ * Ensures any legacy/removed preset ID stored in DB/localStorage maps cleanly to a valid animated preset.
+ */
+export function sanitizeBackgroundValue(bg?: string | null, fallback = 'cosmos'): string {
+  if (!bg) return fallback;
+  if (bg === 'none' || isCustomBackgroundImage(bg)) return bg;
+  if (bg.startsWith('combo:')) {
+    const parsed = parseBackgroundLayers(bg);
+    return parsed.length > 0 ? serializeComboLayers(parsed) : fallback;
   }
+  return VALID_BG_IDS.has(bg.trim() as BackgroundLayerId) ? bg.trim() : fallback;
+}
+
+/**
+ * Preset visibility formula so built-in animated backgrounds remain crisp and alive
+ * even if a user has the dimming slider raised high (heavy dimming applies to uploaded photos).
+ */
+export function computePresetLayerOpacity(overlayOpacity: number): number {
+  const clamped = Math.max(0, Math.min(100, Number(overlayOpacity) || 0));
+  return Math.max(0.6, Math.min(1, 1 - clamped / 240));
 }
 
 export function isValidHex(hex?: string | null): boolean {
@@ -327,10 +470,10 @@ export function deriveAtmosphereVars(hex: string, mode: 'light' | 'dark' | 'fazo
   const { r, g, b } = hexToRgb(accent);
 
   if (mode === 'light') {
-    const bg = mixHex('#F7F8FC', accent, 0.06);
-    const surface = mixHex('#FFFFFF', accent, 0.025);
-    const surfaceSubtle = mixHex('#F1F4F9', accent, 0.06);
-    const sidebarBg = mixHex('#FFFFFF', accent, 0.045);
+    const bg = mixHex('#F4F7FC', accent, 0.05);
+    const surface = 'rgba(255, 255, 255, 0.88)';
+    const surfaceSubtle = 'rgba(241, 245, 249, 0.86)';
+    const sidebarBg = 'rgba(255, 255, 255, 0.84)';
     const border = mixHex('#E2E8F0', accent, 0.12);
     const borderStrong = mixHex('#CBD5E1', accent, 0.2);
     const popoverBg = mixHex('#FFFFFF', accent, 0.02);
@@ -342,51 +485,51 @@ export function deriveAtmosphereVars(hex: string, mode: 'light' | 'dark' | 'fazo
       border,
       borderStrong,
       popoverBg,
-      bgAurora: `radial-gradient(960px 540px at 8% 0%, rgba(${r}, ${g}, ${b}, 0.14), transparent 62%), radial-gradient(760px 460px at 94% 96%, rgba(${r}, ${g}, ${b}, 0.10), transparent 64%)`,
-      horizonCss: `radial-gradient(980px 520px at 14% 10%, rgba(${r}, ${g}, ${b}, 0.28), transparent 62%), radial-gradient(840px 480px at 86% 18%, rgba(251, 146, 60, 0.20), transparent 60%)`,
-      cosmosCss: `radial-gradient(900px 540px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.20), transparent 60%)`,
+      bgAurora: `radial-gradient(960px 540px at 8% 0%, rgba(${r}, ${g}, ${b}, 0.10), transparent 62%), radial-gradient(760px 460px at 94% 96%, rgba(${r}, ${g}, ${b}, 0.07), transparent 64%)`,
+      horizonCss: `radial-gradient(980px 520px at 14% 10%, rgba(${r}, ${g}, ${b}, 0.24), transparent 62%), radial-gradient(840px 480px at 86% 18%, rgba(251, 146, 60, 0.18), transparent 60%)`,
+      cosmosCss: `radial-gradient(900px 540px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.16), transparent 60%)`,
     };
   }
 
   if (mode === 'dark') {
     const bg = mixHex('#070B14', accent, 0.12);
-    const surfaceBase = mixHex('#0E1525', accent, 0.14);
-    const surfaceSubtleBase = mixHex('#161F33', accent, 0.16);
-    const sidebarBg = mixHex('#090E1A', accent, 0.16);
+    const surfRgb = hexToRgb(mixHex('#0E1525', accent, 0.14));
+    const subRgb = hexToRgb(mixHex('#161F33', accent, 0.16));
+    const sideRgb = hexToRgb(mixHex('#090E1A', accent, 0.16));
     const border = `rgba(${Math.round((r + 180) / 2)}, ${Math.round((g + 185) / 2)}, ${Math.round((b + 200) / 2)}, 0.18)`;
     const borderStrong = `rgba(${Math.round((r + 190) / 2)}, ${Math.round((g + 195) / 2)}, ${Math.round((b + 215) / 2)}, 0.30)`;
     const popoverBg = mixHex('#0F172A', accent, 0.18);
     return {
       bg,
-      surface: surfaceBase,
-      surfaceSubtle: surfaceSubtleBase,
-      sidebarBg,
+      surface: `rgba(${surfRgb.r}, ${surfRgb.g}, ${surfRgb.b}, 0.84)`,
+      surfaceSubtle: `rgba(${subRgb.r}, ${subRgb.g}, ${subRgb.b}, 0.80)`,
+      sidebarBg: `rgba(${sideRgb.r}, ${sideRgb.g}, ${sideRgb.b}, 0.86)`,
       border,
       borderStrong,
       popoverBg,
-      bgAurora: `radial-gradient(920px 540px at 12% 0%, rgba(${r}, ${g}, ${b}, 0.24), transparent 62%), radial-gradient(760px 500px at 90% 95%, rgba(${r}, ${g}, ${b}, 0.16), transparent 64%)`,
-      horizonCss: `radial-gradient(1040px 540px at 12% 8%, rgba(${r}, ${g}, ${b}, 0.42), transparent 62%), radial-gradient(840px 500px at 88% 16%, rgba(251, 146, 60, 0.24), transparent 60%)`,
-      cosmosCss: `radial-gradient(900px 560px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.32), transparent 62%)`,
+      bgAurora: `radial-gradient(920px 540px at 12% 0%, rgba(${r}, ${g}, ${b}, 0.22), transparent 62%), radial-gradient(760px 500px at 90% 95%, rgba(${r}, ${g}, ${b}, 0.14), transparent 64%)`,
+      horizonCss: `radial-gradient(1040px 540px at 12% 8%, rgba(${r}, ${g}, ${b}, 0.40), transparent 62%), radial-gradient(840px 500px at 88% 16%, rgba(251, 146, 60, 0.22), transparent 60%)`,
+      cosmosCss: `radial-gradient(900px 560px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.28), transparent 62%)`,
     };
   }
 
-  // Fazo (Cosmos) mode — richly tinted glassmorphic atmosphere driven directly by chosen accent
-  const bg = mixHex('#050816', accent, 0.16);
-  const surfRgb = hexToRgb(mixHex('#0E152E', accent, 0.20));
-  const subRgb = hexToRgb(mixHex('#162040', accent, 0.22));
-  const sideRgb = hexToRgb(mixHex('#090E22', accent, 0.22));
-  const popoverBg = mixHex('#0D142C', accent, 0.24);
+  // Fazo (Cosmos) mode — richly tinted glassmorphic atmosphere so animated backgrounds shine behind cards
+  const bg = mixHex('#040714', accent, 0.14);
+  const surfRgb = hexToRgb(mixHex('#0E152E', accent, 0.18));
+  const subRgb = hexToRgb(mixHex('#162040', accent, 0.20));
+  const sideRgb = hexToRgb(mixHex('#090E22', accent, 0.20));
+  const popoverBg = mixHex('#0D142C', accent, 0.22);
   return {
     bg,
-    surface: `rgba(${surfRgb.r}, ${surfRgb.g}, ${surfRgb.b}, 0.78)`,
-    surfaceSubtle: `rgba(${subRgb.r}, ${subRgb.g}, ${subRgb.b}, 0.72)`,
-    sidebarBg: `rgba(${sideRgb.r}, ${sideRgb.g}, ${sideRgb.b}, 0.88)`,
+    surface: `rgba(${surfRgb.r}, ${surfRgb.g}, ${surfRgb.b}, 0.72)`,
+    surfaceSubtle: `rgba(${subRgb.r}, ${subRgb.g}, ${subRgb.b}, 0.66)`,
+    sidebarBg: `rgba(${sideRgb.r}, ${sideRgb.g}, ${sideRgb.b}, 0.78)`,
     border: `rgba(${Math.round((r + 210) / 2)}, ${Math.round((g + 210) / 2)}, ${Math.round((b + 230) / 2)}, 0.18)`,
     borderStrong: `rgba(${Math.round((r + 225) / 2)}, ${Math.round((g + 225) / 2)}, ${Math.round((b + 240) / 2)}, 0.32)`,
     popoverBg,
-    bgAurora: `radial-gradient(960px 600px at 10% 0%, rgba(${r}, ${g}, ${b}, 0.32), transparent 62%), radial-gradient(780px 500px at 90% 8%, rgba(56, 189, 248, 0.12), transparent 60%)`,
-    horizonCss: `radial-gradient(1100px 560px at 10% 8%, rgba(${r}, ${g}, ${b}, 0.50), transparent 62%), radial-gradient(880px 500px at 88% 14%, rgba(251, 146, 60, 0.26), transparent 58%)`,
-    cosmosCss: `radial-gradient(940px 560px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.34), transparent 62%), radial-gradient(860px 540px at 52% 100%, rgba(56, 189, 248, 0.20), transparent 64%)`,
+    bgAurora: `radial-gradient(960px 600px at 10% 0%, rgba(${r}, ${g}, ${b}, 0.28), transparent 62%), radial-gradient(780px 500px at 90% 8%, rgba(56, 189, 248, 0.12), transparent 60%)`,
+    horizonCss: `radial-gradient(1100px 560px at 10% 8%, rgba(${r}, ${g}, ${b}, 0.46), transparent 62%), radial-gradient(880px 500px at 88% 14%, rgba(251, 146, 60, 0.24), transparent 58%)`,
+    cosmosCss: `radial-gradient(940px 560px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.30), transparent 62%), radial-gradient(860px 540px at 52% 100%, rgba(56, 189, 248, 0.18), transparent 64%)`,
   };
 }
 

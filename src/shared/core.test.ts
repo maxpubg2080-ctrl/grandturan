@@ -2,7 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAccountingNote, parseExpenseCommand, formatDealCard } from './parser';
 import { computeKpiMetrics, rankKpis, median } from './kpi';
-import { contrastTextFor, deriveAccentVars, isValidHex, resolveThemeMode } from './theme';
+import {
+  BACKGROUND_PRESETS,
+  computePresetLayerOpacity,
+  contrastTextFor,
+  deriveAccentVars,
+  isValidHex,
+  MAX_COMBO_LAYERS,
+  parseBackgroundLayers,
+  resolveThemeMode,
+  sanitizeBackgroundValue,
+  serializeComboLayers,
+} from './theme';
 import { fmtDate, fmtMoney, resolveLocale, translateFromDicts } from './i18n-core';
 import { scopeSql, personalChatScope, isChatOwnedByUser, normalizePhoneLast9, canAccessRoute } from './scope';
 import { adjacentStage, summarizePipeline } from './pipeline';
@@ -330,5 +341,33 @@ test('parser handles dan/ga sotildi, comma/dot foyda, unknown profile nick, one-
   assert.equal(expUsd.summa, 50);
   assert.equal(expUsd.valyuta, 'USD');
   assert.equal(expUsd.izoh, 'reklama');
+});
+
+test('background catalog has exact 25 presets, zero removed promo names, max-3 combo cap, and vivid opacity floor', () => {
+  assert.equal(BACKGROUND_PRESETS.length, 25);
+  assert.equal(MAX_COMBO_LAYERS, 3);
+  const ids = new Set(BACKGROUND_PRESETS.map((p) => p.id));
+  for (const kept of ['none', 'cosmos', 'horizon', 'routes', 'grid']) {
+    assert.equal(ids.has(kept as any), true, `Missing kept preset ${kept}`);
+  }
+  for (const removed of ['samarkand', 'silkroad', 'ocean', 'emerald', 'royal', 'matrix', 'nebula', 'marble', 'prism']) {
+    assert.equal(ids.has(removed as any), false, `Removed preset should not exist: ${removed}`);
+  }
+
+  // Max 3 combo layers enforced in both parser and serializer
+  assert.deepEqual(parseBackgroundLayers('combo:cosmos+horizon+routes+snow'), ['cosmos', 'horizon', 'routes']);
+  assert.equal(serializeComboLayers(['cosmos', 'horizon', 'routes', 'snow', 'rain']), 'combo:cosmos+horizon+routes');
+  assert.equal(serializeComboLayers(['snow']), 'snow');
+  assert.equal(serializeComboLayers([]), 'none');
+
+  // Legacy removed presets sanitize cleanly to cosmos
+  assert.equal(sanitizeBackgroundValue('samarkand'), 'cosmos');
+  assert.equal(sanitizeBackgroundValue('marble'), 'cosmos');
+  assert.equal(sanitizeBackgroundValue('combo:samarkand+spring+rain'), 'combo:spring+rain');
+  assert.equal(sanitizeBackgroundValue('spring'), 'spring');
+
+  // Even at 90% slider value, animated presets stay >= 0.60 opacity (vivid and alive)
+  assert.ok(computePresetLayerOpacity(90) >= 0.6);
+  assert.ok(computePresetLayerOpacity(20) > 0.88);
 });
 

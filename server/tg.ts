@@ -694,6 +694,17 @@ export function startBotDailyScheduler(): void {
   }, 60_000);
 }
 
+let activePollCancel: (() => void) | null = null;
+
+export function restartBotPolling(): void {
+  if (activePollCancel) {
+    activePollCancel();
+    activePollCancel = null;
+  }
+  botPollingStarted = false;
+  startBotPolling();
+}
+
 export function startBotPolling(): void {
   if (botPollingStarted) return;
   if (process.env.TG_USE_WEBHOOK === '1') return;
@@ -703,6 +714,9 @@ export function startBotPolling(): void {
 
   let offset = 0;
   let active = true;
+  activePollCancel = () => {
+    active = false;
+  };
 
   // Automatically wire Telegram left-side Web App CRM hook + command list + daily reminders
   void syncBotMenuAndCommands(token).catch(() => undefined);
@@ -725,6 +739,7 @@ export function startBotPolling(): void {
           timeout: 25,
           allowed_updates: ['message', 'callback_query'],
         });
+        if (!active) break;
         if (!res || res.ok === false) {
           // Avoid tight spin if another instance is polling (409) or token invalid (401)
           if (res?.error_code === 401 || res?.error_code === 409) {

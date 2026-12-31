@@ -1,19 +1,21 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Dict, Locale, normalizeLocale, resolveLocale, translateFromDicts } from '../shared/i18n-core';
 import {
+  computePresetLayerOpacity,
   deriveAccentVars,
   deriveAtmosphereVars,
-  getBackgroundCssLayer,
   isCustomBackgroundImage,
   parseBackgroundLayers,
   resolveThemeMode,
+  sanitizeBackgroundValue,
   ThemeMode,
 } from '../shared/theme';
 import { Role } from '../shared/scope';
 import { StarfieldLayer } from '../components/StarfieldLayer';
 import { AuroraLayer } from '../components/AuroraLayer';
 import { FlightRoutesLayer } from '../components/FlightRoutesLayer';
-import { SamarkandLayer } from '../components/SamarkandLayer';
+import { AmbientCanvasLayer, CANVAS_LAYER_IDS } from '../components/AmbientCanvasLayer';
+import { AmbientCssLayer } from '../components/AmbientCssLayer';
 
 export interface UserProfile {
   id: number;
@@ -111,8 +113,8 @@ interface AppContextValue {
 const DEFAULT_DESIGN: DesignConfig = {
   mode: 'fazo',
   accent: '#0146D1',
-  background: 'horizon',
-  overlayOpacity: 38,
+  background: 'cosmos',
+  overlayOpacity: 20,
   blur: 0,
   density: 'comfortable',
   radius: 14,
@@ -157,13 +159,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ...DEFAULT_DESIGN,
     mode: (localStorage.getItem('gt_theme_mode') as ThemeMode) || 'fazo',
     accent: localStorage.getItem('gt_accent') || '#0146D1',
-    background: (() => {
-      const saved = localStorage.getItem('gt_background');
-      if (!saved || saved === 'samarkand' || saved === 'silkroad') return 'horizon';
-      return saved;
-    })(),
-    overlayOpacity: Number(localStorage.getItem('gt_overlay_opacity') || 38),
-    blur: Number(localStorage.getItem('gt_bg_blur') || 0),
+    background: sanitizeBackgroundValue(localStorage.getItem('gt_background'), 'cosmos'),
+    overlayOpacity: Number(localStorage.getItem('gt_overlay_opacity') ?? 20),
+    blur: Number(localStorage.getItem('gt_bg_blur') ?? 0),
   }));
   const [systemDark, setSystemDark] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
@@ -276,13 +274,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
         const nextMode = (u.mavzu || f?.mavzu || localStorage.getItem('gt_theme_mode') || 'fazo') as ThemeMode;
         const nextAccent = u.rang || f?.rang || localStorage.getItem('gt_accent') || '#0146D1';
-        const rawBg = u.fon || f?.fon || localStorage.getItem('gt_background') || 'horizon';
-        const nextBg = rawBg === 'samarkand' || rawBg === 'silkroad' ? 'horizon' : rawBg;
+        const rawBg = u.fon || f?.fon || localStorage.getItem('gt_background') || 'cosmos';
+        const nextBg = sanitizeBackgroundValue(rawBg, 'cosmos');
         setDesign({
           mode: ['light', 'dark', 'fazo', 'auto'].includes(nextMode) ? nextMode : 'fazo',
           accent: nextAccent,
           background: nextBg,
-          overlayOpacity: Number(f?.fon_shaffoflik ?? (nextMode === 'fazo' ? 38 : nextMode === 'dark' ? 46 : 34)),
+          overlayOpacity: Number(f?.fon_shaffoflik ?? 20),
           blur: Number(f?.fon_blur ?? 0),
           density: f?.zichlik === 'compact' ? 'compact' : 'comfortable',
           radius: f?.radius === 6 ? 6 : 14,
@@ -447,11 +445,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [authHeaders]
   );
 
-  // Strictly decoupled independent background layer stack (single preset OR combo:id1+id2)
+  // Strictly decoupled independent background layer stack (single preset OR combo up to 3 layers)
   const atmoPreview = deriveAtmosphereVars(design.accent, resolvedTheme);
   const isCustomImageBg = isCustomBackgroundImage(design.background);
   const activeBgLayers = isCustomImageBg ? [] : parseBackgroundLayers(design.background);
-  const layerOpacity = Math.max(0.18, 1 - design.overlayOpacity / 120);
+  const layerOpacity = computePresetLayerOpacity(design.overlayOpacity);
 
   return (
     <AppContext.Provider
@@ -487,25 +485,34 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     >
       <div className="relative min-h-screen w-full overflow-x-hidden">
         {!isCustomImageBg && activeBgLayers.length > 0 && (
-          <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden" style={{ opacity: layerOpacity }}>
+          <div
+            aria-hidden="true"
+            data-bg-active={activeBgLayers.join('+')}
+            className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
+            style={{ opacity: layerOpacity }}
+          >
             {activeBgLayers.map((layerId) => {
-              if (layerId === 'cosmos') return <StarfieldLayer key={layerId} />;
+              if (layerId === 'cosmos') return <StarfieldLayer key={layerId} theme={resolvedTheme} />;
               if (layerId === 'horizon') return <AuroraLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
               if (layerId === 'routes') return <FlightRoutesLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
-              if (layerId === 'samarkand') return <SamarkandLayer key={layerId} theme={resolvedTheme} />;
-              const css = getBackgroundCssLayer(layerId, design.accent, resolvedTheme);
-              if (!css) return null;
-              return (
-                <div
-                  key={layerId}
-                  className="pointer-events-none fixed inset-0 z-0 transition-all duration-300"
-                  style={{
-                    backgroundImage: css.backgroundImage,
-                    backgroundSize: css.backgroundSize || 'cover',
-                    filter: design.blur > 0 ? `blur(${Math.min(design.blur, 8)}px)` : undefined,
-                  }}
-                />
-              );
+              if (layerId === 'storm' || layerId === 'summer' || layerId === 'frost') {
+                return (
+                  <React.Fragment key={layerId}>
+                    <AmbientCssLayer id={layerId} accent={design.accent} theme={resolvedTheme} blur={design.blur} />
+                    <AmbientCanvasLayer mode={layerId} theme={resolvedTheme} />
+                  </React.Fragment>
+                );
+              }
+              if (CANVAS_LAYER_IDS.has(layerId)) {
+                return (
+                  <AmbientCanvasLayer
+                    key={layerId}
+                    mode={layerId as Parameters<typeof AmbientCanvasLayer>[0]['mode']}
+                    theme={resolvedTheme}
+                  />
+                );
+              }
+              return <AmbientCssLayer key={layerId} id={layerId} accent={design.accent} theme={resolvedTheme} blur={design.blur} />;
             })}
           </div>
         )}

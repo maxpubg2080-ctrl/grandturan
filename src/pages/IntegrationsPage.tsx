@@ -66,6 +66,10 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
     twoFaActive: boolean;
     twoFaHasBot: boolean;
     twoFaHasSms: boolean;
+    firmBotConfigured?: boolean;
+    firmBotMasked?: string;
+    firmBotUsername?: string;
+    canEditBotToken?: boolean;
     instagramConnected: boolean;
     instagramAccount: string;
     whatsappConnected: boolean;
@@ -92,6 +96,10 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
     twoFaActive: false,
     twoFaHasBot: false,
     twoFaHasSms: false,
+    firmBotConfigured: false,
+    firmBotMasked: '',
+    firmBotUsername: '',
+    canEditBotToken: false,
     instagramConnected: false,
     instagramAccount: '',
     whatsappConnected: false,
@@ -150,6 +158,10 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
   const [botSyncing, setBotSyncing] = useState(false);
   const [broadcastText, setBroadcastText] = useState('');
   const [broadcasting, setBroadcasting] = useState(false);
+
+  // Telegram Bot Token quick-connect state
+  const [botTokenInput, setBotTokenInput] = useState('');
+  const [botTokenBusy, setBotTokenBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -615,6 +627,45 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
     }
   };
 
+  const handleSaveBotToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const tok = botTokenInput.trim();
+    if (!tok) return;
+    setBotTokenBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; firmBotUsername?: string }>('/api/integrations/bot-token', {
+        method: 'POST',
+        body: JSON.stringify({ token: tok }),
+      });
+      setBotTokenInput('');
+      showToast(res.firmBotUsername ? `Bot ulandi: @${res.firmBotUsername}` : t('integ.bot_token_saved'));
+      await load();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      showToast(
+        msg === 'INVALID_BOT_TOKEN_FORMAT' || msg === 'INVALID_BOT_TOKEN'
+          ? t('integ.bot_token_invalid')
+          : t('errors.server')
+      );
+    } finally {
+      setBotTokenBusy(false);
+    }
+  };
+
+  const handleRemoveBotToken = async () => {
+    if (!window.confirm(t('integ.bot_token_confirm_remove'))) return;
+    setBotTokenBusy(true);
+    try {
+      await apiFetch('/api/integrations/bot-token', { method: 'DELETE' });
+      showToast(t('common.saved'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setBotTokenBusy(false);
+    }
+  };
+
   const widgetFirmId = data.myFirmaId || user?.firma_id || 1;
   const widgetEndpoint = `${window.location.origin}/api/public/widget/${widgetFirmId}`;
   const widgetSnippet = `<!-- GrandTuran CRM Chat Widget -->
@@ -838,6 +889,67 @@ export function IntegrationsPage({ onNavigate }: { onNavigate: (path: string) =>
           </form>
         </div>
       </div>
+
+      {/* Telegram Bot Token — Quick Connect (owner & boss) */}
+      {(data.canEditBotToken || isOwner || user?.rol === 'boshliq') && (
+        <div className="gt-card p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+              <Bot size={14} className="text-[var(--accent)]" /> {t('integ.bot_token_title')}
+            </div>
+            <Badge ok={Boolean(data.firmBotConfigured)} />
+          </div>
+          <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+            {t('integ.bot_token_desc')}
+          </p>
+          {data.firmBotConfigured && (
+            <div className="flex flex-wrap items-center gap-3 text-xs px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)]">
+              <CheckCircle2 size={14} className="text-[var(--success)] shrink-0" />
+              <span className="font-mono-num text-[var(--text)]">{data.firmBotMasked || '••••••'}</span>
+              {data.firmBotUsername && (
+                <a
+                  href={`https://t.me/${data.firmBotUsername}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[var(--accent)] font-semibold hover:underline"
+                >
+                  @{data.firmBotUsername}
+                </a>
+              )}
+            </div>
+          )}
+          <form onSubmit={handleSaveBotToken} className="flex flex-wrap items-center gap-2">
+            <input
+              type="password"
+              value={botTokenInput}
+              onChange={(e) => setBotTokenInput(e.target.value)}
+              placeholder={t('integ.bot_token_placeholder')}
+              aria-label={t('integ.bot_token_title')}
+              className="gt-input flex-1 min-w-[240px] px-3 py-2 text-xs font-mono-num"
+              autoComplete="off"
+            />
+            <button
+              type="submit"
+              disabled={botTokenBusy || !botTokenInput.trim()}
+              className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs cursor-pointer disabled:opacity-60"
+            >
+              {botTokenBusy ? <Loader2 size={13} className="animate-spin" /> : <Bot size={13} />}
+              <span>{t('integ.bot_token_save')}</span>
+            </button>
+            {data.firmBotConfigured && (
+              <button
+                type="button"
+                disabled={botTokenBusy}
+                onClick={handleRemoveBotToken}
+                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs text-[var(--danger)] cursor-pointer"
+              >
+                <Trash2 size={13} />
+                <span>{t('mail.disconnect')}</span>
+              </button>
+            )}
+          </form>
+        </div>
+      )}
 
       {/* Quick Inline WhatsApp Card (Telegram-style 1-step phone connect) */}
       <div className="gt-card p-6 space-y-4">
