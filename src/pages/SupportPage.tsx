@@ -1,5 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Headphones, ImagePlus, Loader2, Mic, Plus, RotateCcw, Search, Send, Square, X } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Film,
+  Headphones,
+  Loader2,
+  Mic,
+  Paperclip,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Send,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useApp } from '../lib/context';
 import { EmptyState, Modal, SegmentedTabs } from '../components/UI';
 import { fmtDateTime } from '../shared/i18n-core';
@@ -18,6 +34,7 @@ interface SupportThread {
   user_name?: string;
   user_login?: string;
   user_role?: string;
+  user_avatar?: string;
   firma_nom?: string;
 }
 
@@ -27,21 +44,30 @@ interface SupportMessage {
   sender_id: number;
   sender_role: string;
   sender_name?: string;
+  sender_avatar?: string;
   text: string;
   media_url?: string;
   media_type?: string;
   media_name?: string;
+  edited_at?: string;
   created_at: string;
 }
 
 interface PendingMedia {
   url: string;
-  type: 'image' | 'audio';
+  type: 'image' | 'video' | 'audio' | 'voice';
   name: string;
 }
 
+function normalizeMediaType(raw?: string): 'image' | 'video' | 'audio' | 'voice' {
+  if (raw === 'video') return 'video';
+  if (raw === 'audio') return 'audio';
+  if (raw === 'voice') return 'voice';
+  return 'image';
+}
+
 export function SupportPage() {
-  const { t, user, locale, apiFetch, showToast } = useApp();
+  const { t, user, locale, apiFetch, authHeaders, showToast } = useApp();
   const isOwner = user?.rol === 'ega';
 
   const [threads, setThreads] = useState<SupportThread[]>([]);
@@ -58,6 +84,13 @@ export function SupportPage() {
   const [pendingMedia, setPendingMedia] = useState<PendingMedia | null>(null);
   const [recording, setRecording] = useState(false);
   const [recordSecs, setRecordSecs] = useState(0);
+
+  // Edit / Delete state (no window.confirm)
+  const [editingMsgId, setEditingMsgId] = useState<number | null>(null);
+  const [editingText, setEditingText] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<number | null>(null);
+  const [confirmDeleteThreadId, setConfirmDeleteThreadId] = useState<number | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [newSubject, setNewSubject] = useState('');
@@ -122,7 +155,9 @@ export function SupportPage() {
         setMessages(data.messages);
         setThreads((prev) =>
           prev.map((row) =>
-            row.id === id ? { ...row, unread_owner: isOwner ? 0 : row.unread_owner, unread_user: isOwner ? row.unread_user : 0 } : row
+            row.id === id
+              ? { ...row, unread_owner: isOwner ? 0 : row.unread_owner, unread_user: isOwner ? row.unread_user : 0 }
+              : row
           )
         );
       } catch {
@@ -145,22 +180,29 @@ export function SupportPage() {
       setMessages([]);
     }
     setPendingMedia(null);
+    setEditingMsgId(null);
+    setConfirmDeleteMsgId(null);
+    setConfirmDeleteThreadId(null);
   }, [selectedId, loadMessages]);
 
   // Gentle live refresh while Support page is open
   useEffect(() => {
     const timer = window.setInterval(() => {
       loadThreads({ keepSelection: true });
-      if (selectedId) loadMessages(selectedId);
+      if (selectedId && editingMsgId === null) loadMessages(selectedId);
     }, 12000);
     return () => window.clearInterval(timer);
-  }, [loadThreads, loadMessages, selectedId]);
+  }, [loadThreads, loadMessages, selectedId, editingMsgId]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages.length]);
 
   const uploadMediaFile = async (file: File) => {
+    if (file.size > 40 * 1024 * 1024) {
+      showToast(t('support.file_too_large'));
+      return;
+    }
     setUploading(true);
     try {
       const fd = new FormData();
@@ -168,31 +210,36 @@ export function SupportPage() {
       const res = await fetch('/api/support/upload', {
         method: 'POST',
         body: fd,
-        credentials: 'same-origin',
+        credentials: 'include',
+        headers: authHeaders(),
       });
       const data = (await res.json().catch(() => ({}))) as {
         url?: string;
-        type?: 'image' | 'audio';
+        type?: string;
         name?: string;
+        media_url?: string;
+        media_type?: string;
+        media_name?: string;
         error?: string;
       };
-      if (!res.ok || !data.url) {
+      const resolvedUrl = data.url || data.media_url;
+      const resolvedType = normalizeMediaType(data.type || data.media_type);
+      const resolvedName = data.name || data.media_name || file.name;
+      if (!res.ok || !resolvedUrl) {
         throw new Error(data.error || 'UPLOAD_FAILED');
       }
       setPendingMedia({
-        url: data.url,
-        type: data.type === 'audio' ? 'audio' : 'image',
-        name: data.name || file.name,
+        url: resolvedUrl,
+        type: resolvedType,
+        name: resolvedName,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       showToast(
         msg === 'INVALID_FILE_TYPE'
-          ? locale === 'ru'
-            ? 'Только фото или аудио'
-            : locale === 'en'
-            ? 'Images or audio only'
-            : 'Faqat rasm yoki ovozli xabar yuklash mumkin'
+          ? t('support.invalid_file_type')
+          : msg === 'LIMIT_FILE_SIZE' || msg === 'FILE_TOO_LARGE'
+          ? t('support.file_too_large')
           : t('errors.server')
       );
     } finally {
@@ -204,11 +251,11 @@ export function SupportPage() {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    uploadMediaFile(file);
+    void uploadMediaFile(file);
   };
 
   const startRecording = async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       showToast(
         locale === 'ru'
           ? 'Браузер не поддерживает запись голоса'
@@ -220,8 +267,10 @@ export function SupportPage() {
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      const preferred = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find((m) =>
+        MediaRecorder.isTypeSupported(m)
+      );
+      const recorder = preferred ? new MediaRecorder(stream, { mimeType: preferred }) : new MediaRecorder(stream);
       audioChunksRef.current = [];
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
@@ -231,10 +280,11 @@ export function SupportPage() {
         setRecording(false);
         setRecordSecs(0);
         stream.getTracks().forEach((tr) => tr.stop());
-        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        const mime = recorder.mimeType || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: mime });
         if (blob.size < 200) return;
-        const ext = (recorder.mimeType || '').includes('ogg') ? 'ogg' : 'webm';
-        const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: blob.type });
+        const ext = mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : 'webm';
+        const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: mime });
         await uploadMediaFile(file);
       };
       mediaRecorderRef.current = recorder;
@@ -315,6 +365,59 @@ export function SupportPage() {
     }
   };
 
+  const handleStartEdit = (msg: SupportMessage) => {
+    setConfirmDeleteMsgId(null);
+    setEditingMsgId(msg.id);
+    setEditingText(msg.text || '');
+  };
+
+  const handleSaveEdit = async (msgId: number) => {
+    const trimmed = editingText.trim();
+    if (!trimmed) return;
+    setSavingEdit(true);
+    try {
+      await apiFetch(`/api/support/messages/${msgId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ text: trimmed }),
+      });
+      setEditingMsgId(null);
+      setEditingText('');
+      showToast(t('support.msg_edited'));
+      if (selectedId) await loadMessages(selectedId);
+      loadThreads({ keepSelection: true });
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteMessage = async (msgId: number) => {
+    try {
+      await apiFetch(`/api/support/messages/${msgId}`, { method: 'DELETE' });
+      setConfirmDeleteMsgId(null);
+      showToast(t('support.msg_deleted'));
+      if (selectedId) await loadMessages(selectedId);
+      loadThreads({ keepSelection: true });
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
+  const handleDeleteThread = async (threadId: number) => {
+    try {
+      await apiFetch(`/api/support/threads/${threadId}`, { method: 'DELETE' });
+      setConfirmDeleteThreadId(null);
+      showToast(t('support.thread_deleted'));
+      setSelectedId(null);
+      setActiveThread(null);
+      setMessages([]);
+      await loadThreads({ keepSelection: false });
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
   const handleToggleStatus = async (status: 'open' | 'resolved') => {
     if (!activeThread) return;
     try {
@@ -330,12 +433,25 @@ export function SupportPage() {
     }
   };
 
-  const imgLabel = locale === 'ru' ? 'Фото' : locale === 'en' ? 'Image' : 'Rasm';
+  const renderAvatar = (url?: string, name?: string, sizeCls = 'w-7 h-7 text-[10px]') => (
+    <div
+      className={`${sizeCls} rounded-full overflow-hidden bg-[var(--accent)] text-[var(--accent-contrast)] font-bold flex items-center justify-center shrink-0 ring-1 ring-[var(--border)]`}
+    >
+      {url ? (
+        <img src={url} alt={name || 'User'} className="w-full h-full object-cover" />
+      ) : (
+        (name || 'U').slice(0, 1).toUpperCase()
+      )}
+    </div>
+  );
+
+  const attachLabel = t('support.attach_media');
   const voiceLabel = locale === 'ru' ? 'Голосовое' : locale === 'en' ? 'Voice' : 'Ovozli xabar';
+  const imgLabel = locale === 'ru' ? 'Фото' : locale === 'en' ? 'Image' : 'Rasm';
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <div className="space-y-3 sm:space-y-4">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2 text-sm font-bold text-[var(--text)]">
             <Headphones size={17} className="text-[var(--accent)]" />
@@ -364,7 +480,7 @@ export function SupportPage() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t('common.search')}
               aria-label={t('common.search')}
-              className="gt-input pl-8 pr-3 py-1.5 text-xs w-40 sm:w-48"
+              className="gt-input pl-8 pr-3 py-1.5 text-xs w-36 sm:w-48"
             />
           </div>
           {!isOwner && (
@@ -386,47 +502,53 @@ export function SupportPage() {
           onAction={!isOwner ? () => setModalOpen(true) : undefined}
         />
       ) : (
-        <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[540px]">
-          {/* Left pane: thread list */}
-          <div className="border-r border-[var(--border)] flex flex-col max-h-[620px] overflow-y-auto">
+        <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 md:min-h-[540px]">
+          {/* Left pane: thread list (compact on mobile so no giant blank gap) */}
+          <div className="border-b md:border-b-0 md:border-r border-[var(--border)] flex flex-col max-h-[210px] md:max-h-[620px] overflow-y-auto">
             {loading && threads.length === 0 ? (
-              <div className="p-6 text-xs text-[var(--text-muted)] text-center">{t('common.loading')}</div>
+              <div className="p-4 text-xs text-[var(--text-muted)] text-center">{t('common.loading')}</div>
             ) : (
               threads.map((th) => {
                 const active = th.id === selectedId;
                 const unread = isOwner ? th.unread_owner : th.unread_user;
+                const authorLabel = th.user_name || th.user_login || 'User';
                 return (
                   <button
                     key={th.id}
                     type="button"
                     onClick={() => setSelectedId(th.id)}
-                    className={`w-full text-left px-4 py-3 border-b border-[var(--border)] transition-colors cursor-pointer ${
+                    className={`w-full text-left px-3.5 py-2.5 sm:px-4 sm:py-3 border-b border-[var(--border)] last:border-b-0 transition-colors cursor-pointer ${
                       active ? 'bg-[var(--accent-weak)]' : 'hover:bg-[var(--surface-subtle)]'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="font-semibold text-sm text-[var(--text)] truncate">{th.subject}</span>
-                      {unread > 0 && (
-                        <span className="font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--danger)] text-white leading-none shrink-0">
-                          {unread}
-                        </span>
-                      )}
-                    </div>
-                    {isOwner && (
-                      <div className="mt-0.5 text-[11px] text-[var(--accent)] font-medium truncate">
-                        {th.user_name || th.user_login}
-                        {th.firma_nom ? ` · ${th.firma_nom}` : ''}
+                    <div className="flex items-start gap-2.5">
+                      {renderAvatar(th.user_avatar, authorLabel, 'w-8 h-8 text-[11px]')}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-semibold text-sm text-[var(--text)] truncate">{th.subject}</span>
+                          {unread > 0 && (
+                            <span className="font-mono-num text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-[var(--danger)] text-white leading-none shrink-0">
+                              {unread}
+                            </span>
+                          )}
+                        </div>
+                        {isOwner && (
+                          <div className="mt-0.5 text-[11px] text-[var(--accent)] font-medium truncate">
+                            {authorLabel}
+                            {th.firma_nom ? ` · ${th.firma_nom}` : ''}
+                          </div>
+                        )}
+                        <div className="mt-0.5 flex items-center justify-between gap-2">
+                          <span className="text-xs text-[var(--text-muted)] truncate">{th.last_message}</span>
+                          <span
+                            className={`text-[10px] font-semibold shrink-0 ${
+                              th.status === 'resolved' ? 'text-[var(--success)]' : 'text-[var(--warning)]'
+                            }`}
+                          >
+                            {th.status === 'resolved' ? t('support.status_resolved') : t('support.status_open')}
+                          </span>
+                        </div>
                       </div>
-                    )}
-                    <div className="mt-1 flex items-center justify-between gap-2">
-                      <span className="text-xs text-[var(--text-muted)] truncate">{th.last_message}</span>
-                      <span
-                        className={`text-[10px] font-semibold shrink-0 ${
-                          th.status === 'resolved' ? 'text-[var(--success)]' : 'text-[var(--warning)]'
-                        }`}
-                      >
-                        {th.status === 'resolved' ? t('support.status_resolved') : t('support.status_open')}
-                      </span>
                     </div>
                   </button>
                 );
@@ -435,30 +557,33 @@ export function SupportPage() {
           </div>
 
           {/* Right pane: messages */}
-          <div className="md:col-span-2 flex flex-col">
+          <div className="md:col-span-2 flex flex-col min-h-0">
             {!activeThread ? (
-              <div className="flex-1 flex items-center justify-center text-sm text-[var(--text-muted)]">
+              <div className="flex-1 min-h-[240px] flex items-center justify-center text-sm text-[var(--text-muted)]">
                 {t('support.select_thread')}
               </div>
             ) : (
               <>
-                <div className="px-5 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[var(--text)] truncate">{activeThread.subject}</div>
-                    <div className="text-xs text-[var(--text-muted)] truncate">
-                      {isOwner
-                        ? `${activeThread.user_name || activeThread.user_login} (${t(`role.${activeThread.user_role || 'xodim'}`)}) ${
-                            activeThread.firma_nom ? `· ${activeThread.firma_nom}` : ''
-                          }`
-                        : t('support.owner_label')}
+                <div className="px-4 sm:px-5 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {renderAvatar(activeThread.user_avatar, activeThread.user_name || activeThread.user_login)}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[var(--text)] truncate">{activeThread.subject}</div>
+                      <div className="text-xs text-[var(--text-muted)] truncate">
+                        {isOwner
+                          ? `${activeThread.user_name || activeThread.user_login} (${t(`role.${activeThread.user_role || 'xodim'}`)}) ${
+                              activeThread.firma_nom ? `· ${activeThread.firma_nom}` : ''
+                            }`
+                          : t('support.owner_label')}
+                      </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {activeThread.status === 'open' ? (
                       <button
                         type="button"
                         onClick={() => handleToggleStatus('resolved')}
-                        className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
+                        className="gt-btn-secondary inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs cursor-pointer"
                       >
                         <CheckCircle2 size={14} className="text-[var(--success)]" /> {t('support.resolve')}
                       </button>
@@ -466,47 +591,187 @@ export function SupportPage() {
                       <button
                         type="button"
                         onClick={() => handleToggleStatus('open')}
-                        className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
+                        className="gt-btn-secondary inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs cursor-pointer"
                       >
                         <RotateCcw size={14} /> {t('support.reopen')}
                       </button>
                     )}
+
+                    {(isOwner || Number(activeThread.user_id) === Number(user?.id)) &&
+                      (confirmDeleteThreadId === activeThread.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteThread(activeThread.id)}
+                            className="px-2.5 py-1.5 text-[11px] font-semibold rounded-[var(--radius-sm)] bg-[var(--danger)] text-white cursor-pointer"
+                          >
+                            {t('common.delete')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteThreadId(null)}
+                            className="gt-btn-secondary p-1.5 cursor-pointer"
+                            aria-label={t('common.cancel')}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteThreadId(activeThread.id)}
+                          title={t('support.delete_thread')}
+                          aria-label={t('support.delete_thread')}
+                          className="gt-btn-secondary p-1.5 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      ))}
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[420px]">
+                <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-3 max-h-[380px] sm:max-h-[430px]">
                   {messages.map((m) => {
                     const isMine = Number(m.sender_id) === Number(user?.id);
                     const isFromOwner = m.sender_role === 'ega';
+                    const isAudio = m.media_type === 'audio' || m.media_type === 'voice';
+                    const isVideo = m.media_type === 'video';
+                    const isImage = m.media_type === 'image';
+                    const canEdit = isMine && Boolean(m.text);
+                    const canDelete = isMine || isOwner;
+                    const isEditing = editingMsgId === m.id;
+                    const senderLabel = isFromOwner
+                      ? t('support.owner_label')
+                      : m.sender_name || t(`role.${m.sender_role}`);
+
                     return (
-                      <div key={m.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
-                        <div className="text-[10px] font-medium text-[var(--text-muted)] mb-1 px-0.5">
-                          {isFromOwner ? t('support.owner_label') : m.sender_name || t(`role.${m.sender_role}`)}
-                        </div>
-                        <div
-                          className={`max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm space-y-2 ${
-                            isMine
-                              ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                              : 'bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)]'
-                          }`}
-                        >
-                          {m.media_url && m.media_type === 'image' && (
-                            <a href={m.media_url} target="_blank" rel="noreferrer" className="block">
-                              <img
+                      <div key={m.id} className={`group flex items-end gap-2 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
+                        {renderAvatar(m.sender_avatar || (isMine ? user?.avatar_url : ''), senderLabel, 'w-7 h-7 text-[10px] mb-5')}
+                        <div className={`flex flex-col max-w-[82%] min-w-0 ${isMine ? 'items-end' : 'items-start'}`}>
+                          <div className="text-[10px] font-medium text-[var(--text-muted)] mb-1 px-0.5">
+                            {senderLabel}
+                          </div>
+
+                          <div
+                            className={`px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm space-y-2 ${
+                              isMine
+                                ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                                : 'bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)]'
+                            }`}
+                          >
+                            {m.media_url && isImage && (
+                              <a href={m.media_url} target="_blank" rel="noreferrer" className="block">
+                                <img
+                                  src={m.media_url}
+                                  alt={m.media_name || imgLabel}
+                                  className="max-h-64 rounded-[var(--radius-sm)] object-contain"
+                                />
+                              </a>
+                            )}
+                            {m.media_url && isVideo && (
+                              <video
+                                controls
+                                playsInline
+                                preload="metadata"
                                 src={m.media_url}
-                                alt={m.media_name || imgLabel}
-                                className="max-h-64 rounded-[var(--radius-sm)] object-contain"
+                                className="max-h-72 max-w-full rounded-[var(--radius-sm)] bg-black"
                               />
-                            </a>
-                          )}
-                          {m.media_url && m.media_type === 'audio' && (
-                            <audio controls src={m.media_url} className="w-56 sm:w-64 h-9" />
-                          )}
-                          {m.text && <div className="whitespace-pre-wrap">{m.text}</div>}
+                            )}
+                            {m.media_url && isAudio && (
+                              <audio controls preload="metadata" src={m.media_url} className="w-56 sm:w-64 h-9 max-w-full" />
+                            )}
+
+                            {isEditing ? (
+                              <div className="space-y-2 min-w-[200px]">
+                                <input
+                                  type="text"
+                                  value={editingText}
+                                  onChange={(e) => setEditingText(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && !e.shiftKey) {
+                                      e.preventDefault();
+                                      void handleSaveEdit(m.id);
+                                    } else if (e.key === 'Escape') {
+                                      setEditingMsgId(null);
+                                    }
+                                  }}
+                                  autoFocus
+                                  className="w-full px-2.5 py-1.5 rounded-[6px] text-xs bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] focus:outline-none"
+                                />
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    disabled={savingEdit || !editingText.trim()}
+                                    onClick={() => handleSaveEdit(m.id)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded-[5px] bg-emerald-600 text-white cursor-pointer disabled:opacity-50"
+                                  >
+                                    <Check size={12} /> {t('common.save')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setEditingMsgId(null)}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-[5px] bg-black/25 text-white cursor-pointer"
+                                  >
+                                    <X size={12} /> {t('common.cancel')}
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              m.text && <div className="whitespace-pre-wrap break-words">{m.text}</div>
+                            )}
+                          </div>
+
+                          <div className={`mt-1 flex items-center gap-2 text-[10px] text-[var(--text-muted)] ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
+                            <span className="font-mono-num">
+                              {fmtDateTime(m.created_at)}
+                              {m.edited_at ? ` · ${t('support.edited_tag')}` : ''}
+                            </span>
+                            {(canEdit || canDelete) && !isEditing && (
+                              <span className="inline-flex items-center gap-1 opacity-75 group-hover:opacity-100 transition-opacity">
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartEdit(m)}
+                                    title={t('support.edit_msg')}
+                                    aria-label={t('support.edit_msg')}
+                                    className="p-0.5 hover:text-[var(--accent)] cursor-pointer"
+                                  >
+                                    <Pencil size={11} />
+                                  </button>
+                                )}
+                                {canDelete &&
+                                  (confirmDeleteMsgId === m.id ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteMessage(m.id)}
+                                        className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-white font-semibold cursor-pointer"
+                                      >
+                                        {t('common.delete')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmDeleteMsgId(null)}
+                                        className="p-0.5 hover:text-[var(--text)] cursor-pointer"
+                                      >
+                                        <X size={11} />
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeleteMsgId(m.id)}
+                                      title={t('support.delete_msg')}
+                                      aria-label={t('support.delete_msg')}
+                                      className="p-0.5 hover:text-[var(--danger)] cursor-pointer"
+                                    >
+                                      <Trash2 size={11} />
+                                    </button>
+                                  ))}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                        <span className="mt-1 text-[10px] font-mono-num text-[var(--text-muted)]">
-                          {fmtDateTime(m.created_at)}
-                        </span>
                       </div>
                     );
                   })}
@@ -520,7 +785,8 @@ export function SupportPage() {
                       <div className="inline-flex items-center gap-2 text-rose-400 font-semibold font-mono-num">
                         <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
                         <span>
-                          {voiceLabel}... {String(Math.floor(recordSecs / 60)).padStart(2, '0')}:{String(recordSecs % 60).padStart(2, '0')}
+                          {voiceLabel}... {String(Math.floor(recordSecs / 60)).padStart(2, '0')}:
+                          {String(recordSecs % 60).padStart(2, '0')}
                         </span>
                       </div>
                     ) : uploading ? (
@@ -531,9 +797,18 @@ export function SupportPage() {
                     ) : pendingMedia ? (
                       <div className="inline-flex items-center gap-2 min-w-0">
                         {pendingMedia.type === 'image' ? (
-                          <img src={pendingMedia.url} alt={pendingMedia.name} className="w-10 h-10 rounded object-cover border border-[var(--border)]" />
+                          <img
+                            src={pendingMedia.url}
+                            alt={pendingMedia.name}
+                            className="w-10 h-10 rounded object-cover border border-[var(--border)] shrink-0"
+                          />
+                        ) : pendingMedia.type === 'video' ? (
+                          <div className="inline-flex items-center gap-2 min-w-0">
+                            <video src={pendingMedia.url} className="w-16 h-10 rounded object-cover border border-[var(--border)] bg-black shrink-0" />
+                            <Film size={14} className="text-[var(--accent)] shrink-0" />
+                          </div>
                         ) : (
-                          <audio controls src={pendingMedia.url} className="h-8 w-48" />
+                          <audio controls src={pendingMedia.url} className="h-8 w-48 max-w-full" />
                         )}
                         <span className="truncate text-[var(--text-secondary)]">{pendingMedia.name}</span>
                       </div>
@@ -542,7 +817,7 @@ export function SupportPage() {
                       <button
                         type="button"
                         onClick={() => setPendingMedia(null)}
-                        className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                        className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer shrink-0"
                         aria-label={t('common.delete')}
                       >
                         <X size={14} />
@@ -551,11 +826,11 @@ export function SupportPage() {
                   </div>
                 )}
 
-                <form onSubmit={handleSend} className="p-4 border-t border-[var(--border)] flex items-center gap-2">
+                <form onSubmit={handleSend} className="p-3 sm:p-4 border-t border-[var(--border)] flex items-center gap-2">
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*,audio/*"
+                    accept="image/*,video/*,audio/*"
                     className="hidden"
                     onChange={handleFileChange}
                   />
@@ -563,11 +838,11 @@ export function SupportPage() {
                     type="button"
                     disabled={uploading || recording}
                     onClick={() => fileInputRef.current?.click()}
-                    title={imgLabel}
-                    aria-label={imgLabel}
+                    title={attachLabel}
+                    aria-label={attachLabel}
                     className="gt-btn-secondary p-2 shrink-0 cursor-pointer disabled:opacity-50"
                   >
-                    <ImagePlus size={16} />
+                    <Paperclip size={16} />
                   </button>
                   <button
                     type="button"
@@ -593,9 +868,9 @@ export function SupportPage() {
                   <button
                     type="submit"
                     disabled={sending || uploading || recording || (!reply.trim() && !pendingMedia)}
-                    className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs shrink-0 cursor-pointer disabled:opacity-60"
+                    className="gt-btn-primary inline-flex items-center gap-1.5 px-3.5 sm:px-4 py-2 text-xs shrink-0 cursor-pointer disabled:opacity-60"
                   >
-                    <Send size={14} /> {t('support.send')}
+                    <Send size={14} /> <span className="hidden sm:inline">{t('support.send')}</span>
                   </button>
                 </form>
               </>

@@ -218,10 +218,14 @@ test('summarizePipeline keeps currencies separate and adjacentStage moves cleanl
   assert.equal(adjacentStage('sotilmadi', 1), null);
 });
 
-test('bot route is owner-only while support route is available to all roles', () => {
+test('bot and bot-qollanma routes are owner-only while support route is available to all roles', () => {
   assert.equal(canAccessRoute('ega', 'bot'), true);
   assert.equal(canAccessRoute('boshliq', 'bot'), false);
   assert.equal(canAccessRoute('xodim', 'bot'), false);
+
+  assert.equal(canAccessRoute('ega', 'bot-qollanma'), true);
+  assert.equal(canAccessRoute('boshliq', 'bot-qollanma'), false);
+  assert.equal(canAccessRoute('xodim', 'bot-qollanma'), false);
 
   assert.equal(canAccessRoute('ega', 'support'), true);
   assert.equal(canAccessRoute('boshliq', 'support'), true);

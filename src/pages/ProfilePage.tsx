@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Archive, Check, Copy, Download, ExternalLink, KeyRound, Loader2, Lock, Moon, Send, ShieldCheck, Sparkles, Sun, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Archive, Camera, Check, Copy, Download, ExternalLink, KeyRound, Loader2, Lock, Moon, Send, ShieldCheck, Sparkles, Sun, Trash2, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { ThemeMode } from '../shared/theme';
 
@@ -38,6 +38,8 @@ export function ProfilePage() {
   const [copiedCmd, setCopiedCmd] = useState<string>('');
   const [passOpen, setPassOpen] = useState(false);
   const [passForm, setPassForm] = useState({ oldPassword: '', newPassword: '' });
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const avatarFileRef = useRef<HTMLInputElement | null>(null);
 
   // Owner-only (ega) passcode-gated project ZIP state
   const [zipCode, setZipCode] = useState('');
@@ -129,6 +131,47 @@ export function ProfilePage() {
       setPassForm({ oldPassword: '', newPassword: '' });
     } catch {
       showToast(t('profile.pass_wrong'));
+    }
+  };
+
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      showToast(t('profile.avatar_size_limit'));
+      return;
+    }
+    setAvatarBusy(true);
+    try {
+      const fd = new FormData();
+      fd.append('avatar', file);
+      const res = await fetch('/api/profile/avatar', {
+        method: 'POST',
+        body: fd,
+        credentials: 'include',
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error('AVATAR_UPLOAD_FAILED');
+      await refreshAuth();
+      showToast(t('profile.avatar_updated'));
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleAvatarDelete = async () => {
+    setAvatarBusy(true);
+    try {
+      await apiFetch('/api/profile/avatar', { method: 'DELETE' });
+      await refreshAuth();
+      showToast(t('profile.avatar_removed'));
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setAvatarBusy(false);
     }
   };
 
@@ -239,6 +282,57 @@ export function ProfilePage() {
         <div className="gt-card p-6 space-y-4">
           <div className="text-[11px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
             {t('profile.section_info')}
+          </div>
+          <div className="flex flex-wrap items-center gap-4 pb-3 border-b border-[var(--border)]">
+            <input
+              ref={avatarFileRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              className="hidden"
+              onChange={handleAvatarChange}
+            />
+            <button
+              type="button"
+              onClick={() => avatarFileRef.current?.click()}
+              disabled={avatarBusy}
+              className="relative group w-16 h-16 rounded-full overflow-hidden bg-[var(--accent)] text-[var(--accent-contrast)] text-xl font-bold flex items-center justify-center shrink-0 cursor-pointer ring-2 ring-[var(--border)] hover:ring-[var(--accent)] transition"
+              aria-label={t('profile.avatar_upload')}
+            >
+              {user?.avatar_url ? (
+                <img src={user.avatar_url} alt={user?.ism || 'Avatar'} className="w-full h-full object-cover" />
+              ) : (
+                (user?.ism || 'G').slice(0, 1).toUpperCase()
+              )}
+              <span className="absolute inset-0 bg-black/45 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-white">
+                {avatarBusy ? <Loader2 size={18} className="animate-spin" /> : <Camera size={18} />}
+              </span>
+            </button>
+            <div className="space-y-1.5 min-w-0">
+              <div className="text-xs font-semibold text-[var(--text)]">{t('profile.avatar_title')}</div>
+              <div className="text-[11px] text-[var(--text-muted)]">{t('profile.avatar_hint')}</div>
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={avatarBusy}
+                  onClick={() => avatarFileRef.current?.click()}
+                  className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-50"
+                >
+                  {avatarBusy ? <Loader2 size={13} className="animate-spin" /> : <Camera size={13} />}
+                  <span>{user?.avatar_url ? t('profile.avatar_change') : t('profile.avatar_upload')}</span>
+                </button>
+                {user?.avatar_url && (
+                  <button
+                    type="button"
+                    disabled={avatarBusy}
+                    onClick={handleAvatarDelete}
+                    className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-[var(--danger)] cursor-pointer disabled:opacity-50"
+                  >
+                    <Trash2 size={13} />
+                    <span>{t('profile.avatar_remove')}</span>
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1.5">

@@ -23,6 +23,7 @@ import { ArchivePage } from './pages/ArchivePage';
 import { CalendarPage } from './pages/CalendarPage';
 import { ToursPage } from './pages/ToursPage';
 import { SupportPage } from './pages/SupportPage';
+import { BotGuidePage } from './pages/BotGuidePage';
 import { canAccessRoute } from './shared/scope';
 
 function Router() {
@@ -168,6 +169,9 @@ function Router() {
   } else if (pathname === '/support') {
     pageTitle = t('support.title');
     content = <SupportPage />;
+  } else if (pathname === '/bot-qollanma') {
+    pageTitle = t('nav.bot_guide');
+    content = canAccessRoute(user.rol, 'bot-qollanma') ? <BotGuidePage /> : deny;
   }
 
   return (

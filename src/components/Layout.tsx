@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -6,10 +6,12 @@ import {
   Award,
   BarChart3,
   Bell,
+  BookOpen,
   Bot,
   Briefcase,
   Building2,
   CalendarDays,
+  Camera,
   CheckSquare,
   CreditCard,
   Download,
@@ -19,6 +21,7 @@ import {
   Headphones,
   History,
   LayoutDashboard,
+  Loader2,
   LogOut,
   Mail,
   Menu,
@@ -55,6 +58,7 @@ export type NavKey =
   | 'firmalar'
   | 'tariflar'
   | 'audit'
+  | 'bot-qollanma'
   | 'import'
   | 'sozlama'
   | 'bot'
@@ -96,6 +100,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'firmalar', path: '/firmalar', labelKey: 'nav.firms', icon: Building2, scopeKey: 'firmalar' },
   { key: 'tariflar', path: '/tariflar', labelKey: 'nav.tariffs', icon: CreditCard, scopeKey: 'tariflar' },
   { key: 'audit', path: '/audit', labelKey: 'nav.audit', icon: History, scopeKey: 'audit' },
+  { key: 'bot-qollanma', path: '/bot-qollanma', labelKey: 'nav.bot_guide', icon: BookOpen, scopeKey: 'bot-qollanma' },
 ];
 
 export function Layout({
@@ -123,10 +128,15 @@ export function Layout({
     sidebarCollapsed,
     toggleSidebar,
     apiFetch,
+    authHeaders,
+    refreshAuth,
+    showToast,
   } = useApp();
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState('');
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const [badges, setBadges] = useState({ unreadChats: 0, openTasks: 0, unreadSupport: 0 });
   const role = user?.rol || 'xodim';
   const visibleNav = NAV_ITEMS.filter((item) => canAccessRoute(role, item.scopeKey));
@@ -169,6 +179,34 @@ export function Layout({
       onNavigate(`/savdolar?q=${encodeURIComponent(trimmed)}`);
     } else {
       onNavigate('/savdolar');
+    }
+  };
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 4 * 1024 * 1024) {
+      showToast(t('profile.avatar_size_limit'));
+      return;
+    }
+    setAvatarUploading(true);
+    try {
+      const fd = new FormData();
+      fd.append('avatar', file);
+      const res = await fetch('/api/profile/avatar', {
+        method: 'POST',
+        body: fd,
+        credentials: 'include',
+        headers: authHeaders(),
+      });
+      if (!res.ok) throw new Error('AVATAR_UPLOAD_FAILED');
+      await refreshAuth();
+      showToast(t('profile.avatar_updated'));
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setAvatarUploading(false);
     }
   };
 
@@ -250,22 +288,45 @@ export function Layout({
           </nav>
 
           <div className="p-3 border-t border-[var(--border)]">
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              className="hidden"
+              onChange={handleAvatarUpload}
+            />
             {!sidebarCollapsed ? (
               <div className="flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/profilim')}
-                  title={t('profile.title')}
-                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left rounded-[var(--radius-sm)] p-1 -m-1 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
-                >
-                  <div className="w-8 h-8 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-bold flex items-center justify-center shrink-0">
-                    {(user?.ism || 'G').slice(0, 1).toUpperCase()}
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <div className="relative group shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => avatarInputRef.current?.click()}
+                      disabled={avatarUploading}
+                      title={t('profile.avatar_upload')}
+                      aria-label={t('profile.avatar_upload')}
+                      className="w-9 h-9 rounded-full overflow-hidden bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-bold flex items-center justify-center cursor-pointer ring-1 ring-[var(--border)] hover:ring-[var(--accent)] transition"
+                    >
+                      {user?.avatar_url ? (
+                        <img src={user.avatar_url} alt={user?.ism || 'Avatar'} className="w-full h-full object-cover" />
+                      ) : (
+                        (user?.ism || 'G').slice(0, 1).toUpperCase()
+                      )}
+                      <span className="absolute inset-0 bg-black/45 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-white">
+                        {avatarUploading ? <Loader2 size={13} className="animate-spin" /> : <Camera size={13} />}
+                      </span>
+                    </button>
                   </div>
-                  <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/profilim')}
+                    title={t('profile.title')}
+                    className="min-w-0 flex-1 text-left rounded-[var(--radius-sm)] py-1 px-1.5 -mx-1 hover:bg-[var(--surface-subtle)] transition-colors cursor-pointer"
+                  >
                     <div className="text-xs font-semibold text-[var(--text)] truncate">{user?.ism}</div>
                     <div className="text-[11px] text-[var(--text-muted)] truncate">{t(`role.${role}`)}</div>
-                  </div>
-                </button>
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => logout()}
@@ -276,14 +337,33 @@ export function Layout({
                 </button>
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => logout()}
-                aria-label={t('nav.logout')}
-                className="w-full flex justify-center p-2 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--surface-subtle)] cursor-pointer"
-              >
-                <LogOut size={16} />
-              </button>
+              <div className="flex flex-col items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  disabled={avatarUploading}
+                  title={t('profile.avatar_upload')}
+                  aria-label={t('profile.avatar_upload')}
+                  className="relative group w-9 h-9 rounded-full overflow-hidden bg-[var(--accent)] text-[var(--accent-contrast)] text-xs font-bold flex items-center justify-center cursor-pointer ring-1 ring-[var(--border)] hover:ring-[var(--accent)] transition"
+                >
+                  {user?.avatar_url ? (
+                    <img src={user.avatar_url} alt={user?.ism || 'Avatar'} className="w-full h-full object-cover" />
+                  ) : (
+                    (user?.ism || 'G').slice(0, 1).toUpperCase()
+                  )}
+                  <span className="absolute inset-0 bg-black/45 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-white">
+                    {avatarUploading ? <Loader2 size={13} className="animate-spin" /> : <Camera size={13} />}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => logout()}
+                  aria-label={t('nav.logout')}
+                  className="w-full flex justify-center p-2 rounded-md text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--surface-subtle)] cursor-pointer"
+                >
+                  <LogOut size={16} />
+                </button>
+              </div>
             )}
           </div>
         </aside>

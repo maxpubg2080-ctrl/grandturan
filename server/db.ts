@@ -557,6 +557,8 @@ function runMigrations() {
     `ALTER TABLE support_messages ADD COLUMN media_url TEXT DEFAULT ''`,
     `ALTER TABLE support_messages ADD COLUMN media_type TEXT DEFAULT ''`,
     `ALTER TABLE support_messages ADD COLUMN media_name TEXT DEFAULT ''`,
+    `ALTER TABLE support_messages ADD COLUMN edited_at TEXT DEFAULT ''`,
+    `ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''`,
     `ALTER TABLE users ADD COLUMN pochta_email TEXT DEFAULT ''`,
     `ALTER TABLE users ADD COLUMN pochta_server TEXT DEFAULT 'imap.gmail.com'`,
     `ALTER TABLE users ADD COLUMN pochta_smtp TEXT DEFAULT 'smtp.gmail.com'`,

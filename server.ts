@@ -91,6 +91,7 @@ interface AuthUser {
   fon: string;
   oylik_maqsad: number;
   bonus_foiz: number;
+  avatar_url?: string;
 }
 
 interface FirmRow {
@@ -184,12 +185,12 @@ function createSession(req: Request, res: Response, payload: { uid?: number; pen
 function loadUserById(id: number): AuthUser | null {
   const row = db
     .prepare(
-      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telegram_raqam, telefon, faol, til, mavzu, rang, fon, oylik_maqsad, bonus_foiz
+      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telegram_raqam, telefon, faol, til, mavzu, rang, fon, oylik_maqsad, bonus_foiz, COALESCE(avatar_url, '') as avatar_url
        FROM users WHERE id = ?`
     )
     .get(id) as AuthUser | undefined;
   if (!row || !row.faol) return null;
-  return { ...row, telegram_raqam: String(row.telegram_raqam || ''), til: normalizeLocale(row.til) };
+  return { ...row, telegram_raqam: String(row.telegram_raqam || ''), avatar_url: String(row.avatar_url || ''), til: normalizeLocale(row.til) };
 }
 
 function findTelegramPhoneConflict(phone: string, excludeUserId?: number): { id: number; login: string } | undefined {
@@ -6560,6 +6561,7 @@ app.get('/api/support/threads', requireAuth, (req, res) => {
   const q = String(req.query.q || '').trim().toLowerCase();
 
   let sql = `SELECT t.*, u.ism as user_name, u.login as user_login, u.rol as user_role,
+                    COALESCE(u.avatar_url, '') as user_avatar,
                     COALESCE(f.nom, '') as firma_nom
              FROM support_threads t
              LEFT JOIN users u ON u.id = t.user_id
@@ -6649,7 +6651,7 @@ app.get('/api/support/threads/:id/messages', requireAuth, (req, res) => {
 
   const messages = db
     .prepare(
-      `SELECT m.*, u.ism as sender_name
+      `SELECT m.*, u.ism as sender_name, COALESCE(u.avatar_url, '') as sender_avatar
        FROM support_messages m
        LEFT JOIN users u ON u.id = m.sender_id
        WHERE m.thread_id = ?
@@ -6660,34 +6662,148 @@ app.get('/api/support/threads/:id/messages', requireAuth, (req, res) => {
   res.json({ thread, messages });
 });
 
+// Profile Avatar Upload / Serve / Delete (for all authenticated users)
+const AVATAR_DIR = path.resolve(process.cwd(), 'data', 'uploads', 'avatars');
+fs.mkdirSync(AVATAR_DIR, { recursive: true });
+const avatarUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, AVATAR_DIR),
+    filename: (req, file, cb) => {
+      const uid = getReqUser(req).user?.id || 'u';
+      const rawExt = path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
+      const ext = ['.jpg', '.jpeg', '.png', '.webp', '.gif'].includes(rawExt) ? rawExt : '.png';
+      cb(null, `av_${uid}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}${ext}`);
+    },
+  }),
+  limits: { fileSize: 4 * 1024 * 1024 },
+});
+
+app.post('/api/profile/avatar', requireAuth, (req, res) => {
+  avatarUpload.single('avatar')(req, res, (err: unknown) => {
+    if (err) return res.status(400).json({ error: 'UPLOAD_FAILED' });
+    const f = req.file;
+    if (!f) return res.status(400).json({ error: 'NO_FILE' });
+    const mime = String(f.mimetype || '').toLowerCase();
+    const validExt = /\.(jpe?g|png|webp|gif)$/i.test(f.originalname || '');
+    if (!mime.startsWith('image/') && !validExt) {
+      try { fs.unlinkSync(f.path); } catch { /* ignore */ }
+      return res.status(400).json({ error: 'INVALID_FILE_TYPE' });
+    }
+    const { user } = getReqUser(req);
+    const oldRow = db.prepare(`SELECT COALESCE(avatar_url, '') as avatar_url FROM users WHERE id = ?`).get(user.id) as { avatar_url: string } | undefined;
+    if (oldRow?.avatar_url && oldRow.avatar_url.startsWith('/api/avatar/')) {
+      const oldName = oldRow.avatar_url.slice('/api/avatar/'.length);
+      if (isSafeMediaFilename(oldName)) {
+        const oldPath = path.resolve(AVATAR_DIR, oldName);
+        if (oldPath.startsWith(AVATAR_DIR + path.sep) && fs.existsSync(oldPath)) {
+          try { fs.unlinkSync(oldPath); } catch { /* ignore */ }
+        }
+      }
+    }
+    const avatarUrl = `/api/avatar/${f.filename}`;
+    db.prepare(`UPDATE users SET avatar_url = ? WHERE id = ?`).run(avatarUrl, user.id);
+    res.json({ ok: true, avatar_url: avatarUrl });
+  });
+});
+
+app.delete('/api/profile/avatar', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const oldRow = db.prepare(`SELECT COALESCE(avatar_url, '') as avatar_url FROM users WHERE id = ?`).get(user.id) as { avatar_url: string } | undefined;
+  if (oldRow?.avatar_url && oldRow.avatar_url.startsWith('/api/avatar/')) {
+    const oldName = oldRow.avatar_url.slice('/api/avatar/'.length);
+    if (isSafeMediaFilename(oldName)) {
+      const oldPath = path.resolve(AVATAR_DIR, oldName);
+      if (oldPath.startsWith(AVATAR_DIR + path.sep) && fs.existsSync(oldPath)) {
+        try { fs.unlinkSync(oldPath); } catch { /* ignore */ }
+      }
+    }
+  }
+  db.prepare(`UPDATE users SET avatar_url = '' WHERE id = ?`).run(user.id);
+  res.json({ ok: true });
+});
+
+app.get('/api/avatar/:filename', (req, res) => {
+  const filename = String(req.params.filename || '');
+  if (!isSafeMediaFilename(filename)) return res.status(400).json({ error: 'INVALID_FILENAME' });
+  const fullPath = path.resolve(AVATAR_DIR, filename);
+  if (!fullPath.startsWith(AVATAR_DIR + path.sep) || !fs.existsSync(fullPath)) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  return res.sendFile(fullPath);
+});
+
 const SUPPORT_MEDIA_DIR = path.resolve(process.cwd(), 'data', 'uploads', 'support');
 fs.mkdirSync(SUPPORT_MEDIA_DIR, { recursive: true });
 const supportUpload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, SUPPORT_MEDIA_DIR),
     filename: (_req, file, cb) => {
-      const ext = path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '') || '.bin';
+      const rawExt = path.extname(file.originalname || '').toLowerCase().replace(/[^a-z0-9.]/g, '');
+      const ext = rawExt && rawExt.length <= 6 ? rawExt : '.bin';
       cb(null, `sup_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`);
     },
   }),
-  limits: { fileSize: 12 * 1024 * 1024 },
+  limits: { fileSize: 40 * 1024 * 1024 },
 });
 
-app.post('/api/support/upload', requireAuth, supportUpload.single('file'), (req, res) => {
-  const f = req.file;
-  if (!f) return res.status(400).json({ error: 'NO_FILE' });
-  const mime = String(f.mimetype || '').toLowerCase();
-  const isImage = mime.startsWith('image/');
-  const isAudio = mime.startsWith('audio/') || /\.(webm|ogg|opus|mp3|m4a|wav)$/i.test(f.originalname || '');
-  if (!isImage && !isAudio) {
-    try { fs.unlinkSync(f.path); } catch { /* ignore */ }
-    return res.status(400).json({ error: 'UNSUPPORTED_MEDIA' });
+function safeRemoveSupportMedia(mediaUrl?: string | null) {
+  if (!mediaUrl || !mediaUrl.startsWith('/api/support/media/')) return;
+  const name = mediaUrl.slice('/api/support/media/'.length).split('?')[0];
+  if (!isSafeMediaFilename(name)) return;
+  const fullPath = path.resolve(SUPPORT_MEDIA_DIR, name);
+  if (fullPath.startsWith(SUPPORT_MEDIA_DIR + path.sep) && fs.existsSync(fullPath)) {
+    try { fs.unlinkSync(fullPath); } catch { /* ignore */ }
   }
-  res.json({
-    ok: true,
-    media_url: `/api/support/media/${f.filename}`,
-    media_type: isImage ? 'image' : 'voice',
-    media_name: String(f.originalname || f.filename).slice(0, 120),
+}
+
+function syncSupportThreadLastMessage(threadId: number) {
+  const last = db
+    .prepare(`SELECT text, created_at FROM support_messages WHERE thread_id = ? ORDER BY id DESC LIMIT 1`)
+    .get(threadId) as { text: string; created_at: string } | undefined;
+  if (last) {
+    db.prepare(`UPDATE support_threads SET last_message = ?, last_time = ? WHERE id = ?`).run(
+      String(last.text || '').slice(0, 200),
+      last.created_at,
+      threadId
+    );
+  } else {
+    db.prepare(`UPDATE support_threads SET last_message = '' WHERE id = ?`).run(threadId);
+  }
+}
+
+app.post('/api/support/upload', requireAuth, (req, res) => {
+  supportUpload.single('file')(req, res, (err: unknown) => {
+    if (err) {
+      const code = (err as { code?: string })?.code;
+      return res.status(400).json({ error: code === 'LIMIT_FILE_SIZE' ? 'FILE_TOO_LARGE' : 'UPLOAD_FAILED' });
+    }
+    const f = req.file;
+    if (!f) return res.status(400).json({ error: 'NO_FILE' });
+    const mime = String(f.mimetype || '').toLowerCase();
+    const orig = String(f.originalname || '');
+    const isImage = mime.startsWith('image/') || /\.(jpe?g|png|webp|gif)$/i.test(orig);
+    const isVideo = mime.startsWith('video/') || /\.(mp4|mov|m4v|avi|mkv)$/i.test(orig) || (mime === 'video/webm' && /\.webm$/i.test(orig));
+    const isAudio =
+      !isVideo &&
+      (mime.startsWith('audio/') || /\.(ogg|opus|mp3|m4a|wav|aac|webm)$/i.test(orig));
+    if (!isImage && !isVideo && !isAudio) {
+      try { fs.unlinkSync(f.path); } catch { /* ignore */ }
+      return res.status(400).json({ error: 'INVALID_FILE_TYPE' });
+    }
+    const kind: 'image' | 'video' | 'audio' = isImage ? 'image' : isVideo ? 'video' : 'audio';
+    const mediaUrl = `/api/support/media/${f.filename}`;
+    const safeName = orig.slice(0, 120) || f.filename;
+    res.json({
+      ok: true,
+      url: mediaUrl,
+      type: kind,
+      name: safeName,
+      media_url: mediaUrl,
+      media_type: kind,
+      media_name: safeName,
+    });
   });
 });
 
@@ -6698,6 +6814,27 @@ app.get('/api/support/media/:filename', requireAuth, (req, res) => {
   if (!fullPath.startsWith(SUPPORT_MEDIA_DIR + path.sep) || !fs.existsSync(fullPath)) {
     return res.status(404).json({ error: 'NOT_FOUND' });
   }
+  const ext = path.extname(filename).toLowerCase();
+  const mimeMap: Record<string, string> = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.mp4': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.m4v': 'video/mp4',
+    '.mkv': 'video/x-matroska',
+    '.avi': 'video/x-msvideo',
+    '.webm': 'video/webm',
+    '.ogg': 'audio/ogg',
+    '.opus': 'audio/ogg',
+    '.mp3': 'audio/mpeg',
+    '.m4a': 'audio/mp4',
+    '.wav': 'audio/wav',
+    '.aac': 'audio/aac',
+  };
+  if (mimeMap[ext]) res.setHeader('Content-Type', mimeMap[ext]);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.sendFile(fullPath);
 });
@@ -6706,11 +6843,20 @@ app.post('/api/support/threads/:id/messages', requireAuth, (req, res) => {
   const { user, firm } = getReqUser(req);
   const id = Number(req.params.id);
   const mediaUrl = String(req.body?.media_url || '').trim();
-  const mediaType = ['image', 'voice'].includes(String(req.body?.media_type || '')) ? String(req.body.media_type) : '';
+  const rawType = String(req.body?.media_type || '').trim();
+  const mediaType = ['image', 'video', 'audio', 'voice'].includes(rawType) ? rawType : '';
   const mediaName = String(req.body?.media_name || '').trim().slice(0, 120);
   const rawText = String(req.body?.text || '').trim().slice(0, 3000);
-  const text = rawText || (mediaType === 'image' ? '📷 Rasm' : mediaType === 'voice' ? '🎤 Ovozli xabar' : '');
-  if (!Number.isFinite(id) || id <= 0 || !text) return res.status(400).json({ error: 'INVALID_INPUT' });
+  const defaultCaption =
+    mediaType === 'image'
+      ? '📷 Rasm'
+      : mediaType === 'video'
+      ? '🎬 Video'
+      : mediaType === 'audio' || mediaType === 'voice'
+      ? '🎤 Ovozli xabar'
+      : '';
+  const text = rawText || defaultCaption;
+  if (!Number.isFinite(id) || id <= 0 || (!text && !mediaUrl)) return res.status(400).json({ error: 'INVALID_INPUT' });
 
   const thread = db.prepare(`SELECT * FROM support_threads WHERE id = ?`).get(id) as
     | { id: number; user_id: number; subject: string }
@@ -6761,6 +6907,67 @@ app.post('/api/support/threads/:id/messages', requireAuth, (req, res) => {
   }
 
   res.status(201).json({ id: Number(info.lastInsertRowid), created_at: now });
+});
+
+app.patch('/api/support/messages/:msgId', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const msgId = Number(req.params.msgId);
+  const text = String(req.body?.text || '').trim().slice(0, 3000);
+  if (!Number.isFinite(msgId) || msgId <= 0 || !text) return res.status(400).json({ error: 'INVALID_INPUT' });
+
+  const msg = db.prepare(`SELECT id, thread_id, sender_id FROM support_messages WHERE id = ?`).get(msgId) as
+    | { id: number; thread_id: number; sender_id: number }
+    | undefined;
+  if (!msg) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && Number(msg.sender_id) !== user.id) {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+
+  const now = new Date().toISOString();
+  db.prepare(`UPDATE support_messages SET text = ?, edited_at = ? WHERE id = ?`).run(text, now, msgId);
+  syncSupportThreadLastMessage(msg.thread_id);
+  res.json({ ok: true, id: msgId, text, edited_at: now });
+});
+
+app.delete('/api/support/messages/:msgId', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const msgId = Number(req.params.msgId);
+  if (!Number.isFinite(msgId) || msgId <= 0) return res.status(400).json({ error: 'INVALID_INPUT' });
+
+  const msg = db
+    .prepare(`SELECT id, thread_id, sender_id, COALESCE(media_url,'') as media_url FROM support_messages WHERE id = ?`)
+    .get(msgId) as { id: number; thread_id: number; sender_id: number; media_url: string } | undefined;
+  if (!msg) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && Number(msg.sender_id) !== user.id) {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+
+  safeRemoveSupportMedia(msg.media_url);
+  db.prepare(`DELETE FROM support_messages WHERE id = ?`).run(msgId);
+  syncSupportThreadLastMessage(msg.thread_id);
+  res.json({ ok: true, id: msgId });
+});
+
+app.delete('/api/support/threads/:id', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'INVALID_INPUT' });
+
+  const thread = db.prepare(`SELECT id, user_id FROM support_threads WHERE id = ?`).get(id) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!thread) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (user.rol !== 'ega' && Number(thread.user_id) !== user.id) {
+    return res.status(403).json({ error: 'FORBIDDEN' });
+  }
+
+  const medias = db
+    .prepare(`SELECT COALESCE(media_url,'') as media_url FROM support_messages WHERE thread_id = ?`)
+    .all(id) as Array<{ media_url: string }>;
+  for (const m of medias) safeRemoveSupportMedia(m.media_url);
+  db.prepare(`DELETE FROM support_messages WHERE thread_id = ?`).run(id);
+  db.prepare(`DELETE FROM support_threads WHERE id = ?`).run(id);
+  res.json({ ok: true, id });
 });
 
 app.patch('/api/support/threads/:id/status', requireAuth, (req, res) => {

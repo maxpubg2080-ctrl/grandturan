@@ -34,6 +34,7 @@ export interface UserProfile {
   fon: string;
   oylik_maqsad: number;
   bonus_foiz: number;
+  avatar_url?: string;
 }
 
 export interface FirmProfile {
