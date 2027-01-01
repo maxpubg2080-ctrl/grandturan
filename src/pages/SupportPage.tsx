@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  Download,
+  FileArchive,
+  FileText,
   Film,
   Headphones,
   Loader2,
@@ -55,15 +58,20 @@ interface SupportMessage {
 
 interface PendingMedia {
   url: string;
-  type: 'image' | 'video' | 'audio' | 'voice';
+  type: 'image' | 'video' | 'audio' | 'voice' | 'file';
   name: string;
 }
 
-function normalizeMediaType(raw?: string): 'image' | 'video' | 'audio' | 'voice' {
+function normalizeMediaType(raw?: string): 'image' | 'video' | 'audio' | 'voice' | 'file' {
   if (raw === 'video') return 'video';
   if (raw === 'audio') return 'audio';
   if (raw === 'voice') return 'voice';
+  if (raw === 'file') return 'file';
   return 'image';
+}
+
+function isArchiveFile(name?: string): boolean {
+  return /\.(zip|rar|7z|tar|gz)$/i.test(String(name || ''));
 }
 
 export function SupportPage() {
@@ -199,7 +207,7 @@ export function SupportPage() {
   }, [messages.length]);
 
   const uploadMediaFile = async (file: File) => {
-    if (file.size > 40 * 1024 * 1024) {
+    if (file.size > 80 * 1024 * 1024) {
       showToast(t('support.file_too_large'));
       return;
     }
@@ -637,6 +645,7 @@ export function SupportPage() {
                     const isAudio = m.media_type === 'audio' || m.media_type === 'voice';
                     const isVideo = m.media_type === 'video';
                     const isImage = m.media_type === 'image';
+                    const isFile = m.media_type === 'file';
                     const canEdit = isMine && Boolean(m.text);
                     const canDelete = isMine || isOwner;
                     const isEditing = editingMsgId === m.id;
@@ -679,6 +688,27 @@ export function SupportPage() {
                             )}
                             {m.media_url && isAudio && (
                               <audio controls preload="metadata" src={m.media_url} className="w-56 sm:w-64 h-9 max-w-full" />
+                            )}
+                            {m.media_url && isFile && (
+                              <a
+                                href={m.media_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                download={m.media_name || undefined}
+                                className={`flex items-center gap-2.5 px-3 py-2 rounded-[var(--radius-sm)] border transition-colors max-w-[260px] ${
+                                  isMine
+                                    ? 'bg-black/15 border-white/25 text-white hover:bg-black/25'
+                                    : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:border-[var(--accent)]'
+                                }`}
+                              >
+                                {isArchiveFile(m.media_name || m.media_url) ? (
+                                  <FileArchive size={18} className="shrink-0" />
+                                ) : (
+                                  <FileText size={18} className="shrink-0" />
+                                )}
+                                <span className="text-xs font-medium truncate flex-1">{m.media_name || 'File'}</span>
+                                <Download size={14} className="shrink-0 opacity-80" />
+                              </a>
                             )}
 
                             {isEditing ? (
@@ -807,6 +837,14 @@ export function SupportPage() {
                             <video src={pendingMedia.url} className="w-16 h-10 rounded object-cover border border-[var(--border)] bg-black shrink-0" />
                             <Film size={14} className="text-[var(--accent)] shrink-0" />
                           </div>
+                        ) : pendingMedia.type === 'file' ? (
+                          <div className="w-9 h-9 rounded border border-[var(--border)] bg-[var(--surface)] flex items-center justify-center shrink-0">
+                            {isArchiveFile(pendingMedia.name) ? (
+                              <FileArchive size={16} className="text-[var(--accent)]" />
+                            ) : (
+                              <FileText size={16} className="text-[var(--accent)]" />
+                            )}
+                          </div>
                         ) : (
                           <audio controls src={pendingMedia.url} className="h-8 w-48 max-w-full" />
                         )}
@@ -830,7 +868,7 @@ export function SupportPage() {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*,video/*,audio/*"
+                    accept="image/*,video/*,audio/*,.pdf,.zip,.rar,.7z,.doc,.docx,.xls,.xlsx,.csv,.txt"
                     className="hidden"
                     onChange={handleFileChange}
                   />

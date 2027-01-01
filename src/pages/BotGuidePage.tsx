@@ -171,12 +171,11 @@ export function BotGuidePage() {
 
   const liveCommands: Array<{ cmd: string; desc: string }> = [
     { cmd: '/start', desc: locale === 'ru' ? 'Запуск / подписка на новости' : locale === 'en' ? 'Start / subscribe to updates' : 'Boshlash / obuna' },
-    { cmd: '/hisobot', desc: locale === 'ru' ? 'Сводка за сегодня, воронка и неотвеченные' : locale === 'en' ? 'Today summary, funnel & unanswered chats' : 'Bugungi hisobot, varonka va javobsizlar' },
+    { cmd: '/hisobot', desc: locale === 'ru' ? 'Сводка за сегодня и воронка' : locale === 'en' ? 'Today summary & funnel' : 'Bugungi hisobot va varonka' },
     { cmd: '/savdo', desc: locale === 'ru' ? 'Список последних 5 сделок' : locale === 'en' ? 'Last 5 deals list' : 'Oxirgi 5 ta savdo ro‘yxati' },
     { cmd: '/varonka', desc: locale === 'ru' ? 'Статистика этапов воронки продаж' : locale === 'en' ? 'Sales pipeline stage stats' : 'Varonka bosqichlari statistikasi' },
-    { cmd: '/javobsiz', desc: locale === 'ru' ? 'Чаты, ожидающие ответа' : locale === 'en' ? 'Unanswered customer chats' : 'Javob berilmagan chatlar' },
-    { cmd: '/tahlil', desc: locale === 'ru' ? 'AI-анализ чатов и изменений рейсов Gmail' : locale === 'en' ? 'AI chat & Gmail flight change analysis' : 'AI chat va Gmail parvoz tahlili' },
-    { cmd: '/tasdiq', desc: locale === 'ru' ? 'Подтверждение дневных сделок до 23:00' : locale === 'en' ? 'Confirm daily deals before 23:00' : 'Kunlik savdolarni tasdiqlash' },
+    { cmd: '/tahlil', desc: locale === 'ru' ? 'AI-анализ только подключённой почты Gmail (Виза / Тур / Авиабилет)' : locale === 'en' ? 'AI analysis of connected Gmail only (Visa / Tour / Flights)' : 'Faqat ulangan Gmail tahlili (Viza / Tur / Aviabilet)' },
+    { cmd: '/tasdiq', desc: locale === 'ru' ? 'Подтверждение дневных сделок' : locale === 'en' ? 'Confirm daily deals' : 'Kunlik savdolarni tasdiqlash' },
     { cmd: '/reyting', desc: locale === 'ru' ? 'KPI и рейтинг сотрудников' : locale === 'en' ? 'KPI & staff leaderboard' : 'KPI va reyting' },
     { cmd: '/rasxod', desc: locale === 'ru' ? 'Ввод расхода (#rasxod)' : locale === 'en' ? 'Record expense (#rasxod)' : 'Rasxod kiritish (#rasxod)' },
     { cmd: '/stop', desc: locale === 'ru' ? 'Остановить подписку или AI-ответы' : locale === 'en' ? 'Stop subscription or AI replies' : 'Obuna yoki AI ni to‘xtatish' },
@@ -185,53 +184,13 @@ export function BotGuidePage() {
   const scheduleRows: Array<{ time: string; title: string; detail: string }> = [
     {
       time: '09:00',
-      title: locale === 'ru' ? 'Напоминание о вылетах на завтра' : locale === 'en' ? 'Tomorrow flight reminders' : 'Ertangi parvoz eslatmasi',
+      title: locale === 'ru' ? 'Напоминание за 1 день (Виза / Тур / Авиа)' : locale === 'en' ? '1-day-before reminder (Visa / Tour / Flight)' : '1 kun oldin eslatma (Viza / Tur / Aviabilet)',
       detail:
         locale === 'ru'
-          ? 'Отправляет менеджеру кнопки «✅ Ha (/xa)» и «❌ Yo‘q (/yoq)» для каждого рейса.'
+          ? 'Проверяет воронку продаж и подключённую почту Gmail. Если на завтра есть виза, тур или рейс, бот спрашивает: «Отправить напоминание?» с кнопками «✅ Да» и «❌ Нет». Других рассылок нет.'
           : locale === 'en'
-          ? 'Sends manager inline buttons “✅ Ha (/xa)” and “❌ Yo‘q (/yoq)” per departing deal.'
-          : 'Har bir ertangi uchish bo‘yicha mas’ulga «✅ Ha (/xa)» va «❌ Yo‘q (/yoq)» tugmalarini yuboradi.',
-    },
-    {
-      time: '18:00',
-      title: locale === 'ru' ? 'Вечернее напоминание' : locale === 'en' ? 'Afternoon check-in' : 'Kechki eslatma',
-      detail:
-        locale === 'ru'
-          ? 'Если за день 0 сделок или есть неотвеченные чаты — напоминает внести данные.'
-          : locale === 'en'
-          ? 'Reminds staff with 0 deals today or unanswered chats to enter records.'
-          : 'Bugun 0 ta savdo bo‘lsa yoki javobsiz chatlar qolsa, kiritishni eslatadi.',
-    },
-    {
-      time: '21:00',
-      title: locale === 'ru' ? 'Предварительный итог дня' : locale === 'en' ? 'Daily closing prompt' : 'Kunlik yakun so‘rovi',
-      detail:
-        locale === 'ru'
-          ? 'Показывает число сделок и прибыль, просит подтвердить командой /tasdiq до 23:00.'
-          : locale === 'en'
-          ? 'Shows deal count and profit, prompting /tasdiq confirmation before 23:00.'
-          : 'Savdo soni va foydani ko‘rsatib, soat 23:00 gacha /tasdiq bilan tasdiqlashni so‘raydi.',
-    },
-    {
-      time: '22:00',
-      title: locale === 'ru' ? 'Повторное предупреждение' : locale === 'en' ? 'Final warning before cutoff' : 'Yakuniy ogohlantirish',
-      detail:
-        locale === 'ru'
-          ? 'Пишет тем, кто ещё не подтвердил сделки перед отправкой отчёта руководителю.'
-          : locale === 'en'
-          ? 'Follows up with staff who have unconfirmed deals before the 23:00 boss report.'
-          : 'Hali tasdiqlamagan xodimlarga 23:00 da rahbarga shu holatda ketishini eslatadi.',
-    },
-    {
-      time: '23:00',
-      title: locale === 'ru' ? 'Сводка руководителю компании' : locale === 'en' ? 'Daily firm summary to manager' : 'Rahbarga kunlik hisobot',
-      detail:
-        locale === 'ru'
-          ? 'Автоматически отправляет отчёт по каждой фирме отдельно: сделки, прибыль, расходы.'
-          : locale === 'en'
-          ? 'Automatically sends each firm manager their isolated deals, profit & expenses report.'
-          : 'Har bir firmaning boshlig‘iga alohida jami savdolar, foyda, rasxod va xodimlar kesimida hisobot yuboradi.',
+          ? 'Checks both sales pipeline (Varonka) and connected Gmail. For tomorrow’s visa, tour, or flight dates, the bot asks whether to send a reminder with “✅ Yes” / “❌ No”. No unsolicited broadcasts are sent.'
+          : 'Varonka savdolari va ulangan Gmail ni tekshiradi. Ertaga belgilangan viza, tur paket yoki aviabilet bo‘lsa, «Shu shaxsga eslatma yuborelikmi?» deb «✅ Ha» va «❌ Yo‘q» tugmalari bilan so‘raydi. Bot o‘zidan o‘zi ortiqcha xabar yubormaydi.',
     },
   ];
 
@@ -311,8 +270,7 @@ export function BotGuidePage() {
           <span className="font-semibold text-[var(--text)]">
             {locale === 'ru' ? 'После сохранения бот показывает кнопки:' : locale === 'en' ? 'Inline buttons after save:' : 'Saqlangandan keyin bot chiqaradigan tugmalar:'}
           </span>
-          <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] font-medium">✅ To‘g‘ri</span>
-          <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] font-medium">✏️ Tahrirlash</span>
+          <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] font-medium">✅ Tasdiq</span>
           <span className="px-2 py-0.5 rounded bg-[var(--surface)] border border-[var(--border)] font-medium">🗑 O‘chirish</span>
         </div>
       </section>
@@ -358,7 +316,7 @@ export function BotGuidePage() {
       <section className="gt-card p-6 space-y-4">
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
           <Terminal size={14} className="text-[var(--accent)]" />
-          <span>{locale === 'ru' ? 'Активные команды бота (Menu)' : locale === 'en' ? 'Active bot commands (Menu)' : 'Botdagi barcha aktiv buyruqlar (10 ta)'}</span>
+          <span>{locale === 'ru' ? 'Активные команды бота (Menu)' : locale === 'en' ? 'Active bot commands (Menu)' : 'Botdagi barcha aktiv buyruqlar (9 ta)'}</span>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           {liveCommands.map((c) => {

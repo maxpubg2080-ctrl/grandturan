@@ -408,6 +408,23 @@ export function buildUserKpiSummary(firmaId: number, userId: number, locale: Loc
   return `🏆 O'rningiz: ${rankNum} / ${ranked.length}\nFoyda: ${fmtMoney(mine.profit, 'USD')} (${mine.targetProgressPct}% reja)\nAI baho: ${mine.aiBall} · Tezlik: ${mine.replyMedianMin} daq\nYakuniy ball: ${mine.finalScore}`;
 }
 
+export function isClosingOrEmptyMessage(text?: string | null): boolean {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return true;
+  // Pure punctuation, symbols, emojis, or single-letter noise
+  if (!/[\p{L}\p{N}]/u.test(s)) return true;
+  const low = s.toLowerCase().replace(/[.!?,;:()"'«»`~]+/g, '').trim();
+  if (!low || low.length <= 2) {
+    return /^(ha|xa|ok|no|da|ok|yo|yoq|yes|ok)$/i.test(low) || low.length <= 1;
+  }
+  const closingRe =
+    /^(raxmat|rahmat|raxmat\s+akam|rahmat\s+akam|katta\s+rahmat|katta\s+raxmat|tashakkur|spasibo|спасибо|большое\s+спасибо|благодарю|thanks|thank\s+you|hop|xop|xo'p|mayli|yaxshi|tushundim|хорошо|ладно|понял|поняла|принято|okay|ok|ha|xa|да|ок|ага|угу|super|zur|zo'r|zor|inoyat|greys\s*uka)$/i;
+  if (closingRe.test(low)) return true;
+  // Short greeting-only or promo broadcast signatures
+  if (/^(hurmatli\s+hamkasblar|уважаемые\s+коллеги)/i.test(low)) return true;
+  return false;
+}
+
 export function getUnansweredChatsSummary(
   firmaId: number,
   userId: number,
@@ -416,23 +433,28 @@ export function getUnansweredChatsSummary(
 ): { count: number; lines: string[]; text: string } {
   const rows = db
     .prepare(
-      `SELECT ism, oxirgi_matn, oqilmagan
+      `SELECT id, ism, oxirgi_matn, oqilmagan
        FROM suhbatlar
        WHERE firma_id = ? AND masul_id = ? AND oqilmagan > 0
          AND COALESCE(tashqi_id, '') NOT IN ('777000', '42777')
        ORDER BY oxirgi_vaqt DESC
-       LIMIT ?`
+       LIMIT 60`
     )
-    .all(firmaId, userId, limit) as Array<{ ism: string; oxirgi_matn: string; oqilmagan: number }>;
+    .all(firmaId, userId) as Array<{ id: number; ism: string; oxirgi_matn: string; oqilmagan: number }>;
 
-  const totalRow = db
-    .prepare(
-      `SELECT COUNT(*) as c FROM suhbatlar
-       WHERE firma_id = ? AND masul_id = ? AND oqilmagan > 0
-         AND COALESCE(tashqi_id, '') NOT IN ('777000', '42777')`
-    )
-    .get(firmaId, userId) as { c: number };
-  const count = Number(totalRow?.c || 0);
+  const realUnanswered = rows.filter((r) => {
+    if (isClosingOrEmptyMessage(r.oxirgi_matn)) return false;
+    const lastMsg = db
+      .prepare(`SELECT kim, matn FROM xabarlar WHERE suhbat_id = ? ORDER BY id DESC LIMIT 1`)
+      .get(r.id) as { kim: string; matn: string } | undefined;
+    if (lastMsg) {
+      if (lastMsg.kim !== 'mijoz') return false;
+      if (isClosingOrEmptyMessage(lastMsg.matn)) return false;
+    }
+    return true;
+  });
+
+  const count = realUnanswered.length;
 
   if (count === 0) {
     const empty =
@@ -444,7 +466,7 @@ export function getUnansweredChatsSummary(
     return { count: 0, lines: [], text: empty };
   }
 
-  const lines = rows.map((r, idx) => {
+  const lines = realUnanswered.slice(0, limit).map((r, idx) => {
     const name = (r.ism || 'Mijoz').slice(0, 40);
     const preview = (r.oxirgi_matn || '').replace(/\s+/g, ' ').slice(0, 60);
     return `${idx + 1}. ${name} (${r.oqilmagan}): ${preview}`;
@@ -482,10 +504,10 @@ export async function handleBotTextMessage(params: {
     return {
       reply:
         locale === 'ru'
-          ? `GrandTuran CRM бот готов, ${userName}.\n\nПримеры ввода сделки:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nРасход: #rasxod 414000 комментарий\nКоманды: /hisobot · /savdo · /varonka · /javobsiz · /tahlil · /tasdiq · /reyting`
+          ? `GrandTuran CRM бот готов, ${userName}.\n\nПримеры ввода сделки:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nРасход: #rasxod 414000 комментарий\nКоманды: /hisobot · /savdo · /varonka · /tahlil · /tasdiq · /reyting`
           : locale === 'en'
-          ? `GrandTuran CRM bot ready, ${userName}.\n\nDeal examples:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nExpense: #rasxod 414000 note\nCommands: /hisobot · /savdo · /varonka · /javobsiz · /tahlil · /tasdiq · /reyting`
-          : `GrandTuran CRM bot tayyor, ${userName}.\n\nSavdo yozish usullari:\n1) Qisqa: TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) Foyda bilan:\n13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) Brutto/Netto:\n1ta saudia visa\nbrutto 115$\nnetto 108$\n@Biletchi_Amaki\n+998507000500\n\nRasxod: #rasxod 414000 izoh\nBuyruqlar: /hisobot · /savdo · /varonka · /javobsiz · /tahlil · /tasdiq · /reyting`,
+          ? `GrandTuran CRM bot ready, ${userName}.\n\nDeal examples:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nExpense: #rasxod 414000 note\nCommands: /hisobot · /savdo · /varonka · /tahlil · /tasdiq · /reyting`
+          : `GrandTuran CRM bot tayyor, ${userName}.\n\nSavdo yozish usullari:\n1) Qisqa: TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) Foyda bilan:\n13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) Brutto/Netto:\n1ta saudia visa\nbrutto 115$\nnetto 108$\n@Biletchi_Amaki\n+998507000500\n\nRasxod: #rasxod 414000 izoh\nBuyruqlar: /hisobot · /savdo · /varonka · /tahlil · /tasdiq · /reyting`,
     };
   }
 
@@ -555,11 +577,6 @@ export async function handleBotTextMessage(params: {
       return `${label}: ${r?.cnt || 0} ta · ${fmtMoney(Number(r?.total || 0), 'USD')}`;
     });
     return { reply: `📊 Varonka holati:\n\n${lines.join('\n')}` };
-  }
-
-  if (trimmed.startsWith('/javobsiz') || trimmed.startsWith('/kutayotgan')) {
-    const u = getUnansweredChatsSummary(firmaId, userId, locale, 10);
-    return { reply: u.text };
   }
 
   if (trimmed === '/rasxod' || trimmed === '#rasxod') {
@@ -641,15 +658,13 @@ export async function handleBotTextMessage(params: {
     const sm = new Map(stageRows.map((r) => [r.bosqich, r.cnt]));
     const funnelLine = `\n🧭 Varonka: yangi ${sm.get('yangi') || 0} · jarayonda ${sm.get('jarayonda') || 0} · taklif ${sm.get('taklif') || 0} · yopildi ${sm.get('yopildi') || 0}`;
 
-    const unanswered = getUnansweredChatsSummary(firmaId, userId, locale, 5);
-    const extraChats = unanswered.count > 0 ? `\n\n${unanswered.text}` : `\n${unanswered.text}`;
     return {
       reply:
         locale === 'ru'
-          ? `📊 ${today}: ${row.cnt} сделок · Брутто ${fmtMoney(row.brutto, 'USD')} · Прибыль ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}${extraChats}`
+          ? `📊 ${today}: ${row.cnt} сделок · Брутто ${fmtMoney(row.brutto, 'USD')} · Прибыль ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`
           : locale === 'en'
-          ? `📊 ${today}: ${row.cnt} deals · Gross ${fmtMoney(row.brutto, 'USD')} · Profit ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}${extraChats}`
-          : `📊 ${today}: ${row.cnt} ta savdo · Brutto ${fmtMoney(row.brutto, 'USD')} · Foyda ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}${extraChats}`,
+          ? `📊 ${today}: ${row.cnt} deals · Gross ${fmtMoney(row.brutto, 'USD')} · Profit ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`
+          : `📊 ${today}: ${row.cnt} ta savdo · Brutto ${fmtMoney(row.brutto, 'USD')} · Foyda ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`,
     };
   }
 

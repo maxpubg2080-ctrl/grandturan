@@ -614,9 +614,23 @@ export const COMBO_PRESETS: Array<{ id: string; labelKey: string; layers: Backgr
   { id: 'milky_meteors', labelKey: 'design.combo.milky_meteors', layers: ['milkyway', 'meteors'] },
 ];
 
+export function isCustomBackgroundVideo(bg?: string | null): boolean {
+  if (!bg) return false;
+  const clean = bg.trim().toLowerCase().split('?')[0];
+  if (clean.startsWith('data:video/')) return true;
+  if (clean.startsWith('/api/bg/') || clean.startsWith('http://') || clean.startsWith('https://')) {
+    return /\.(mp4|webm|mov|m4v)$/.test(clean);
+  }
+  return false;
+}
+
 export function isCustomBackgroundImage(bg?: string | null): boolean {
   if (!bg) return false;
-  return bg.startsWith('/api/bg/') || bg.startsWith('http') || bg.startsWith('data:image/');
+  return bg.startsWith('/api/bg/') || bg.startsWith('http') || bg.startsWith('data:image/') || bg.startsWith('data:video/');
+}
+
+export function isCustomBackgroundMedia(bg?: string | null): boolean {
+  return isCustomBackgroundImage(bg) || isCustomBackgroundVideo(bg);
 }
 
 export function isComboBackground(bg?: string | null): boolean {
@@ -727,13 +741,26 @@ export function darkenHex(hex: string, ratio = 0.16): string {
   return rgbToHex(r * (1 - ratio), g * (1 - ratio), b * (1 - ratio));
 }
 
-export function deriveAccentVars(hex: string, isDark: boolean) {
+export function deriveAccentVars(hex: string, isDark: boolean, hex2?: string | null) {
   const accent = normalizeHex(hex);
+  const accent2 = hex2 && isValidHex(hex2) ? normalizeHex(hex2) : '';
+  const hasCombo = Boolean(accent2 && accent2 !== accent);
   const { r, g, b } = hexToRgb(accent);
+  const c2 = hasCombo ? hexToRgb(accent2) : { r, g, b };
+  const accentGrad = hasCombo
+    ? `linear-gradient(135deg, ${accent} 0%, ${accent2} 100%)`
+    : accent;
+  const accentGradStrong = hasCombo
+    ? `linear-gradient(135deg, ${darkenHex(accent, isDark ? 0.1 : 0.14)} 0%, ${darkenHex(accent2, isDark ? 0.1 : 0.14)} 100%)`
+    : darkenHex(accent, isDark ? 0.1 : 0.16);
   return {
     accent,
+    accent2: hasCombo ? accent2 : '',
+    accentGrad,
+    accentGradStrong,
     accentStrong: darkenHex(accent, isDark ? 0.1 : 0.16),
     accentWeak: `rgba(${r}, ${g}, ${b}, ${isDark ? 0.24 : 0.12})`,
+    accent2Weak: `rgba(${c2.r}, ${c2.g}, ${c2.b}, ${isDark ? 0.24 : 0.12})`,
     accentBorder: `rgba(${r}, ${g}, ${b}, ${isDark ? 0.44 : 0.28})`,
     accentContrast: contrastTextFor(accent),
   };
@@ -741,12 +768,14 @@ export function deriveAccentVars(hex: string, isDark: boolean) {
 
 /**
  * Derives full harmonious workspace atmosphere colors (background, cards,
- * sidebar, borders, popover, and ambient gradient) from the chosen accent color.
- * Surfaces stay crisply legible while subtly translucent so rich animated backgrounds shine through!
+ * sidebar, borders, popover, and ambient gradient) from the chosen accent color(s).
+ * Supports optional 2-color combo gradient seamlessly.
  */
-export function deriveAtmosphereVars(hex: string, mode: 'light' | 'dark' | 'fazo') {
+export function deriveAtmosphereVars(hex: string, mode: 'light' | 'dark' | 'fazo', hex2?: string | null) {
   const accent = normalizeHex(hex);
+  const accent2 = hex2 && isValidHex(hex2) && normalizeHex(hex2) !== accent ? normalizeHex(hex2) : accent;
   const { r, g, b } = hexToRgb(accent);
+  const { r: r2, g: g2, b: b2 } = hexToRgb(accent2);
 
   if (mode === 'light') {
     const bg = mixHex('#F4F7FC', accent, 0.045);
@@ -764,9 +793,9 @@ export function deriveAtmosphereVars(hex: string, mode: 'light' | 'dark' | 'fazo
       border,
       borderStrong,
       popoverBg,
-      bgAurora: `radial-gradient(960px 540px at 8% 0%, rgba(${r}, ${g}, ${b}, 0.08), transparent 62%), radial-gradient(760px 460px at 94% 96%, rgba(${r}, ${g}, ${b}, 0.06), transparent 64%)`,
-      horizonCss: `radial-gradient(980px 520px at 14% 10%, rgba(${r}, ${g}, ${b}, 0.24), transparent 62%), radial-gradient(840px 480px at 86% 18%, rgba(251, 146, 60, 0.18), transparent 60%)`,
-      cosmosCss: `radial-gradient(900px 540px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.16), transparent 60%)`,
+      bgAurora: `radial-gradient(960px 540px at 8% 0%, rgba(${r}, ${g}, ${b}, 0.10), transparent 62%), radial-gradient(760px 460px at 94% 96%, rgba(${r2}, ${g2}, ${b2}, 0.09), transparent 64%)`,
+      horizonCss: `radial-gradient(980px 520px at 14% 10%, rgba(${r}, ${g}, ${b}, 0.24), transparent 62%), radial-gradient(840px 480px at 86% 18%, rgba(${r2}, ${g2}, ${b2}, 0.20), transparent 60%)`,
+      cosmosCss: `radial-gradient(900px 540px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.16), transparent 60%), radial-gradient(760px 480px at 88% 92%, rgba(${r2}, ${g2}, ${b2}, 0.14), transparent 64%)`,
     };
   }
 
@@ -786,9 +815,9 @@ export function deriveAtmosphereVars(hex: string, mode: 'light' | 'dark' | 'fazo
       border,
       borderStrong,
       popoverBg,
-      bgAurora: `radial-gradient(920px 540px at 12% 0%, rgba(${r}, ${g}, ${b}, 0.20), transparent 62%), radial-gradient(760px 500px at 90% 95%, rgba(${r}, ${g}, ${b}, 0.12), transparent 64%)`,
-      horizonCss: `radial-gradient(1040px 540px at 12% 8%, rgba(${r}, ${g}, ${b}, 0.40), transparent 62%), radial-gradient(840px 500px at 88% 16%, rgba(251, 146, 60, 0.22), transparent 60%)`,
-      cosmosCss: `radial-gradient(900px 560px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.28), transparent 62%)`,
+      bgAurora: `radial-gradient(920px 540px at 12% 0%, rgba(${r}, ${g}, ${b}, 0.22), transparent 62%), radial-gradient(760px 500px at 90% 95%, rgba(${r2}, ${g2}, ${b2}, 0.18), transparent 64%)`,
+      horizonCss: `radial-gradient(1040px 540px at 12% 8%, rgba(${r}, ${g}, ${b}, 0.40), transparent 62%), radial-gradient(840px 500px at 88% 16%, rgba(${r2}, ${g2}, ${b2}, 0.28), transparent 60%)`,
+      cosmosCss: `radial-gradient(900px 560px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.28), transparent 62%), radial-gradient(780px 480px at 86% 96%, rgba(${r2}, ${g2}, ${b2}, 0.22), transparent 62%)`,
     };
   }
 
@@ -806,9 +835,9 @@ export function deriveAtmosphereVars(hex: string, mode: 'light' | 'dark' | 'fazo
     border: `rgba(${Math.round((r + 210) / 2)}, ${Math.round((g + 210) / 2)}, ${Math.round((b + 230) / 2)}, 0.18)`,
     borderStrong: `rgba(${Math.round((r + 225) / 2)}, ${Math.round((g + 225) / 2)}, ${Math.round((b + 240) / 2)}, 0.32)`,
     popoverBg,
-    bgAurora: `radial-gradient(960px 600px at 10% 0%, rgba(${r}, ${g}, ${b}, 0.24), transparent 62%), radial-gradient(780px 500px at 90% 8%, rgba(56, 189, 248, 0.10), transparent 60%)`,
-    horizonCss: `radial-gradient(1100px 560px at 10% 8%, rgba(${r}, ${g}, ${b}, 0.46), transparent 62%), radial-gradient(880px 500px at 88% 14%, rgba(251, 146, 60, 0.24), transparent 58%)`,
-    cosmosCss: `radial-gradient(940px 560px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.30), transparent 62%), radial-gradient(860px 540px at 52% 100%, rgba(56, 189, 248, 0.18), transparent 64%)`,
+    bgAurora: `radial-gradient(960px 600px at 10% 0%, rgba(${r}, ${g}, ${b}, 0.26), transparent 62%), radial-gradient(840px 540px at 90% 92%, rgba(${r2}, ${g2}, ${b2}, 0.22), transparent 62%)`,
+    horizonCss: `radial-gradient(1100px 560px at 10% 8%, rgba(${r}, ${g}, ${b}, 0.46), transparent 62%), radial-gradient(880px 500px at 88% 14%, rgba(${r2}, ${g2}, ${b2}, 0.30), transparent 58%)`,
+    cosmosCss: `radial-gradient(940px 560px at 14% 0%, rgba(${r}, ${g}, ${b}, 0.30), transparent 62%), radial-gradient(860px 540px at 84% 100%, rgba(${r2}, ${g2}, ${b2}, 0.24), transparent 64%)`,
   };
 }
 

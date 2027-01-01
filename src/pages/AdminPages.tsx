@@ -603,18 +603,86 @@ export function TariffsPage() {
 
 // ---------------- AUDIT LOG ----------------
 export function AuditPage() {
-  const { t, apiFetch } = useApp();
+  const { t, locale, apiFetch, showToast } = useApp();
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
-  useEffect(() => {
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+
+  const load = useCallback(() => {
     apiFetch<Array<Record<string, unknown>>>('/api/audit').then(setRows).catch(() => undefined);
   }, [apiFetch]);
 
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const deleteRow = async (id: number) => {
+    try {
+      await apiFetch(`/api/audit/${id}`, { method: 'DELETE' });
+      setRows((prev) => prev.filter((r) => Number(r.id) !== id));
+      showToast(locale === 'ru' ? 'Запись удалена' : locale === 'en' ? 'Entry deleted' : 'Yozuv o‘chirildi');
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
+  const clearAll = async () => {
+    setClearing(true);
+    try {
+      await apiFetch('/api/audit', { method: 'DELETE' });
+      setRows([]);
+      setConfirmClear(false);
+      showToast(locale === 'ru' ? 'Журнал очищен' : locale === 'en' ? 'Audit log cleared' : 'Audit jurnali tozalandi');
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  const clearLabel = locale === 'ru' ? 'Очистить всё' : locale === 'en' ? 'Clear all' : 'Hammasini tozalash';
+  const confirmLabel = locale === 'ru' ? 'Подтвердить удаление' : locale === 'en' ? 'Confirm clear' : 'Tasdiqlash';
+
   return (
     <div className="space-y-4">
-      <div className="flex justify-end">
-        <a href="/api/export/audit.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs">
-          <FileSpreadsheet size={14} /> Excel
-        </a>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="text-xs text-[var(--text-muted)] font-mono-num">
+          {rows.length} {locale === 'ru' ? 'записей' : locale === 'en' ? 'entries' : 'ta yozuv'}
+        </div>
+        <div className="flex items-center gap-2">
+          {rows.length > 0 &&
+            (confirmClear ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={clearing}
+                  onClick={clearAll}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-[var(--radius-sm)] bg-[var(--danger)] text-white cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 size={14} /> {confirmLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="gt-btn-secondary p-2 cursor-pointer"
+                  aria-label={t('common.cancel')}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs text-[var(--danger)] cursor-pointer"
+              >
+                <Trash2 size={14} /> {clearLabel}
+              </button>
+            ))}
+          <a href={`/api/export/audit.xlsx?til=${locale}`} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs">
+            <FileSpreadsheet size={14} /> Excel
+          </a>
+        </div>
       </div>
       <div className="gt-card overflow-hidden">
         <div className="overflow-x-auto">
@@ -627,19 +695,39 @@ export function AuditPage() {
                 <th>{t('audit.table')}</th>
                 <th>{t('audit.record_id')}</th>
                 <th>{t('audit.after')}</th>
+                <th className="w-10 text-right"></th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((a) => (
-                <tr key={String(a.id)}>
-                  <td className="font-mono-num text-xs text-[var(--text-muted)] whitespace-nowrap">{fmtDateTime(String(a.vaqt))}</td>
-                  <td className="font-medium text-xs">{String(a.kim_nom || 'System')}</td>
-                  <td className="font-mono-num text-xs font-semibold">{String(a.amal)}</td>
-                  <td className="font-mono-num text-xs text-[var(--text-muted)]">{String(a.jadval)}</td>
-                  <td className="font-mono-num text-xs">#{String(a.jadval_id || '—')}</td>
-                  <td className="font-mono-num text-[11px] text-[var(--text-secondary)] max-w-[300px] truncate">{String(a.yangi || a.eski || '—')}</td>
+              {rows.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="text-center text-xs text-[var(--text-muted)] py-8">
+                    {t('common.empty')}
+                  </td>
                 </tr>
-              ))}
+              ) : (
+                rows.map((a) => (
+                  <tr key={String(a.id)}>
+                    <td className="font-mono-num text-xs text-[var(--text-muted)] whitespace-nowrap">{fmtDateTime(String(a.vaqt))}</td>
+                    <td className="font-medium text-xs">{String(a.kim_nom || 'System')}</td>
+                    <td className="font-mono-num text-xs font-semibold">{String(a.amal)}</td>
+                    <td className="font-mono-num text-xs text-[var(--text-muted)]">{String(a.jadval)}</td>
+                    <td className="font-mono-num text-xs">#{String(a.jadval_id || '—')}</td>
+                    <td className="font-mono-num text-[11px] text-[var(--text-secondary)] max-w-[300px] truncate">{String(a.yangi || a.eski || '—')}</td>
+                    <td className="text-right">
+                      <button
+                        type="button"
+                        onClick={() => deleteRow(Number(a.id))}
+                        title={t('common.delete')}
+                        aria-label={t('common.delete')}
+                        className="p-1.5 rounded hover:bg-[var(--danger)]/10 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -650,7 +738,7 @@ export function AuditPage() {
 
 // ---------------- IMPORT WIZARD ----------------
 export function ImportPage() {
-  const { t, apiFetch, showToast } = useApp();
+  const { t, locale, apiFetch, showToast } = useApp();
   const [parsed, setParsed] = useState<{ headers: string[]; preview: Array<Record<string, string>>; allRows: Array<Record<string, string>> } | null>(null);
   const [mapping, setMapping] = useState({ name: '', phone: '', amount: '', date: '', stage: '', route: '' });
   const [resultText, setResultText] = useState('');
@@ -701,7 +789,7 @@ export function ImportPage() {
             <h2 className="text-base font-semibold text-[var(--text)]">{t('import.title')}</h2>
             <p className="text-xs text-[var(--text-muted)] mt-0.5">{t('import.subtitle')}</p>
           </div>
-          <a href="/api/import/sample.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs">
+          <a href={`/api/import/sample.xlsx?til=${locale}`} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs">
             <FileSpreadsheet size={14} /> {t('import.download_sample')}
           </a>
         </div>

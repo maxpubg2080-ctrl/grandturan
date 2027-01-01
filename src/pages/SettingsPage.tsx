@@ -12,7 +12,8 @@ import {
   COMBO_PRESETS,
   DEFAULT_LOGO_BLUE,
   isComboBackground,
-  isCustomBackgroundImage,
+  isCustomBackgroundMedia,
+  isCustomBackgroundVideo,
   isValidHex,
   MAX_COMBO_LAYERS,
   parseBackgroundLayers,
@@ -47,20 +48,32 @@ export function SettingsPage() {
   } | null>(null);
   const [aiTestResult, setAiTestResult] = useState<Record<string, { ok: boolean; detail: string; model: string }> | null>(null);
   const [customHex, setCustomHex] = useState(design.accent);
+  const [customHex2, setCustomHex2] = useState(design.accent2 || '#7C3AED');
+  const [accentCombo, setAccentCombo] = useState(() => Boolean(design.accent2));
   const [comboMode, setComboMode] = useState(() => isComboBackground(design.background));
   const [bgGroup, setBgGroup] = useState<'all' | BackgroundGroup>('all');
+  const [uploadingBg, setUploadingBg] = useState(false);
 
   useEffect(() => {
     setCustomHex(design.accent);
   }, [design.accent]);
 
   useEffect(() => {
+    if (design.accent2) {
+      setCustomHex2(design.accent2);
+      setAccentCombo(true);
+    }
+  }, [design.accent2]);
+
+  useEffect(() => {
     if (isComboBackground(design.background)) setComboMode(true);
   }, [design.background]);
 
   const activeLayers = parseBackgroundLayers(design.background);
-  const isCustomBg = isCustomBackgroundImage(design.background);
+  const isCustomBg = isCustomBackgroundMedia(design.background);
+  const isVideoBg = isCustomBackgroundVideo(design.background);
   const formatBgLabel = () => {
+    if (isVideoBg) return 'Video';
     if (isCustomBg) return 'Photo';
     if (activeLayers.length === 0) return t('design.bg.none');
     return activeLayers.map((id) => t(`design.bg.${id}`)).join(' + ');
@@ -126,6 +139,7 @@ export function SettingsPage() {
         body: JSON.stringify({
           mavzu: design.mode,
           rang: design.accent,
+          rang2: accentCombo ? design.accent2 || customHex2 : '',
           fon: design.background,
           fon_shaffoflik: design.overlayOpacity,
           fon_blur: design.blur,
@@ -144,6 +158,7 @@ export function SettingsPage() {
     const def = {
       mode: 'fazo' as ThemeMode,
       accent: DEFAULT_LOGO_BLUE,
+      accent2: '',
       background: 'cosmos',
       overlayOpacity: 20,
       blur: 0,
@@ -151,21 +166,35 @@ export function SettingsPage() {
       radius: 14,
     };
     setComboMode(false);
+    setAccentCombo(false);
     saveDesignInstant(def);
     setCustomHex(DEFAULT_LOGO_BLUE);
   };
 
   const uploadBg = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    const isVid = file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v)$/i.test(file.name);
+    if (!isVid && file.size > 4 * 1024 * 1024) {
+      showToast('Rasm hajmi 4 MB dan oshmasligi kerak');
+      return;
+    }
+    if (isVid && file.size > 40 * 1024 * 1024) {
+      showToast('Video hajmi 40 MB dan oshmasligi kerak');
+      return;
+    }
     const fd = new FormData();
     fd.append('bg', file);
+    setUploadingBg(true);
     try {
-      const res = await apiFetch<{ url: string }>('/api/settings/design/background', { method: 'POST', body: fd });
+      const res = await apiFetch<{ url: string; mediaType?: string }>('/api/settings/design/background', { method: 'POST', body: fd });
       applyDesignPreview({ background: res.url });
       showToast(t('common.saved'));
     } catch {
       showToast(t('errors.server'));
+    } finally {
+      setUploadingBg(false);
     }
   };
 
@@ -234,65 +263,152 @@ export function SettingsPage() {
               />
             </div>
 
-            {/* Section 2: Accent Color (#0146D1 default logo blue) */}
+            {/* Section 2: Accent Color (1 or 2-color combo gradient) */}
             <div className="p-5 sm:p-6 space-y-4">
-              <div className="flex items-start gap-3">
-                <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
-                  <Palette size={17} />
-                </span>
-                <div>
-                  <div className="text-sm font-semibold text-[var(--text)]">{t('design.accent')}</div>
-                  <div className="text-xs text-[var(--text-muted)] mt-0.5 font-mono-num">
-                    Grand Turan: {DEFAULT_LOGO_BLUE}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <span className="w-9 h-9 rounded-lg bg-[var(--accent-weak)] text-[var(--accent)] flex items-center justify-center shrink-0">
+                    <Palette size={17} />
+                  </span>
+                  <div>
+                    <div className="text-sm font-semibold text-[var(--text)]">{t('design.accent')}</div>
+                    <div className="text-xs text-[var(--text-muted)] mt-0.5 font-mono-num">
+                      {accentCombo && design.accent2
+                        ? `${design.accent} → ${design.accent2}`
+                        : `Grand Turan: ${DEFAULT_LOGO_BLUE}`}
+                    </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !accentCombo;
+                    setAccentCombo(next);
+                    if (next) {
+                      const pick = design.accent2 && design.accent2 !== design.accent ? design.accent2 : customHex2;
+                      saveDesignInstant({ accent2: pick });
+                    } else {
+                      saveDesignInstant({ accent2: '' });
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-[var(--radius-sm)] border cursor-pointer transition-colors ${
+                    accentCombo
+                      ? 'border-[var(--accent)] text-white shadow-sm'
+                      : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text)]'
+                  }`}
+                  style={accentCombo ? { background: 'var(--accent-grad)' } : undefined}
+                >
+                  <Layers size={13} />
+                  <span>2-rang combo {accentCombo ? '(2/2)' : '(1/2)'}</span>
+                </button>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-4 pl-0 sm:pl-12">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  {ACCENT_PRESETS.map((p) => {
-                    const active = design.accent.toUpperCase() === p.hex.toUpperCase();
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        title={t(p.labelKey)}
-                        aria-label={t(p.labelKey)}
-                        onClick={() => {
-                          saveDesignInstant({ accent: p.hex });
-                          setCustomHex(p.hex);
-                        }}
-                        className={`w-8 h-8 rounded-full border-2 cursor-pointer transition-all ${
-                          active ? 'border-[var(--text)] scale-110 ring-2 ring-[var(--accent-weak)]' : 'border-white/10 hover:scale-105'
-                        }`}
-                        style={{ backgroundColor: p.hex }}
+              <div className="space-y-3 pl-0 sm:pl-12">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {ACCENT_PRESETS.map((p) => {
+                      const active = design.accent.toUpperCase() === p.hex.toUpperCase();
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          title={t(p.labelKey)}
+                          aria-label={t(p.labelKey)}
+                          onClick={() => {
+                            saveDesignInstant({ accent: p.hex });
+                            setCustomHex(p.hex);
+                          }}
+                          className={`w-8 h-8 rounded-full border-2 cursor-pointer transition-all ${
+                            active ? 'border-[var(--text)] scale-110 ring-2 ring-[var(--accent-weak)]' : 'border-white/10 hover:scale-105'
+                          }`}
+                          style={{ backgroundColor: p.hex }}
+                        />
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      aria-label={t('design.custom_hex')}
+                      value={isValidHex(design.accent) ? design.accent : DEFAULT_LOGO_BLUE}
+                      onChange={(e) => {
+                        const next = e.target.value.toUpperCase();
+                        saveDesignInstant({ accent: next });
+                        setCustomHex(next);
+                      }}
+                      className="w-9 h-9 rounded-lg border border-[var(--border)] bg-transparent cursor-pointer p-0.5"
+                    />
+                    <input
+                      type="text"
+                      value={customHex}
+                      aria-label={t('design.custom_hex')}
+                      onChange={(e) => {
+                        setCustomHex(e.target.value);
+                        if (isValidHex(e.target.value)) saveDesignInstant({ accent: e.target.value.toUpperCase() });
+                      }}
+                      placeholder={DEFAULT_LOGO_BLUE}
+                      className="gt-input px-3 py-2 text-xs font-mono-num w-28"
+                    />
+                  </div>
+                </div>
+
+                {accentCombo && (
+                  <div className="pt-3 border-t border-[var(--border)] space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold text-[var(--text-secondary)]">2-rang (Gradient juftligi)</span>
+                      <span
+                        className="h-3.5 w-24 rounded-full border border-white/20"
+                        style={{ background: `linear-gradient(135deg, ${design.accent}, ${design.accent2 || customHex2})` }}
                       />
-                    );
-                  })}
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="color"
-                    aria-label={t('design.custom_hex')}
-                    value={isValidHex(design.accent) ? design.accent : DEFAULT_LOGO_BLUE}
-                    onChange={(e) => {
-                      const next = e.target.value.toUpperCase();
-                      saveDesignInstant({ accent: next });
-                      setCustomHex(next);
-                    }}
-                    className="w-9 h-9 rounded-lg border border-[var(--border)] bg-transparent cursor-pointer p-0.5"
-                  />
-                  <input
-                    type="text"
-                    value={customHex}
-                    aria-label={t('design.custom_hex')}
-                    onChange={(e) => {
-                      setCustomHex(e.target.value);
-                      if (isValidHex(e.target.value)) saveDesignInstant({ accent: e.target.value.toUpperCase() });
-                    }}
-                    placeholder={DEFAULT_LOGO_BLUE}
-                    className="gt-input px-3 py-2 text-xs font-mono-num w-28"
-                  />
-                </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-4">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {ACCENT_PRESETS.map((p) => {
+                          const active = (design.accent2 || '').toUpperCase() === p.hex.toUpperCase();
+                          return (
+                            <button
+                              key={`c2-${p.id}`}
+                              type="button"
+                              title={t(p.labelKey)}
+                              aria-label={`${t(p.labelKey)} 2`}
+                              onClick={() => {
+                                saveDesignInstant({ accent2: p.hex });
+                                setCustomHex2(p.hex);
+                              }}
+                              className={`w-7 h-7 rounded-full border-2 cursor-pointer transition-all ${
+                                active ? 'border-[var(--text)] scale-110 ring-2 ring-[var(--accent-weak)]' : 'border-white/10 hover:scale-105'
+                              }`}
+                              style={{ backgroundColor: p.hex }}
+                            />
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          aria-label="Secondary accent hex"
+                          value={isValidHex(design.accent2) ? design.accent2 : customHex2}
+                          onChange={(e) => {
+                            const next = e.target.value.toUpperCase();
+                            saveDesignInstant({ accent2: next });
+                            setCustomHex2(next);
+                          }}
+                          className="w-8 h-8 rounded-lg border border-[var(--border)] bg-transparent cursor-pointer p-0.5"
+                        />
+                        <input
+                          type="text"
+                          value={customHex2}
+                          aria-label="Secondary accent hex"
+                          onChange={(e) => {
+                            setCustomHex2(e.target.value);
+                            if (isValidHex(e.target.value)) saveDesignInstant({ accent2: e.target.value.toUpperCase() });
+                          }}
+                          placeholder="#7C3AED"
+                          className="gt-input px-3 py-1.5 text-xs font-mono-num w-28"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -331,8 +447,14 @@ export function SettingsPage() {
                     <span>{t('design.combo.toggle')}{comboMode ? ` (${activeLayers.length}/${MAX_COMBO_LAYERS})` : ''}</span>
                   </button>
                   <label className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer whitespace-nowrap">
-                    <Upload size={13} /> {t('design.bg_upload')}
-                    <input type="file" accept=".jpg,.jpeg,.png,.webp" className="hidden" onChange={uploadBg} />
+                    <Upload size={13} /> {uploadingBg ? 'Yuklanmoqda...' : 'Rasm / Video yuklash'}
+                    <input
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,.mp4,.webm,.mov,.m4v,image/*,video/*"
+                      className="hidden"
+                      disabled={uploadingBg}
+                      onChange={uploadBg}
+                    />
                   </label>
                 </div>
               </div>
@@ -430,7 +552,7 @@ export function SettingsPage() {
                         }`}
                       >
                         <div className="h-14 w-full relative overflow-hidden bg-slate-950">
-                          <PresetThumbnail id={bp.id} />
+                          <PresetThumbnail id={bp.id} accent={design.accent} accent2={design.accent2} />
                           {selected && (
                             <span className="absolute top-1.5 right-1.5 min-w-4 h-4 px-1 rounded-full bg-[var(--accent)] text-white text-[9px] font-bold flex items-center justify-center shadow">
                               {comboOrder > 0 ? comboOrder : <Check size={10} strokeWidth={3} />}
@@ -530,14 +652,27 @@ export function SettingsPage() {
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">{t('design.preview')}</div>
               <span className="inline-flex items-center gap-1.5 text-[11px] font-mono-num font-semibold text-[var(--accent)]">
-                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: design.accent }} />
-                {design.accent}
+                <span className="w-3.5 h-2.5 rounded-full" style={{ background: 'var(--accent-grad)' }} />
+                {accentCombo && design.accent2 ? `${design.accent} + ${design.accent2}` : design.accent}
               </span>
             </div>
-            <div className="gt-hero-card p-5 space-y-1.5">
-              <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold">{t('app.name')}</div>
-              <div className="font-mono-num text-2xl font-bold text-white">{design.accent}</div>
-              <div className="text-xs text-white/75 truncate">{t(`theme.${design.mode}`)} · {formatBgLabel()}</div>
+            <div className="gt-hero-card p-5 space-y-1.5 relative overflow-hidden">
+              {isVideoBg && (
+                <video
+                  key={design.background}
+                  src={design.background}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  className="absolute inset-0 h-full w-full object-cover opacity-45"
+                />
+              )}
+              <div className="relative z-10">
+                <div className="text-[11px] uppercase tracking-wider text-white/80 font-semibold">{t('app.name')}</div>
+                <div className="font-mono-num text-2xl font-bold text-white">{design.accent}</div>
+                <div className="text-xs text-white/75 truncate">{t(`theme.${design.mode}`)} · {formatBgLabel()}</div>
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-2.5">
               <div className="p-3 rounded-[var(--radius-sm)] bg-[var(--surface-subtle)] border border-[var(--border)]">

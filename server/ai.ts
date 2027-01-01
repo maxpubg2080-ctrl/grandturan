@@ -589,9 +589,21 @@ export async function chatWithAssistant(params: {
   }
 }
 
+function isIgnorableClosingMsg(raw?: string | null): boolean {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s || !/[\p{L}\p{N}]/u.test(s)) return true;
+  const low = s.toLowerCase().replace(/[.!?,;:()"'«»`~]+/g, '').trim();
+  if (!low || low.length <= 1) return true;
+  if (/^(ha|xa|ok|okay|yo|yoq|da|no|yes|hop|xop|xo'p|mayli|yaxshi|tushundim|raxmat|rahmat|raxmat\s+akam|rahmat\s+akam|katta\s+rahmat|spasibo|спасибо|thanks|thank\s+you|хорошо|ладно|понял|поняла|принято|super|zur|zo'r|zor|inoyat)$/i.test(low)) {
+    return true;
+  }
+  if (/^(hurmatli\s+hamkasblar|уважаемые\s+коллеги)/i.test(low)) return true;
+  return false;
+}
+
 /**
- * Generates a compact AI analysis + ready-to-send edited reply drafts strictly
- * for the given user's own unanswered personal Telegram chats (budget-friendly OpenRouter).
+ * Generates a compact AI summary strictly for genuinely UNREAD & UNANSWERED
+ * personal client chats (never answered chats, never empty/thank-you noise).
  */
 export async function buildEditedChatReport(params: {
   firmaId: number;
@@ -604,71 +616,59 @@ export async function buildEditedChatReport(params: {
       `SELECT id, ism, oxirgi_vaqt, oqilmagan
        FROM suhbatlar
        WHERE masul_id = ? AND kanal = 'tg'
+         AND oqilmagan > 0
          AND tashqi_id NOT IN ('777000','42777')
-       ORDER BY oqilmagan DESC, oxirgi_vaqt DESC
-       LIMIT 15`
+       ORDER BY oxirgi_vaqt DESC
+       LIMIT 30`
     )
     .all(params.userId) as Array<{ id: number; ism: string; oxirgi_vaqt: string; oqilmagan: number }>;
 
   const candidates: Array<{ name: string; dt: string; transcript: string }> = [];
-  const answeredNames: string[] = [];
   for (const r of rows) {
     const msgs = db
       .prepare(`SELECT kim, matn FROM xabarlar WHERE suhbat_id = ? AND TRIM(COALESCE(matn,'')) != '' ORDER BY id DESC LIMIT 6`)
       .all(r.id) as Array<{ kim: string; matn: string }>;
     if (msgs.length === 0) continue;
     const ordered = msgs.reverse();
-    const lastKim = ordered[ordered.length - 1].kim;
-    if (lastKim !== 'mijoz') {
-      answeredNames.push(String(r.ism || 'Mijoz').slice(0, 26));
-      continue;
-    }
+    const lastMsg = ordered[ordered.length - 1];
+    // Strictly skip chats where staff already replied OR last message is empty/thank-you/promo noise
+    if (lastMsg.kim !== 'mijoz') continue;
+    if (isIgnorableClosingMsg(lastMsg.matn)) continue;
     const transcript = ordered
-      .map((m) => `${m.kim === 'mijoz' ? 'M' : 'X'}: ${String(m.matn || '').trim().slice(0, 90)}`)
+      .map((m) => `${m.kim === 'mijoz' ? 'M' : 'X'}: ${String(m.matn || '').trim().slice(0, 100)}`)
       .join('\n');
     candidates.push({ name: String(r.ism || 'Mijoz').slice(0, 30), dt: String(r.oxirgi_vaqt || '').slice(0, 16), transcript });
+    if (candidates.length >= 10) break;
   }
-
-  const statsLine =
-    params.locale === 'ru'
-      ? `📊 Статус: ждут ответа — ${candidates.length}, отвечено — ${answeredNames.length}`
-      : params.locale === 'en'
-      ? `📊 Summary: awaiting reply — ${candidates.length}, replied — ${answeredNames.length}`
-      : `📊 Holat: javob kutmoqda — ${candidates.length}, javob berilgan — ${answeredNames.length}`;
-  const answeredLine =
-    answeredNames.length > 0
-      ? `\n✅ ${params.locale === 'ru' ? 'Отвечено' : params.locale === 'en' ? 'Replied' : 'Javob berilgan'}: ${answeredNames.slice(0, 8).join(', ')}`
-      : '';
 
   if (candidates.length === 0) {
     const emptyMsg =
       params.locale === 'ru'
-        ? `✅ ${params.userName}, нет личных чатов, ожидающих ответа.\n${statsLine}${answeredLine}`
+        ? `✅ ${params.userName}, нет непрочитанных клиентских чатов, требующих ответа.`
         : params.locale === 'en'
-        ? `✅ ${params.userName}, you have no personal chats awaiting a reply.\n${statsLine}${answeredLine}`
-        : `✅ ${params.userName}, javob kutayotgan shaxsiy chatlaringiz yo‘q.\n${statsLine}${answeredLine}`;
-    return { ok: true, text: emptyMsg, chatCount: answeredNames.length };
+        ? `✅ ${params.userName}, there are no unread client chats awaiting a reply.`
+        : `✅ ${params.userName}, javob talab qiladigan o‘qilmagan mijoz chatlari yo‘q.`;
+    return { ok: true, text: emptyMsg, chatCount: 0 };
   }
 
   const langRule =
     params.locale === 'ru' ? 'Russian' : params.locale === 'en' ? 'English' : 'Uzbek (Latin script)';
   const block = candidates.map((c, i) => `[${i + 1}] ${c.name} (${c.dt})\n${c.transcript}`).join('\n\n');
   const prompt = [
-    `Analyze these unanswered travel-agency chats in ${langRule}.`,
-    'For EACH chat write 1 short status note (what happened) and 1 polite ready-to-send draft reply (for the staff member to review — never auto-sent).',
-    'Keep it concise, numbered, formatted for Telegram (plain text, no markdown tables).',
+    `Briefly summarize ONLY these genuinely unread travel-agency client inquiries in ${langRule}.`,
+    'For each inquiry write 1 short line stating what the client is asking (visa, tour package, ticket, price, date). Do NOT include already-answered messages or draft-edit blocks.',
     block,
   ].join('\n\n');
 
   const res = await runAiTask(params.firmaId || 1, 'xulosa', prompt, { locale: params.locale });
   if (!res.ok) {
     const fallback =
-      `📊 ${params.userName}\n${statsLine}${answeredLine}\n\n⏳ Javob kutayotganlar (${candidates.length}):\n` +
+      `⏳ ${candidates.length} ta o‘qilmagan murojaat:\n` +
       candidates.map((c, i) => `${i + 1}) ${c.name} (${c.dt})`).join('\n');
     return { ok: false, text: fallback, chatCount: candidates.length, error: res.error };
   }
 
-  const header = `🤖 AI tahlil (faqat CRM botga) — ${params.userName}\n${statsLine}${answeredLine}\n\n`;
+  const header = `📩 O‘qilmagan mijoz murojaatlari (${candidates.length}) — ${params.userName}\n\n`;
   return { ok: true, text: (header + res.text).slice(0, 3900), chatCount: candidates.length };
 }
 

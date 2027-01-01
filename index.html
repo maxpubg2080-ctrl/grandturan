@@ -17,16 +17,157 @@
     <link rel="manifest" href="/manifest.json" />
     <script>
       (function () {
+        var resolved = 'fazo';
         try {
           var mode = localStorage.getItem('gt_theme_mode') || 'fazo';
           var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-          var resolved = mode === 'auto' ? (prefersDark ? 'dark' : 'light') : mode;
+          resolved = mode === 'auto' ? (prefersDark ? 'dark' : 'light') : mode;
           document.documentElement.setAttribute('data-theme', resolved);
           if (resolved === 'dark' || resolved === 'fazo') document.documentElement.classList.add('dark');
           if (resolved === 'fazo') document.documentElement.classList.add('fazo');
           var accent = localStorage.getItem('gt_accent');
           if (accent) document.documentElement.style.setProperty('--accent', accent);
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'fazo');
+          document.documentElement.classList.add('dark', 'fazo');
+        }
+        document.documentElement.style.backgroundColor = resolved === 'light' ? '#f6f7f9' : '#050a18';
+        document.documentElement.style.color = resolved === 'light' ? '#0f172a' : '#f1f5f9';
+
+        function clearLegacySwAndCaches() {
+          var tasks = [];
+          try {
+            if ('serviceWorker' in navigator) {
+              tasks.push(
+                navigator.serviceWorker.getRegistrations().then(function (regs) {
+                  return Promise.all(regs.map(function (r) { return r.unregister(); }));
+                }).catch(function () {})
+              );
+            }
+            if ('caches' in window) {
+              tasks.push(
+                caches.keys().then(function (keys) {
+                  return Promise.all(keys.filter(function (k) { return k.indexOf('grandturan-') === 0; }).map(function (k) { return caches.delete(k); }));
+                }).catch(function () {})
+              );
+            }
+          } catch (e) {}
+          return Promise.all(tasks);
+        }
+
+        // Proactively clear stale preview service workers/caches BEFORE module scripts load
+        var isDevPreview = false;
+        try {
+          var host = location.hostname || '';
+          isDevPreview = host === 'localhost' || host === '127.0.0.1' || host.indexOf('ais-dev-') === 0;
+          if (isDevPreview) clearLegacySwAndCaches();
         } catch (e) {}
+
+        var bootErrors = [];
+        var retriedOnce = false;
+
+        function showBootFallback(msg) {
+          var root = document.getElementById('root');
+          if (!root || root.children.length > 0) return;
+          if (document.getElementById('gt-boot-err')) {
+            var detail = document.getElementById('gt-boot-err-msg');
+            if (detail && msg) detail.textContent = msg;
+            return;
+          }
+          var wrap = document.createElement('div');
+          wrap.id = 'gt-boot-err';
+          wrap.setAttribute('style', 'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#050a18;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;text-align:center');
+          var card = document.createElement('div');
+          card.setAttribute('style', 'max-width:460px;width:100%;padding:24px;border-radius:16px;background:#0f172a;border:1px solid #1e293b;box-shadow:0 20px 50px rgba(0,0,0,0.5)');
+          var title = document.createElement('h1');
+          title.textContent = 'GrandTuran CRM yuklanmadi';
+          title.setAttribute('style', 'margin:0 0 8px;font-size:18px;font-weight:700;color:#fff');
+          var desc = document.createElement('p');
+          desc.textContent = 'Eski kesh yoki tarmoq xatoligi sabab sahifa ochilmadi. Quyidagi tugma orqali tozalab qayta oching.';
+          desc.setAttribute('style', 'margin:0 0 12px;font-size:13px;line-height:1.5;color:#94a3b8');
+          var errBox = document.createElement('p');
+          errBox.id = 'gt-boot-err-msg';
+          errBox.textContent = msg || 'Timeout waiting for application modules.';
+          errBox.setAttribute('style', 'margin:0 0 16px;padding:10px 12px;border-radius:8px;background:#020617;color:#fda4af;font-size:12px;word-break:break-word;text-align:left;white-space:pre-wrap');
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.textContent = 'Keshni tozalab qayta yuklash';
+          btn.setAttribute('style', 'padding:10px 18px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:13px;font-weight:600;cursor:pointer');
+          btn.onclick = function () {
+            try { sessionStorage.removeItem('gt_boot_reloaded'); } catch (e) {}
+            clearLegacySwAndCaches().then(function () { location.reload(); }, function () { location.reload(); });
+          };
+          card.appendChild(title);
+          card.appendChild(desc);
+          card.appendChild(errBox);
+          card.appendChild(btn);
+          wrap.appendChild(card);
+          root.appendChild(wrap);
+
+          // Probe /src/main.tsx so if loading fails again we show exact HTTP status/type
+          try {
+            var swCtrl = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+            fetch('/src/main.tsx', { cache: 'no-store' })
+              .then(function (r) {
+                var ct = r.headers.get('content-type') || 'none';
+                return r.text().then(function (t) {
+                  var d = document.getElementById('gt-boot-err-msg');
+                  if (d) {
+                    d.textContent = (msg ? msg + '\n' : '') + 'status=' + r.status + ' type=' + ct + ' sw=' + swCtrl + (r.ok ? '' : '\n' + t.slice(0, 120));
+                  }
+                });
+              })
+              .catch(function (fe) {
+                var d = document.getElementById('gt-boot-err-msg');
+                if (d) d.textContent = (msg ? msg + '\n' : '') + 'fetch_err=' + String(fe) + ' sw=' + swCtrl;
+              });
+          } catch (e) {}
+        }
+
+        function handleBootFailure(msg) {
+          var root = document.getElementById('root');
+          if (!root || root.children.length > 0) return;
+          if (msg) bootErrors.push(String(msg));
+
+          // Auto-heal once if a stale Service Worker was controlling this tab
+          var hasSwCtrl = false;
+          try { hasSwCtrl = !!(navigator.serviceWorker && navigator.serviceWorker.controller); } catch (e) {}
+          var alreadyReloaded = false;
+          try { alreadyReloaded = sessionStorage.getItem('gt_boot_reloaded') === '1'; } catch (e) {}
+          if (isDevPreview && (hasSwCtrl || !alreadyReloaded) && !retriedOnce) {
+            retriedOnce = true;
+            try { sessionStorage.setItem('gt_boot_reloaded', '1'); } catch (e) {}
+            clearLegacySwAndCaches().then(function () {
+              if (hasSwCtrl) {
+                location.reload();
+              } else {
+                setTimeout(function () { showBootFallback(bootErrors.join(' | ').slice(0, 300)); }, 1500);
+              }
+            });
+            return;
+          }
+          setTimeout(function () { showBootFallback(bootErrors.join(' | ').slice(0, 300)); }, 1500);
+        }
+
+        window.addEventListener('error', function (e) {
+          var msg = (e && (e.message || (e.target && e.target.src))) || '';
+          if (msg) handleBootFailure(msg);
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (e) {
+          var r = e && e.reason;
+          var msg = r ? (r.message || String(r)) : '';
+          if (msg) handleBootFailure(msg);
+        });
+
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (root && root.children.length > 0) {
+            try { sessionStorage.removeItem('gt_boot_reloaded'); } catch (e) {}
+          } else {
+            showBootFallback(bootErrors.join(' | ').slice(0, 300) || 'Module scripts did not finish mounting.');
+          }
+        }, 12000);
       })();
     </script>
   </head>
@@ -35,4 +176,3 @@
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

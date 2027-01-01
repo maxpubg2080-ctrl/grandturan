@@ -67,6 +67,21 @@ const chatUpload = multer({
   limits: { fileSize: 20 * 1024 * 1024 },
 });
 
+const BG_UPLOAD_DIR = path.join(UPLOAD_DIR, 'bg');
+fs.mkdirSync(BG_UPLOAD_DIR, { recursive: true });
+const bgUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => cb(null, BG_UPLOAD_DIR),
+    filename: (req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase();
+      const safeExt = ['.jpg', '.jpeg', '.png', '.webp', '.mp4', '.webm', '.mov', '.m4v'].includes(ext) ? ext : '.bin';
+      const uid = Number((req as any).user?.id || 0);
+      cb(null, `fon-u${uid}-${Date.now()}${safeExt}`);
+    },
+  }),
+  limits: { fileSize: 40 * 1024 * 1024 },
+});
+
 // Load i18n JSON dictionaries from disk
 const I18N_DICTS: Record<Locale, Record<string, string>> = {
   uz: JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'i18n/uz.json'), 'utf-8')),
@@ -88,6 +103,7 @@ interface AuthUser {
   til: Locale;
   mavzu: string;
   rang: string;
+  rang2?: string;
   fon: string;
   oylik_maqsad: number;
   bonus_foiz: number;
@@ -109,6 +125,7 @@ interface FirmRow {
   ai_limit: number;
   mavzu: string;
   rang: string;
+  rang2?: string;
   fon: string;
   fon_shaffoflik: number;
   fon_blur: number;
@@ -185,12 +202,12 @@ function createSession(req: Request, res: Response, payload: { uid?: number; pen
 function loadUserById(id: number): AuthUser | null {
   const row = db
     .prepare(
-      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telegram_raqam, telefon, faol, til, mavzu, rang, fon, oylik_maqsad, bonus_foiz, COALESCE(avatar_url, '') as avatar_url
+      `SELECT id, firma_id, ism, login, rol, token, tg_chat, telegram_raqam, telefon, faol, til, mavzu, rang, COALESCE(rang2, '') as rang2, fon, oylik_maqsad, bonus_foiz, COALESCE(avatar_url, '') as avatar_url
        FROM users WHERE id = ?`
     )
     .get(id) as AuthUser | undefined;
   if (!row || !row.faol) return null;
-  return { ...row, telegram_raqam: String(row.telegram_raqam || ''), avatar_url: String(row.avatar_url || ''), til: normalizeLocale(row.til) };
+  return { ...row, rang2: String(row.rang2 || ''), telegram_raqam: String(row.telegram_raqam || ''), avatar_url: String(row.avatar_url || ''), til: normalizeLocale(row.til) };
 }
 
 function findTelegramPhoneConflict(phone: string, excludeUserId?: number): { id: number; login: string } | undefined {
@@ -294,11 +311,13 @@ app.get('/manifest.json', (req, res) => {
     short_name: 'GrandTuran',
     start_url: '/',
     display: 'standalone',
-    background_color: '#F7F8FA',
+    background_color: '#050A18',
     theme_color: themeColor,
     icons: [
-      { src: '/icons/icon-192.svg', sizes: '192x192', type: 'image/svg+xml', purpose: 'any maskable' },
-      { src: '/icons/icon-512.svg', sizes: '512x512', type: 'image/svg+xml', purpose: 'any maskable' },
+      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
   });
 });
@@ -1033,7 +1052,7 @@ app.post('/api/auth/logout', (req, res) => {
 
 app.post('/api/auth/preferences', requireAuth, (req, res) => {
   const { user, firm } = getReqUser(req);
-  const { til, mavzu, rang, fon } = req.body || {};
+  const { til, mavzu, rang, rang2, fon } = req.body || {};
   if (til && ['uz', 'ru', 'en'].includes(til)) {
     db.prepare(`UPDATE users SET til = ? WHERE id = ?`).run(til, user.id);
   }
@@ -1042,6 +1061,9 @@ app.post('/api/auth/preferences', requireAuth, (req, res) => {
   }
   if (rang !== undefined && (rang === '' || isValidHex(rang))) {
     db.prepare(`UPDATE users SET rang = ? WHERE id = ?`).run(rang, user.id);
+  }
+  if (rang2 !== undefined && (rang2 === '' || isValidHex(rang2))) {
+    db.prepare(`UPDATE users SET rang2 = ? WHERE id = ?`).run(rang2 ? rang2.toUpperCase() : '', user.id);
   }
   if (fon !== undefined) {
     db.prepare(`UPDATE users SET fon = ? WHERE id = ?`).run(String(fon), user.id);
@@ -2303,7 +2325,17 @@ app.get('/api/chats', requireAuth, (req, res) => {
       user
     )
   );
-  res.json(rows);
+  // Deduplicate any legacy split rows for the exact same Telegram peer
+  const deduped: Array<Record<string, unknown>> = [];
+  const seenPeers = new Set<string>();
+  for (const r of rows) {
+    const ext = String(r.tashqi_id || '').trim();
+    const key = ext ? `${r.masul_id}:${r.kanal}:${ext}` : `id:${r.id}`;
+    if (seenPeers.has(key)) continue;
+    seenPeers.add(key);
+    deduped.push(r);
+  }
+  res.json(deduped);
 });
 
 app.get('/api/chats/media/:filename', requireAuth, (req, res) => {
@@ -3467,6 +3499,29 @@ app.get('/api/audit', requireAuth, (req, res) => {
   res.json(rows);
 });
 
+app.delete('/api/audit/:id', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'audit')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) return res.status(400).json({ error: 'INVALID_INPUT' });
+  if (user.rol === 'ega') {
+    db.prepare(`DELETE FROM audit WHERE id = ?`).run(id);
+  } else {
+    db.prepare(`DELETE FROM audit WHERE id = ? AND firma_id = ?`).run(id, user.firma_id!);
+  }
+  res.json({ ok: true, id });
+});
+
+app.delete('/api/audit', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (!canAccessRoute(user.rol, 'audit')) return res.status(403).json({ error: 'FORBIDDEN' });
+  const info =
+    user.rol === 'ega'
+      ? db.prepare(`DELETE FROM audit`).run()
+      : db.prepare(`DELETE FROM audit WHERE firma_id = ?`).run(user.firma_id!);
+  res.json({ ok: true, deleted: Number(info.changes || 0) });
+});
+
 // ---------------------------------------------------------------------------
 // 11. SETTINGS & DESIGN (§4 & §9)
 // ---------------------------------------------------------------------------
@@ -3517,7 +3572,8 @@ app.post('/api/settings/design', requireAuth, (req, res) => {
   const { user, firm } = getReqUser(req);
   const b = req.body || {};
   const mavzu = ['light', 'dark', 'fazo', 'auto'].includes(b.mavzu) ? b.mavzu : 'light';
-  const rang = isValidHex(b.rang) ? b.rang.toUpperCase() : '#1F5EFF';
+  const rang = isValidHex(b.rang) ? b.rang.toUpperCase() : '#0146D1';
+  const rang2 = b.rang2 && isValidHex(b.rang2) ? b.rang2.toUpperCase() : '';
   const fon = String(b.fon || 'none');
   const shaffoflik = Math.max(0, Math.min(90, Number(b.fon_shaffoflik ?? 72)));
   const blur = Math.max(0, Math.min(12, Number(b.fon_blur ?? 0)));
@@ -3525,38 +3581,60 @@ app.post('/api/settings/design', requireAuth, (req, res) => {
   const radius = Number(b.radius) === 6 ? 6 : 14;
 
   // Save per user always; if boss, also persist firm-wide branding so PDF/portal match
-  db.prepare(`UPDATE users SET mavzu = ?, rang = ?, fon = ? WHERE id = ?`).run(mavzu, rang, fon, user.id);
+  db.prepare(`UPDATE users SET mavzu = ?, rang = ?, rang2 = ?, fon = ? WHERE id = ?`).run(mavzu, rang, rang2, fon, user.id);
   if (firm && user.rol === 'boshliq') {
     db.prepare(
-      `UPDATE firmalar SET mavzu = ?, rang = ?, fon = ?, fon_shaffoflik = ?, fon_blur = ?, zichlik = ?, radius = ? WHERE id = ?`
-    ).run(mavzu, rang, fon, shaffoflik, blur, zichlik, radius, firm.id);
+      `UPDATE firmalar SET mavzu = ?, rang = ?, rang2 = ?, fon = ?, fon_shaffoflik = ?, fon_blur = ?, zichlik = ?, radius = ? WHERE id = ?`
+    ).run(mavzu, rang, rang2, fon, shaffoflik, blur, zichlik, radius, firm.id);
   }
   res.json({ ok: true, user: loadUserById(user.id), firm: loadFirm(user.firma_id) });
 });
 
-app.post('/api/settings/design/background', requireAuth, upload.single('bg'), (req, res) => {
+app.post('/api/settings/design/background', requireAuth, bgUpload.single('bg'), (req, res) => {
   const { user, firm } = getReqUser(req);
   if (!req.file) return res.status(400).json({ error: 'NO_FILE' });
-  if (req.file.size > 2 * 1024 * 1024) return res.status(400).json({ error: 'BG_TOO_LARGE' });
   const ext = path.extname(req.file.originalname || '').toLowerCase();
-  if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return res.status(400).json({ error: 'INVALID_IMAGE' });
+  const isImage = ['.jpg', '.jpeg', '.png', '.webp'].includes(ext);
+  const isVideo = ['.mp4', '.webm', '.mov', '.m4v'].includes(ext);
+  if (!isImage && !isVideo) {
+    try { fs.unlinkSync(req.file.path); } catch { /* ignore */ }
+    return res.status(400).json({ error: 'INVALID_MEDIA' });
+  }
+  if (isImage && req.file.size > 4 * 1024 * 1024) {
+    try { fs.unlinkSync(req.file.path); } catch { /* ignore */ }
+    return res.status(400).json({ error: 'BG_TOO_LARGE' });
+  }
+  if (isVideo && req.file.size > 40 * 1024 * 1024) {
+    try { fs.unlinkSync(req.file.path); } catch { /* ignore */ }
+    return res.status(400).json({ error: 'BG_TOO_LARGE' });
+  }
 
-  const bgDir = path.join(UPLOAD_DIR, 'bg');
-  fs.mkdirSync(bgDir, { recursive: true });
-  const name = `fon-u${user.id}-${Date.now()}${ext}`;
-  fs.writeFileSync(path.join(bgDir, name), req.file.buffer);
+  const name = path.basename(req.file.path);
   const url = `/api/bg/${name}`;
   db.prepare(`UPDATE users SET fon = ? WHERE id = ?`).run(url, user.id);
   if (firm && user.rol === 'boshliq') {
     db.prepare(`UPDATE firmalar SET fon = ? WHERE id = ?`).run(url, firm.id);
   }
-  res.json({ ok: true, url });
+  res.json({ ok: true, url, mediaType: isVideo ? 'video' : 'image' });
 });
 
 app.get('/api/bg/:filename', (req, res) => {
   const safeName = path.basename(req.params.filename);
-  const abs = path.join(UPLOAD_DIR, 'bg', safeName);
+  const abs = path.join(BG_UPLOAD_DIR, safeName);
   if (!fs.existsSync(abs)) return res.status(404).send('Not found');
+  const ext = path.extname(safeName).toLowerCase();
+  const mimeMap: Record<string, string> = {
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mov': 'video/quicktime',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.webp': 'image/webp',
+  };
+  if (mimeMap[ext]) res.type(mimeMap[ext]);
+  res.setHeader('Cache-Control', 'public, max-age=86400');
   res.sendFile(abs);
 });
 
@@ -3564,12 +3642,267 @@ app.get('/api/bg/:filename', (req, res) => {
 // 12. EXCEL EXPORTS & IMPORT WIZARD (§11)
 // ---------------------------------------------------------------------------
 
+function getExcelLocale(req: express.Request, user: { til?: string }): 'uz' | 'ru' | 'en' {
+  const q = String(req.query.til || user?.til || 'uz').toLowerCase().slice(0, 2);
+  if (q === 'ru' || q === 'en') return q;
+  return 'uz';
+}
+
+function roundMoney(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+const EXCEL_LABELS = {
+  uz: {
+    dealsSheet: 'Savdolar',
+    dealsFile: 'savdolar.xlsx',
+    clientsSheet: 'Mijozlar',
+    clientsFile: 'mijozlar.xlsx',
+    debtsSheet: 'Qarzlar',
+    debtsFile: 'qarzlar.xlsx',
+    auditSheet: 'Audit',
+    auditFile: 'audit.xlsx',
+    expensesSheet: 'Rasxodlar',
+    expensesFile: 'rasxodlar.xlsx',
+    archiveSheet: 'Arxiv',
+    archiveFile: 'arxiv.xlsx',
+    archiveTplFile: 'arxiv_namuna.xlsx',
+    sampleFile: 'namuna.xlsx',
+    cols: {
+      id: 'ID',
+      date: 'Sana',
+      client: 'Mijoz',
+      type: 'Tur',
+      route: "Yo'nalish",
+      pax: 'Odam',
+      netto: 'Netto (Tannarx)',
+      brutto: 'Brutto (Sotuv)',
+      paid: "To'langan",
+      debt: 'Qarz',
+      profit: 'Foyda / Zarar',
+      currency: 'Valyuta',
+      stage: 'Bosqich',
+      responsible: "Mas'ul",
+      name: 'Ism',
+      phone: 'Telefon',
+      telegram: 'Telegram',
+      source: 'Manba',
+      birthday: "Tug'ilgan kun",
+      dueDate: 'Muddat',
+      time: 'Vaqt',
+      user: 'Foydalanuvchi',
+      action: 'Amal',
+      table: 'Jadval',
+      before: 'Oldingi',
+      after: 'Keyingi',
+      firm: 'Firma',
+      note: 'Sabab / Izoh',
+      amount: 'Summa',
+      month: 'Oy',
+      title: 'Sarlavha',
+      detail: 'Tafsilot',
+    },
+    stages: {
+      yangi: 'Yangi',
+      jarayonda: 'Jarayonda',
+      taklif: 'Taklif',
+      yopildi: 'Yopildi',
+      bekor: 'Bekor',
+    } as Record<string, string>,
+    types: {
+      avia: 'Aviabilet',
+      tur: 'Tur paket',
+      viza: 'Viza',
+      visa: 'Viza',
+      mehmonxona: 'Mehmonxona',
+      savdo: 'Savdo',
+      zarar: 'Zarar',
+      mijoz: 'Mijoz',
+      rasxod: 'Rasxod',
+    } as Record<string, string>,
+    summary: {
+      totalDeals: 'Jami savdolar',
+      totalProfit: 'Umumiy foyda (+)',
+      totalLoss: 'Umumiy ziyon (-)',
+      netProfit: 'Sof foyda (Savdolardan)',
+      totalExpenses: 'Umumiy rasxod',
+      overallNet: 'Yakuniy sof foyda (Rasxoddan keyin)',
+      totalClients: 'Jami mijozlar',
+      totalDebts: 'Jami qarzlar',
+      totalAudit: 'Jami yozuvlar',
+      totalRecords: 'Jami yozuvlar',
+    },
+  },
+  ru: {
+    dealsSheet: 'Сделки',
+    dealsFile: 'sdelki.xlsx',
+    clientsSheet: 'Клиенты',
+    clientsFile: 'klienty.xlsx',
+    debtsSheet: 'Долги',
+    debtsFile: 'dolgi.xlsx',
+    auditSheet: 'Аудит',
+    auditFile: 'audit.xlsx',
+    expensesSheet: 'Расходы',
+    expensesFile: 'rashody.xlsx',
+    archiveSheet: 'Архив',
+    archiveFile: 'arhiv.xlsx',
+    archiveTplFile: 'arhiv_shablon.xlsx',
+    sampleFile: 'shablon.xlsx',
+    cols: {
+      id: 'ID',
+      date: 'Дата',
+      client: 'Клиент',
+      type: 'Тип',
+      route: 'Направление',
+      pax: 'Чел.',
+      netto: 'Нетто (Себест.)',
+      brutto: 'Брутто (Продажа)',
+      paid: 'Оплачено',
+      debt: 'Долг',
+      profit: 'Прибыль / Убыток',
+      currency: 'Валюта',
+      stage: 'Этап',
+      responsible: 'Ответственный',
+      name: 'Имя',
+      phone: 'Телефон',
+      telegram: 'Telegram',
+      source: 'Источник',
+      birthday: 'День рождения',
+      dueDate: 'Срок',
+      time: 'Время',
+      user: 'Пользователь',
+      action: 'Действие',
+      table: 'Таблица',
+      before: 'До',
+      after: 'После',
+      firm: 'Фирма',
+      note: 'Причина / Комментарий',
+      amount: 'Сумма',
+      month: 'Месяц',
+      title: 'Название',
+      detail: 'Детали',
+    },
+    stages: {
+      yangi: 'Новая',
+      jarayonda: 'В работе',
+      taklif: 'Предложение',
+      yopildi: 'Закрыта',
+      bekor: 'Отмена',
+    } as Record<string, string>,
+    types: {
+      avia: 'Авиабилет',
+      tur: 'Турпакет',
+      viza: 'Виза',
+      visa: 'Виза',
+      mehmonxona: 'Отель',
+      savdo: 'Сделка',
+      zarar: 'Убыток',
+      mijoz: 'Клиент',
+      rasxod: 'Расход',
+    } as Record<string, string>,
+    summary: {
+      totalDeals: 'Итого сделок',
+      totalProfit: 'Общая прибыль (+)',
+      totalLoss: 'Общий убыток (-)',
+      netProfit: 'Чистая прибыль (от сделок)',
+      totalExpenses: 'Итого расходы',
+      overallNet: 'Итоговая чистая прибыль (после расходов)',
+      totalClients: 'Всего клиентов',
+      totalDebts: 'Итого долгов',
+      totalAudit: 'Всего записей',
+      totalRecords: 'Всего записей',
+    },
+  },
+  en: {
+    dealsSheet: 'Deals',
+    dealsFile: 'deals.xlsx',
+    clientsSheet: 'Clients',
+    clientsFile: 'clients.xlsx',
+    debtsSheet: 'Debts',
+    debtsFile: 'debts.xlsx',
+    auditSheet: 'Audit',
+    auditFile: 'audit.xlsx',
+    expensesSheet: 'Expenses',
+    expensesFile: 'expenses.xlsx',
+    archiveSheet: 'Archive',
+    archiveFile: 'archive.xlsx',
+    archiveTplFile: 'archive_template.xlsx',
+    sampleFile: 'sample.xlsx',
+    cols: {
+      id: 'ID',
+      date: 'Date',
+      client: 'Client',
+      type: 'Type',
+      route: 'Route',
+      pax: 'Pax',
+      netto: 'Netto (Cost)',
+      brutto: 'Brutto (Sale)',
+      paid: 'Paid',
+      debt: 'Debt',
+      profit: 'Profit / Loss',
+      currency: 'Currency',
+      stage: 'Stage',
+      responsible: 'Responsible',
+      name: 'Name',
+      phone: 'Phone',
+      telegram: 'Telegram',
+      source: 'Source',
+      birthday: 'Birthday',
+      dueDate: 'Due Date',
+      time: 'Time',
+      user: 'User',
+      action: 'Action',
+      table: 'Table',
+      before: 'Before',
+      after: 'After',
+      firm: 'Firm',
+      note: 'Reason / Note',
+      amount: 'Amount',
+      month: 'Month',
+      title: 'Title',
+      detail: 'Details',
+    },
+    stages: {
+      yangi: 'New',
+      jarayonda: 'In Progress',
+      taklif: 'Proposal',
+      yopildi: 'Closed',
+      bekor: 'Cancelled',
+    } as Record<string, string>,
+    types: {
+      avia: 'Flight Ticket',
+      tur: 'Tour Package',
+      viza: 'Visa',
+      visa: 'Visa',
+      mehmonxona: 'Hotel',
+      savdo: 'Deal',
+      zarar: 'Loss',
+      mijoz: 'Client',
+      rasxod: 'Expense',
+    } as Record<string, string>,
+    summary: {
+      totalDeals: 'Total Deals',
+      totalProfit: 'Total Profit (+)',
+      totalLoss: 'Total Loss (-)',
+      netProfit: 'Net Profit (Deals)',
+      totalExpenses: 'Total Expenses',
+      overallNet: 'Overall Net Profit (After Expenses)',
+      totalClients: 'Total Clients',
+      totalDebts: 'Total Debts',
+      totalAudit: 'Total Records',
+      totalRecords: 'Total Records',
+    },
+  },
+};
+
 app.get('/api/export/deals.xlsx', requireAuth, async (req, res) => {
   const { user, firm } = getReqUser(req);
+  const loc = getExcelLocale(req, user);
+  const L = EXCEL_LABELS[loc];
   const sc = scopeSql('s', user);
   const rows = db
     .prepare(
-      `SELECT s.id, s.muddat, m.ism as mijoz, s.tur, s.yonalish, s.odam, s.xarajat, s.summa,
+      `SELECT s.id, s.muddat, m.ism as mijoz, s.tur, s.yonalish, s.odam, s.xarajat, s.summa, s.valyuta,
               COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid,
               s.bosqich, u.ism as masul
        FROM savdolar s
@@ -3579,59 +3912,219 @@ app.get('/api/export/deals.xlsx', requireAuth, async (req, res) => {
     )
     .all(...sc.params) as Array<Record<string, unknown>>;
 
-  const buf = await buildStyledWorkbook({
-    sheetName: 'Deals',
-    accentHex: firm?.rang || '#1F5EFF',
-    columns: [
-      { header: 'ID', key: 'id', width: 8 },
-      { header: 'Date', key: 'muddat', width: 13 },
-      { header: 'Client', key: 'mijoz', width: 22 },
-      { header: 'Type', key: 'tur', width: 12 },
-      { header: 'Route', key: 'yonalish', width: 28 },
-      { header: 'Pax', key: 'odam', width: 8 },
-      { header: 'Netto', key: 'xarajat', width: 12 },
-      { header: 'Brutto', key: 'summa', width: 12 },
-      { header: 'Paid', key: 'paid', width: 12 },
-      { header: 'Debt', key: 'debt', width: 12 },
-      { header: 'Profit', key: 'profit', width: 12 },
-      { header: 'Stage', key: 'bosqich', width: 12 },
-      { header: 'Responsible', key: 'masul', width: 20 },
-    ],
-    rows: rows.map((r) => ({
+  const expSc = scopeSql('r', user);
+  const expRows = db
+    .prepare(`SELECT r.valyuta, COALESCE(SUM(r.summa), 0) as total FROM rasxodlar r WHERE ${expSc.sql} GROUP BY r.valyuta`)
+    .all(...expSc.params) as Array<{ valyuta: string; total: number }>;
+  const expByCur: Record<string, number> = {};
+  for (const e of expRows) {
+    const c = String(e.valyuta || 'UZS').toUpperCase() === 'USD' ? 'USD' : 'UZS';
+    expByCur[c] = (expByCur[c] || 0) + Number(e.total || 0);
+  }
+
+  const byCur: Record<string, { count: number; pax: number; netto: number; brutto: number; paid: number; debt: number; profitPos: number; lossAbs: number }> = {};
+  const mappedRows = rows.map((r) => {
+    const cur = String(r.valyuta || 'USD').toUpperCase() === 'UZS' ? 'UZS' : 'USD';
+    const netto = Number(r.xarajat || 0);
+    const brutto = Number(r.summa || 0);
+    const paid = Number(r.paid || 0);
+    const debt = Math.max(0, brutto - paid);
+    const profit = brutto - netto;
+    const pax = Number(r.odam || 1);
+    if (!byCur[cur]) byCur[cur] = { count: 0, pax: 0, netto: 0, brutto: 0, paid: 0, debt: 0, profitPos: 0, lossAbs: 0 };
+    byCur[cur].count += 1;
+    byCur[cur].pax += pax;
+    byCur[cur].netto += netto;
+    byCur[cur].brutto += brutto;
+    byCur[cur].paid += paid;
+    byCur[cur].debt += debt;
+    if (profit >= 0) byCur[cur].profitPos += profit;
+    else byCur[cur].lossAbs += Math.abs(profit);
+
+    const rawTur = String(r.tur || '').toLowerCase();
+    const rawStage = String(r.bosqich || '').toLowerCase();
+    return {
       id: Number(r.id),
       muddat: String(r.muddat || ''),
       mijoz: String(r.mijoz || ''),
-      tur: String(r.tur || ''),
+      tur: L.types[rawTur] || String(r.tur || ''),
       yonalish: String(r.yonalish || ''),
-      odam: Number(r.odam || 1),
-      xarajat: Number(r.xarajat || 0),
-      summa: Number(r.summa || 0),
-      paid: Number(r.paid || 0),
-      debt: Math.max(0, Number(r.summa || 0) - Number(r.paid || 0)),
-      profit: Number(r.summa || 0) - Number(r.xarajat || 0),
-      bosqich: String(r.bosqich || ''),
+      odam: pax,
+      xarajat: roundMoney(netto),
+      summa: roundMoney(brutto),
+      paid: roundMoney(paid),
+      debt: roundMoney(debt),
+      profit: roundMoney(profit),
+      valyuta: cur,
+      bosqich: L.stages[rawStage] || String(r.bosqich || ''),
       masul: String(r.masul || ''),
-    })),
+    };
+  });
+
+  const currencies = Array.from(new Set([...Object.keys(byCur), ...Object.keys(expByCur)]));
+  if (currencies.length === 0) currencies.push('USD');
+  const summaryRows: Array<{ label: string; values: Record<string, string | number>; tone?: 'total' | 'profit' | 'loss' | 'debt' | 'expense' | 'net' }> = [];
+  for (const cur of currencies) {
+    const s = byCur[cur] || { count: 0, pax: 0, netto: 0, brutto: 0, paid: 0, debt: 0, profitPos: 0, lossAbs: 0 };
+    const netDeals = s.profitPos - s.lossAbs;
+    const expTotal = expByCur[cur] || 0;
+    const overallNet = netDeals - expTotal;
+    summaryRows.push({
+      label: `${L.summary.totalDeals} (${cur}: ${s.count})`,
+      values: {
+        odam: s.pax,
+        xarajat: roundMoney(s.netto),
+        summa: roundMoney(s.brutto),
+        paid: roundMoney(s.paid),
+        debt: roundMoney(s.debt),
+        profit: roundMoney(netDeals),
+        valyuta: cur,
+      },
+      tone: 'total',
+    });
+    summaryRows.push({
+      label: `${L.summary.totalProfit} (${cur})`,
+      values: { profit: roundMoney(s.profitPos), valyuta: cur },
+      tone: 'profit',
+    });
+    summaryRows.push({
+      label: `${L.summary.totalLoss} (${cur})`,
+      values: { profit: -roundMoney(s.lossAbs), valyuta: cur },
+      tone: 'loss',
+    });
+    summaryRows.push({
+      label: `${L.summary.totalExpenses} (${cur})`,
+      values: { profit: -roundMoney(expTotal), valyuta: cur },
+      tone: 'expense',
+    });
+    summaryRows.push({
+      label: `${L.summary.overallNet} (${cur})`,
+      values: { profit: roundMoney(overallNet), valyuta: cur },
+      tone: overallNet >= 0 ? 'net' : 'loss',
+    });
+  }
+
+  const buf = await buildStyledWorkbook({
+    sheetName: L.dealsSheet,
+    accentHex: firm?.rang || '#1F5EFF',
+    columns: [
+      { header: L.cols.id, key: 'id', width: 8 },
+      { header: L.cols.date, key: 'muddat', width: 13 },
+      { header: L.cols.client, key: 'mijoz', width: 22 },
+      { header: L.cols.type, key: 'tur', width: 14 },
+      { header: L.cols.route, key: 'yonalish', width: 28 },
+      { header: L.cols.pax, key: 'odam', width: 8 },
+      { header: L.cols.netto, key: 'xarajat', width: 16 },
+      { header: L.cols.brutto, key: 'summa', width: 16 },
+      { header: L.cols.paid, key: 'paid', width: 14 },
+      { header: L.cols.debt, key: 'debt', width: 14 },
+      { header: L.cols.profit, key: 'profit', width: 16 },
+      { header: L.cols.currency, key: 'valyuta', width: 10 },
+      { header: L.cols.stage, key: 'bosqich', width: 14 },
+      { header: L.cols.responsible, key: 'masul', width: 20 },
+    ],
+    rows: mappedRows,
+    summaryRows,
   });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', 'attachment; filename="savdolar.xlsx"');
+  res.setHeader('Content-Disposition', `attachment; filename="${L.dealsFile}"`);
+  res.send(buf);
+});
+
+app.get('/api/export/expenses.xlsx', requireAuth, async (req, res) => {
+  const { user, firm } = getReqUser(req);
+  const loc = getExcelLocale(req, user);
+  const L = EXCEL_LABELS[loc];
+  const sc = scopeSql('r', user);
+  const reqFirmId = user.rol === 'ega' ? Number(req.query.firma_id || 0) : 0;
+  const from = String(req.query.from || '').trim();
+  const to = String(req.query.to || '').trim();
+  let sql = `SELECT r.id, r.sana, f.nom as firma_nom, u.ism as masul_nom, r.izoh, r.summa, r.valyuta
+             FROM rasxodlar r
+             LEFT JOIN users u ON u.id = r.masul_id
+             LEFT JOIN firmalar f ON f.id = r.firma_id
+             WHERE ${sc.sql}`;
+  const params: Array<string | number> = [...sc.params];
+  if (user.rol === 'ega' && reqFirmId > 0) {
+    sql += ` AND r.firma_id = ?`;
+    params.push(reqFirmId);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(from)) {
+    sql += ` AND r.sana >= ?`;
+    params.push(from);
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(to)) {
+    sql += ` AND r.sana <= ?`;
+    params.push(to);
+  }
+  sql += ` ORDER BY r.sana DESC, r.id DESC LIMIT 2000`;
+  const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+
+  const totalsByCur: Record<string, { count: number; total: number }> = {};
+  const mappedRows = rows.map((r) => {
+    const cur = String(r.valyuta || 'UZS').toUpperCase() === 'USD' ? 'USD' : 'UZS';
+    const amt = Number(r.summa || 0);
+    if (!totalsByCur[cur]) totalsByCur[cur] = { count: 0, total: 0 };
+    totalsByCur[cur].count += 1;
+    totalsByCur[cur].total += amt;
+    return {
+      id: Number(r.id),
+      sana: String(r.sana || ''),
+      firma_nom: String(r.firma_nom || ''),
+      masul_nom: String(r.masul_nom || ''),
+      izoh: String(r.izoh || ''),
+      summa: roundMoney(amt),
+      valyuta: cur,
+    };
+  });
+
+  const summaryRows = Object.entries(totalsByCur).map(([cur, t]) => ({
+    label: `${L.summary.totalExpenses} (${cur}: ${t.count})`,
+    values: { summa: roundMoney(t.total), valyuta: cur },
+    tone: 'expense' as const,
+  }));
+
+  const buf = await buildStyledWorkbook({
+    sheetName: L.expensesSheet,
+    accentHex: firm?.rang || '#1F5EFF',
+    columns: [
+      { header: L.cols.id, key: 'id', width: 8 },
+      { header: L.cols.date, key: 'sana', width: 13 },
+      { header: L.cols.firm, key: 'firma_nom', width: 20 },
+      { header: L.cols.responsible, key: 'masul_nom', width: 20 },
+      { header: L.cols.note, key: 'izoh', width: 38 },
+      { header: L.cols.amount, key: 'summa', width: 16 },
+      { header: L.cols.currency, key: 'valyuta', width: 10 },
+    ],
+    rows: mappedRows,
+    summaryRows:
+      summaryRows.length > 0
+        ? summaryRows
+        : [{ label: `${L.summary.totalExpenses} (0)`, values: { summa: 0 }, tone: 'expense' }],
+  });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${L.expensesFile}"`);
   res.send(buf);
 });
 
 app.get('/api/export/clients.xlsx', requireAuth, async (req, res) => {
   const { user, firm } = getReqUser(req);
+  const loc = getExcelLocale(req, user);
+  const L = EXCEL_LABELS[loc];
   const sc = scopeSql('m', user);
-  const rows = db.prepare(`SELECT m.id, m.ism, m.telefon, m.telegram, m.manba, m.tugilgan_kun FROM mijozlar m WHERE ${sc.sql} ORDER BY m.id DESC`).all(...sc.params) as Array<Record<string, unknown>>;
+  const rows = db
+    .prepare(`SELECT m.id, m.ism, m.telefon, m.telegram, m.manba, m.tugilgan_kun FROM mijozlar m WHERE ${sc.sql} ORDER BY m.id DESC`)
+    .all(...sc.params) as Array<Record<string, unknown>>;
   const buf = await buildStyledWorkbook({
-    sheetName: 'Clients',
+    sheetName: L.clientsSheet,
     accentHex: firm?.rang || '#1F5EFF',
     columns: [
-      { header: 'ID', key: 'id', width: 8 },
-      { header: 'Ism', key: 'ism', width: 26 },
-      { header: 'Telefon', key: 'telefon', width: 18 },
-      { header: 'Telegram', key: 'telegram', width: 20 },
-      { header: 'Manba', key: 'manba', width: 14 },
-      { header: 'Birthday', key: 'tugilgan_kun', width: 14 },
+      { header: L.cols.id, key: 'id', width: 8 },
+      { header: L.cols.name, key: 'ism', width: 26 },
+      { header: L.cols.phone, key: 'telefon', width: 18 },
+      { header: L.cols.telegram, key: 'telegram', width: 20 },
+      { header: L.cols.source, key: 'manba', width: 14 },
+      { header: L.cols.birthday, key: 'tugilgan_kun', width: 14 },
     ],
     rows: rows.map((r) => ({
       id: Number(r.id),
@@ -3641,56 +4134,93 @@ app.get('/api/export/clients.xlsx', requireAuth, async (req, res) => {
       manba: String(r.manba || ''),
       tugilgan_kun: String(r.tugilgan_kun || ''),
     })),
+    summaryRows: [
+      { label: `${L.summary.totalClients}: ${rows.length}`, values: {}, tone: 'total' },
+    ],
   });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', 'attachment; filename="mijozlar.xlsx"');
+  res.setHeader('Content-Disposition', `attachment; filename="${L.clientsFile}"`);
   res.send(buf);
 });
 
 app.get('/api/export/debts.xlsx', requireAuth, async (req, res) => {
   const { user, firm } = getReqUser(req);
   if (!canAccessRoute(user.rol, 'qarzlar')) return res.status(403).send('Forbidden');
+  const loc = getExcelLocale(req, user);
+  const L = EXCEL_LABELS[loc];
   const sc = scopeSql('s', user);
   const rows = db
     .prepare(
-      `SELECT s.id, m.ism as mijoz, s.yonalish, s.summa, s.muddat,
+      `SELECT s.id, m.ism as mijoz, s.yonalish, s.summa, s.valyuta, s.muddat,
               COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid
        FROM savdolar s LEFT JOIN mijozlar m ON m.id = s.mijoz_id WHERE ${sc.sql}`
     )
     .all(...sc.params) as Array<Record<string, unknown>>;
 
+  const debtRows = rows.filter((r) => Number(r.summa) - Number(r.paid) > 0);
+  const byCur: Record<string, { count: number; summa: number; paid: number; debt: number }> = {};
+  const mappedRows = debtRows.map((r) => {
+    const cur = String(r.valyuta || 'USD').toUpperCase() === 'UZS' ? 'UZS' : 'USD';
+    const summa = Number(r.summa || 0);
+    const paid = Number(r.paid || 0);
+    const debt = summa - paid;
+    if (!byCur[cur]) byCur[cur] = { count: 0, summa: 0, paid: 0, debt: 0 };
+    byCur[cur].count += 1;
+    byCur[cur].summa += summa;
+    byCur[cur].paid += paid;
+    byCur[cur].debt += debt;
+    return {
+      id: Number(r.id),
+      mijoz: String(r.mijoz || ''),
+      yonalish: String(r.yonalish || ''),
+      summa: roundMoney(summa),
+      paid: roundMoney(paid),
+      debt: roundMoney(debt),
+      valyuta: cur,
+      muddat: String(r.muddat || ''),
+    };
+  });
+
+  const summaryRows = Object.entries(byCur).map(([cur, t]) => ({
+    label: `${L.summary.totalDebts} (${cur}: ${t.count})`,
+    values: {
+      summa: roundMoney(t.summa),
+      paid: roundMoney(t.paid),
+      debt: roundMoney(t.debt),
+      valyuta: cur,
+    },
+    tone: 'debt' as const,
+  }));
+
   const buf = await buildStyledWorkbook({
-    sheetName: 'Debts',
+    sheetName: L.debtsSheet,
     accentHex: firm?.rang || '#1F5EFF',
     columns: [
-      { header: 'Deal ID', key: 'id', width: 10 },
-      { header: 'Client', key: 'mijoz', width: 24 },
-      { header: 'Route', key: 'yonalish', width: 28 },
-      { header: 'Total', key: 'summa', width: 12 },
-      { header: 'Paid', key: 'paid', width: 12 },
-      { header: 'Debt', key: 'debt', width: 12 },
-      { header: 'Due Date', key: 'muddat', width: 14 },
+      { header: L.cols.id, key: 'id', width: 10 },
+      { header: L.cols.client, key: 'mijoz', width: 24 },
+      { header: L.cols.route, key: 'yonalish', width: 28 },
+      { header: L.cols.amount, key: 'summa', width: 14 },
+      { header: L.cols.paid, key: 'paid', width: 14 },
+      { header: L.cols.debt, key: 'debt', width: 14 },
+      { header: L.cols.currency, key: 'valyuta', width: 10 },
+      { header: L.cols.dueDate, key: 'muddat', width: 14 },
     ],
-    rows: rows
-      .filter((r) => Number(r.summa) - Number(r.paid) > 0)
-      .map((r) => ({
-        id: Number(r.id),
-        mijoz: String(r.mijoz || ''),
-        yonalish: String(r.yonalish || ''),
-        summa: Number(r.summa),
-        paid: Number(r.paid),
-        debt: Number(r.summa) - Number(r.paid),
-        muddat: String(r.muddat || ''),
-      })),
+    rows: mappedRows,
+    summaryRows:
+      summaryRows.length > 0
+        ? summaryRows
+        : [{ label: `${L.summary.totalDebts} (0)`, values: { summa: 0, paid: 0, debt: 0 }, tone: 'debt' }],
   });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', 'attachment; filename="qarzlar.xlsx"');
+  res.setHeader('Content-Disposition', `attachment; filename="${L.debtsFile}"`);
   res.send(buf);
 });
 
 app.get('/api/export/audit.xlsx', requireAuth, async (req, res) => {
   const { user, firm } = getReqUser(req);
   if (!canAccessRoute(user.rol, 'audit')) return res.status(403).send('Forbidden');
+  const loc = getExcelLocale(req, user);
+  const L = EXCEL_LABELS[loc];
   const rows = db
     .prepare(
       user.rol === 'ega'
@@ -3700,16 +4230,16 @@ app.get('/api/export/audit.xlsx', requireAuth, async (req, res) => {
     .all(...(user.rol === 'ega' ? [] : [user.firma_id!])) as Array<Record<string, unknown>>;
 
   const buf = await buildStyledWorkbook({
-    sheetName: 'Audit',
+    sheetName: L.auditSheet,
     accentHex: firm?.rang || '#1F5EFF',
     columns: [
-      { header: 'Time', key: 'vaqt', width: 20 },
-      { header: 'User', key: 'kim_nom', width: 20 },
-      { header: 'Action', key: 'amal', width: 12 },
-      { header: 'Table', key: 'jadval', width: 14 },
-      { header: 'ID', key: 'jadval_id', width: 8 },
-      { header: 'Before', key: 'eski', width: 32 },
-      { header: 'After', key: 'yangi', width: 32 },
+      { header: L.cols.time, key: 'vaqt', width: 20 },
+      { header: L.cols.user, key: 'kim_nom', width: 20 },
+      { header: L.cols.action, key: 'amal', width: 12 },
+      { header: L.cols.table, key: 'jadval', width: 14 },
+      { header: L.cols.id, key: 'jadval_id', width: 8 },
+      { header: L.cols.before, key: 'eski', width: 32 },
+      { header: L.cols.after, key: 'yangi', width: 32 },
     ],
     rows: rows.map((r) => ({
       vaqt: String(r.vaqt || ''),
@@ -3720,16 +4250,22 @@ app.get('/api/export/audit.xlsx', requireAuth, async (req, res) => {
       eski: String(r.eski || ''),
       yangi: String(r.yangi || ''),
     })),
+    summaryRows: [
+      { label: `${L.summary.totalAudit}: ${rows.length}`, values: {}, tone: 'total' },
+    ],
   });
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', 'attachment; filename="audit.xlsx"');
+  res.setHeader('Content-Disposition', `attachment; filename="${L.auditFile}"`);
   res.send(buf);
 });
 
-app.get('/api/import/sample.xlsx', requireAuth, async (_req, res) => {
-  const buf = await buildSampleImportWorkbook();
+app.get('/api/import/sample.xlsx', requireAuth, async (req, res) => {
+  const { user } = getReqUser(req);
+  const loc = getExcelLocale(req, user);
+  const L = EXCEL_LABELS[loc];
+  const buf = await buildSampleImportWorkbook(loc);
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', 'attachment; filename="namuna.xlsx"');
+  res.setHeader('Content-Disposition', `attachment; filename="${L.sampleFile}"`);
   res.send(buf);
 });
 
@@ -5262,52 +5798,56 @@ app.get('/api/archive', requireAuth, (req, res) => {
 app.get('/api/archive/template.xlsx', requireAuth, async (req, res) => {
   const { user } = getReqUser(req);
   if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
+  const loc = getExcelLocale(req, user);
+  const L = EXCEL_LABELS[loc];
   const wb = new ExcelJS.Workbook();
-  const s1 = wb.addWorksheet('Savdolar');
+  const s1 = wb.addWorksheet(L.dealsSheet);
   s1.columns = [
-    { header: 'oy', key: 'oy', width: 12 },
-    { header: 'sarlavha', key: 'sarlavha', width: 28 },
-    { header: 'tafsilot', key: 'tafsilot', width: 32 },
-    { header: 'summa', key: 'summa', width: 14 },
-    { header: 'foyda', key: 'foyda', width: 14 },
-    { header: 'valyuta', key: 'valyuta', width: 10 },
-    { header: 'telefon', key: 'telefon', width: 18 },
-    { header: 'telegram', key: 'telegram', width: 18 },
+    { header: L.cols.month, key: 'oy', width: 12 },
+    { header: L.cols.title, key: 'sarlavha', width: 28 },
+    { header: L.cols.detail, key: 'tafsilot', width: 32 },
+    { header: L.cols.amount, key: 'summa', width: 14 },
+    { header: L.cols.profit, key: 'foyda', width: 14 },
+    { header: L.cols.currency, key: 'valyuta', width: 10 },
+    { header: L.cols.phone, key: 'telefon', width: 18 },
+    { header: L.cols.telegram, key: 'telegram', width: 18 },
   ];
   s1.addRow({ oy: '2026-11', sarlavha: '1ta saudia visa', tafsilot: 'Eski CRM', summa: 115, foyda: 7, valyuta: 'USD', telefon: '+998507000500', telegram: '@Biletchi_Amaki' });
   s1.getRow(1).font = { bold: true };
 
-  const s2 = wb.addWorksheet('Mijozlar');
+  const s2 = wb.addWorksheet(L.clientsSheet);
   s2.columns = [
-    { header: 'oy', key: 'oy', width: 12 },
-    { header: 'ism', key: 'ism', width: 26 },
-    { header: 'telefon', key: 'telefon', width: 18 },
-    { header: 'telegram', key: 'telegram', width: 18 },
-    { header: 'izoh', key: 'izoh', width: 30 },
+    { header: L.cols.month, key: 'oy', width: 12 },
+    { header: L.cols.name, key: 'ism', width: 26 },
+    { header: L.cols.phone, key: 'telefon', width: 18 },
+    { header: L.cols.telegram, key: 'telegram', width: 18 },
+    { header: L.cols.note, key: 'izoh', width: 30 },
   ];
-  s2.addRow({ oy: '2026-11', ism: 'Ali Valiyev', telefon: '+998901234567', telegram: '@ali_travel', izoh: 'VIP mijoz' });
+  s2.addRow({ oy: '2026-11', ism: 'Ali Valiyev', telefon: '+998901234567', telegram: '@ali_travel', izoh: 'VIP' });
   s2.getRow(1).font = { bold: true };
 
-  const s3 = wb.addWorksheet('Rasxodlar');
+  const s3 = wb.addWorksheet(L.expensesSheet);
   s3.columns = [
-    { header: 'oy', key: 'oy', width: 12 },
-    { header: 'sarlavha', key: 'sarlavha', width: 28 },
-    { header: 'summa', key: 'summa', width: 14 },
-    { header: 'valyuta', key: 'valyuta', width: 10 },
-    { header: 'izoh', key: 'izoh', width: 30 },
+    { header: L.cols.month, key: 'oy', width: 12 },
+    { header: L.cols.title, key: 'sarlavha', width: 28 },
+    { header: L.cols.amount, key: 'summa', width: 14 },
+    { header: L.cols.currency, key: 'valyuta', width: 10 },
+    { header: L.cols.note, key: 'izoh', width: 30 },
   ];
-  s3.addRow({ oy: '2026-11', sarlavha: 'Ofis ijara', summa: 450, valyuta: 'USD', izoh: 'Noyabr rasxod' });
+  s3.addRow({ oy: '2026-11', sarlavha: 'Office rent', summa: 450, valyuta: 'USD', izoh: 'November' });
   s3.getRow(1).font = { bold: true };
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', 'attachment; filename="grandturan_archive_template.xlsx"');
+  res.setHeader('Content-Disposition', `attachment; filename="${L.archiveTplFile}"`);
   await wb.xlsx.write(res);
   res.end();
 });
 
 app.get('/api/archive/export.xlsx', requireAuth, async (req, res) => {
-  const { user } = getReqUser(req);
+  const { user, firm } = getReqUser(req);
   if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
+  const loc = getExcelLocale(req, user);
+  const L = EXCEL_LABELS[loc];
   const sc = scopeSql('a', user);
   const reqFirmId = user.rol === 'ega' ? Number(req.query.firma_id || 0) : 0;
   let sql = `SELECT a.*, f.nom as firma_nom, u.ism as masul_nom
@@ -5323,27 +5863,89 @@ app.get('/api/archive/export.xlsx', requireAuth, async (req, res) => {
   sql += ` ORDER BY a.oy DESC, a.id DESC`;
   const rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
 
-  const wb = new ExcelJS.Workbook();
-  const sheet = wb.addWorksheet('Arxiv');
-  sheet.columns = [
-    { header: 'Oy', key: 'oy', width: 12 },
-    { header: 'Firma', key: 'firma_nom', width: 20 },
-    { header: 'Xodim', key: 'masul_nom', width: 20 },
-    { header: 'Tur', key: 'tur', width: 12 },
-    { header: 'Sarlavha', key: 'sarlavha', width: 30 },
-    { header: 'Tafsilot', key: 'tafsilot', width: 34 },
-    { header: 'Summa', key: 'summa', width: 14 },
-    { header: 'Foyda / Zarar', key: 'foyda', width: 14 },
-    { header: 'Valyuta', key: 'valyuta', width: 10 },
-    { header: 'Sana', key: 'arxiv_vaqt', width: 20 },
-  ];
-  for (const r of rows) sheet.addRow(r);
-  sheet.getRow(1).font = { bold: true };
+  const byCur: Record<string, { count: number; totalSum: number; totalProfit: number; totalLoss: number; totalExp: number }> = {};
+  const mappedRows = rows.map((r) => {
+    const rawTur = String(r.tur || 'savdo').toLowerCase();
+    const cur = String(r.valyuta || 'USD').toUpperCase() === 'UZS' ? 'UZS' : 'USD';
+    const summa = Number(r.summa || 0);
+    const foyda = Number(r.foyda || 0);
+    if (!byCur[cur]) byCur[cur] = { count: 0, totalSum: 0, totalProfit: 0, totalLoss: 0, totalExp: 0 };
+    byCur[cur].count += 1;
+    if (rawTur === 'zarar') {
+      byCur[cur].totalLoss += Math.abs(foyda !== 0 ? foyda : summa);
+    } else if (rawTur === 'rasxod') {
+      byCur[cur].totalExp += Math.abs(summa);
+    } else {
+      byCur[cur].totalSum += Math.max(0, summa);
+      if (foyda >= 0) byCur[cur].totalProfit += foyda;
+      else byCur[cur].totalLoss += Math.abs(foyda);
+    }
+    return {
+      oy: String(r.oy || ''),
+      firma_nom: String(r.firma_nom || ''),
+      masul_nom: String(r.masul_nom || ''),
+      tur: L.types[rawTur] || rawTur,
+      sarlavha: String(r.sarlavha || ''),
+      tafsilot: String(r.tafsilot || ''),
+      summa: roundMoney(summa),
+      foyda: roundMoney(foyda),
+      valyuta: cur,
+      arxiv_vaqt: String(r.arxiv_vaqt || ''),
+    };
+  });
+
+  const summaryRows: Array<{ label: string; values: Record<string, string | number>; tone?: 'total' | 'profit' | 'loss' | 'debt' | 'expense' | 'net' }> = [];
+  for (const [cur, t] of Object.entries(byCur)) {
+    const netProfit = t.totalProfit - t.totalLoss - t.totalExp;
+    summaryRows.push({
+      label: `${L.summary.totalRecords} (${cur}: ${t.count})`,
+      values: { summa: roundMoney(t.totalSum), foyda: roundMoney(t.totalProfit - t.totalLoss), valyuta: cur },
+      tone: 'total',
+    });
+    summaryRows.push({
+      label: `${L.summary.totalProfit} (${cur})`,
+      values: { foyda: roundMoney(t.totalProfit), valyuta: cur },
+      tone: 'profit',
+    });
+    summaryRows.push({
+      label: `${L.summary.totalLoss} (${cur})`,
+      values: { foyda: -roundMoney(t.totalLoss), valyuta: cur },
+      tone: 'loss',
+    });
+    summaryRows.push({
+      label: `${L.summary.totalExpenses} (${cur})`,
+      values: { summa: roundMoney(t.totalExp), valyuta: cur },
+      tone: 'expense',
+    });
+    summaryRows.push({
+      label: `${L.summary.overallNet} (${cur})`,
+      values: { foyda: roundMoney(netProfit), valyuta: cur },
+      tone: netProfit >= 0 ? 'net' : 'loss',
+    });
+  }
+
+  const buf = await buildStyledWorkbook({
+    sheetName: L.archiveSheet,
+    accentHex: firm?.rang || '#1F5EFF',
+    columns: [
+      { header: L.cols.month, key: 'oy', width: 12 },
+      { header: L.cols.firm, key: 'firma_nom', width: 20 },
+      { header: L.cols.responsible, key: 'masul_nom', width: 20 },
+      { header: L.cols.type, key: 'tur', width: 14 },
+      { header: L.cols.title, key: 'sarlavha', width: 30 },
+      { header: L.cols.detail, key: 'tafsilot', width: 34 },
+      { header: L.cols.amount, key: 'summa', width: 14 },
+      { header: L.cols.profit, key: 'foyda', width: 16 },
+      { header: L.cols.currency, key: 'valyuta', width: 10 },
+      { header: L.cols.date, key: 'arxiv_vaqt', width: 20 },
+    ],
+    rows: mappedRows,
+    summaryRows,
+  });
 
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-  res.setHeader('Content-Disposition', 'attachment; filename="grandturan_archive.xlsx"');
-  await wb.xlsx.write(res);
-  res.end();
+  res.setHeader('Content-Disposition', `attachment; filename="${L.archiveFile}"`);
+  res.send(buf);
 });
 
 function parseFlexibleMonth(raw: unknown): string {
@@ -6745,7 +7347,7 @@ const supportUpload = multer({
       cb(null, `sup_${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`);
     },
   }),
-  limits: { fileSize: 40 * 1024 * 1024 },
+  limits: { fileSize: 80 * 1024 * 1024 },
 });
 
 function safeRemoveSupportMedia(mediaUrl?: string | null) {
@@ -6788,11 +7390,19 @@ app.post('/api/support/upload', requireAuth, (req, res) => {
     const isAudio =
       !isVideo &&
       (mime.startsWith('audio/') || /\.(ogg|opus|mp3|m4a|wav|aac|webm)$/i.test(orig));
-    if (!isImage && !isVideo && !isAudio) {
+    const isDoc =
+      mime === 'application/pdf' ||
+      mime === 'application/zip' ||
+      mime === 'application/x-zip-compressed' ||
+      mime === 'application/x-rar-compressed' ||
+      mime === 'application/vnd.rar' ||
+      mime === 'application/x-7z-compressed' ||
+      /\.(pdf|zip|rar|7z|docx?|xlsx?|csv|txt)$/i.test(orig);
+    if (!isImage && !isVideo && !isAudio && !isDoc) {
       try { fs.unlinkSync(f.path); } catch { /* ignore */ }
       return res.status(400).json({ error: 'INVALID_FILE_TYPE' });
     }
-    const kind: 'image' | 'video' | 'audio' = isImage ? 'image' : isVideo ? 'video' : 'audio';
+    const kind: 'image' | 'video' | 'audio' | 'file' = isImage ? 'image' : isVideo ? 'video' : isAudio ? 'audio' : 'file';
     const mediaUrl = `/api/support/media/${f.filename}`;
     const safeName = orig.slice(0, 120) || f.filename;
     res.json({
@@ -6833,8 +7443,20 @@ app.get('/api/support/media/:filename', requireAuth, (req, res) => {
     '.m4a': 'audio/mp4',
     '.wav': 'audio/wav',
     '.aac': 'audio/aac',
+    '.pdf': 'application/pdf',
+    '.zip': 'application/zip',
+    '.rar': 'application/vnd.rar',
+    '.7z': 'application/x-7z-compressed',
+    '.doc': 'application/msword',
+    '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    '.xls': 'application/vnd.ms-excel',
+    '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    '.csv': 'text/csv; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
   };
   if (mimeMap[ext]) res.setHeader('Content-Type', mimeMap[ext]);
+  const attachmentExts = new Set(['.zip', '.rar', '.7z', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt']);
+  res.setHeader('Content-Disposition', `${attachmentExts.has(ext) ? 'attachment' : 'inline'}; filename="${filename}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   return res.sendFile(fullPath);
 });
@@ -6844,7 +7466,7 @@ app.post('/api/support/threads/:id/messages', requireAuth, (req, res) => {
   const id = Number(req.params.id);
   const mediaUrl = String(req.body?.media_url || '').trim();
   const rawType = String(req.body?.media_type || '').trim();
-  const mediaType = ['image', 'video', 'audio', 'voice'].includes(rawType) ? rawType : '';
+  const mediaType = ['image', 'video', 'audio', 'voice', 'file'].includes(rawType) ? rawType : '';
   const mediaName = String(req.body?.media_name || '').trim().slice(0, 120);
   const rawText = String(req.body?.text || '').trim().slice(0, 3000);
   const defaultCaption =
@@ -6854,6 +7476,8 @@ app.post('/api/support/threads/:id/messages', requireAuth, (req, res) => {
       ? '🎬 Video'
       : mediaType === 'audio' || mediaType === 'voice'
       ? '🎤 Ovozli xabar'
+      : mediaType === 'file'
+      ? `📎 ${mediaName || 'Fayl'}`
       : '';
   const text = rawText || defaultCaption;
   if (!Number.isFinite(id) || id <= 0 || (!text && !mediaUrl)) return res.status(400).json({ error: 'INVALID_INPUT' });
@@ -6995,6 +7619,20 @@ app.patch('/api/support/threads/:id/status', requireAuth, (req, res) => {
 // ---------------------------------------------------------------------------
 
 async function startServer() {
+  app.use((req, res, next) => {
+    const isHtmlRoot = req.path === '/' || req.path === '/index.html';
+    const isDevCode =
+      process.env.NODE_ENV !== 'production' &&
+      req.path.startsWith('/src/') &&
+      !/\.(?:jpe?g|png|webp|gif|svg|avif|mp4|webm|woff2?|ttf)$/i.test(req.path);
+    if (req.path === '/sw.js' || isHtmlRoot || isDevCode) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+    next();
+  });
+
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distPath));

@@ -433,7 +433,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
             aria-label={t('common.search')}
             className="gt-input px-3 py-1.5 text-xs w-44 sm:w-52"
           />
-          <a href="/api/export/deals.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap">
+          <a href={`/api/export/deals.xlsx?til=${locale}`} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap">
             <FileSpreadsheet size={14} /> Excel
           </a>
           <button

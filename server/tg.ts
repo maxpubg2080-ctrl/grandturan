@@ -1,11 +1,10 @@
 import express from 'express';
 import bcrypt from 'bcryptjs';
 import { db, nowIso, todayIso } from './db';
-import { getUnansweredChatsSummary, handleBotCallback, handleBotTextMessage } from './bot';
-import { buildEditedChatReport, chatWithAssistant } from './ai';
+import { handleBotCallback, handleBotTextMessage } from './bot';
+import { chatWithAssistant } from './ai';
 import { analyzeFirmMailFlightChanges } from './mail-ai';
 import { parseAccountingNote, parseExpenseCommand } from '../src/shared/parser';
-import { fmtMoney } from '../src/shared/i18n-core';
 
 export const PUBLIC_WELCOME_MESSAGE =
   "Assalomu alaykum! GRAND TURAN TRAVEL ga obuna bo'ldingiz ✈️\n" +
@@ -51,11 +50,10 @@ export async function syncBotMenuAndCommands(tokenOverride?: string): Promise<{ 
     tgApi(token, 'setMyCommands', {
       commands: [
         { command: 'start', description: 'Boshlash / Obuna' },
-        { command: 'hisobot', description: 'Bugungi hisobot, varonka va javobsizlar' },
+        { command: 'hisobot', description: 'Bugungi hisobot va varonka' },
         { command: 'savdo', description: "Oxirgi 5 ta savdo ro'yxati" },
         { command: 'varonka', description: 'Varonka bosqichlari statistikasi' },
-        { command: 'javobsiz', description: 'Javob berilmagan chatlar' },
-        { command: 'tahlil', description: 'AI chat va Gmail parvoz tahlili' },
+        { command: 'tahlil', description: 'Gmail Viza/Tur/Bilet tahlili' },
         { command: 'tasdiq', description: 'Kunlik savdolarni tasdiqlash' },
         { command: 'reyting', description: 'KPI va reyting' },
         { command: 'rasxod', description: 'Rasxod kiritish (#rasxod)' },
@@ -287,7 +285,7 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
     await tgSend(
       token,
       chatId,
-      `✅ <b>${target.ism}</b> xavfsiz ulandi!\n\n/tahlil — AI tahlil va javob tahriri (faqat o‘z chatlaringiz)\n/kpi — ko‘rsatkichlar\n/stop — AI to‘xtatish`
+      `✅ <b>${target.ism}</b> xavfsiz ulandi!\n\n/tahlil — Gmail Viza / Tur / Bilet tahlili (Gmail ulangan bo‘lsa)\n/hisobot — bugungi hisobot\n/stop — AI to‘xtatish`
     );
     return;
   }
@@ -300,7 +298,7 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
       await tgSendPlain(token, chatId, "Obuna to'xtatildi. Qayta obuna bo'lish uchun /start yuboring.");
       return;
     }
-    if (/^\/(hisobot|total|javobsiz|kutayotgan|tasdiq|reyting|rasxod|savdo|varonka|tahlil|ai|kim|xa|ha|yes|yoq|yo'q|no|ochir|bekor)\b/i.test(text)) {
+    if (/^\/(hisobot|total|tasdiq|reyting|rasxod|savdo|varonka|tahlil|ai|kim|xa|ha|yes|yoq|yo'q|no|ochir|bekor)\b/i.test(text)) {
       await tgSend(
         token,
         chatId,
@@ -356,32 +354,38 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
     return;
   }
 
-  // On-demand personal AI chat + Gmail flight analysis report strictly for this user
+  // On-demand Gmail-only AI analysis (Visa, Tour packages, Airline tickets)
   if (text === '/tahlil' || text.startsWith('/tahlil ')) {
-    const report = await buildEditedChatReport({
-      firmaId: scopeFirmId,
-      userId: user.id,
-      userName: user.ism,
-      locale: (user.til || 'uz') as 'uz' | 'ru' | 'en',
-    });
-    let fullText = report.text;
+    const mailRow = db
+      .prepare('SELECT pochta_email FROM users WHERE id = ?')
+      .get(user.id) as { pochta_email?: string } | undefined;
+    if (!mailRow?.pochta_email) {
+      await tgSendPlain(
+        token,
+        chatId,
+        "📧 Gmail ulanmagan.\n/tahlil faqat ulangan Gmail xatlarini (Viza, Tur paket va Aviabilet bo‘yicha) tahlil qiladi.\nGmail ni CRM → Pochta / Integratsiyalar bo‘limidan ulang."
+      );
+      return;
+    }
     try {
-      const mailRow = db
-        .prepare('SELECT pochta_email FROM users WHERE id = ?')
-        .get(user.id) as { pochta_email?: string } | undefined;
-      if (mailRow?.pochta_email) {
-        const mailCheck = await analyzeFirmMailFlightChanges(scopeFirmId, { userId: user.id, limit: 10 });
-        if (mailCheck.alerts.length > 0) {
-          const lines = mailCheck.alerts.slice(0, 5).map((a) => `• ${a.subject}: ${a.summary}`);
-          fullText += `\n\n📧 Gmail parvoz o'zgarishlari (${mailCheck.alerts.length}):\n${lines.join('\n')}`;
-        } else {
-          fullText += `\n\n📧 Gmail tekshirildi (${mailCheck.checked} ta xat): parvoz o'zgarishi topilmadi.`;
-        }
+      const mailCheck = await analyzeFirmMailFlightChanges(scopeFirmId, { userId: user.id, limit: 15 });
+      if (mailCheck.alerts.length > 0) {
+        const lines = mailCheck.alerts.slice(0, 8).map((a, idx) => `${idx + 1}. ${a.subject}\n   ${a.summary}`);
+        await tgSendPlain(
+          token,
+          chatId,
+          `📧 Gmail tahlili (${mailRow.pochta_email}) — Viza / Tur / Aviabilet\nTopildi: ${mailCheck.alerts.length} ta muhim xat\n\n${lines.join('\n\n')}`
+        );
+      } else {
+        await tgSendPlain(
+          token,
+          chatId,
+          `📧 Gmail tekshirildi (${mailRow.pochta_email}, ${mailCheck.checked} ta xat): Viza, Tur paket yoki Aviabilet bo‘yicha muhim o‘zgarish topilmadi.`
+        );
       }
     } catch {
-      // ignore mail AI errors during on-demand report
+      await tgSendPlain(token, chatId, '⚠️ Gmail tahlilida xatolik yuz berdi. Birozdan so‘ng qayta urinib ko‘ring.');
     }
-    await tgSendPlain(token, chatId, fullText);
     return;
   }
 
@@ -444,7 +448,6 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
         reply_markup: {
           inline_keyboard: [[
             { text: '✅ Tasdiq', callback_data: `ok:${card.dealId}` },
-            { text: '✏️ Tahrir', callback_data: `edit:${card.dealId}` },
             { text: "🗑 O'chirish", callback_data: `del:${card.dealId}` },
           ]],
         },
@@ -494,9 +497,9 @@ export function startBotDailyScheduler(): void {
   const tick = async () => {
     const token = resolveTgBotToken(0);
     if (!token) return;
-    const { dateStr, hour, minute } = tashkentNowParts();
+    const { dateStr, hour } = tashkentNowParts();
 
-    // 09:00 — 1-day-before flight reminders asking manager /xa or /yoq (strictly per user/firm)
+    // 09:00 — ONLY 1-day-before reminder for visa / tour / avia deals asking approval (no unsolicited spam)
     if (hour >= 9 && hour < 21) {
       const tomorrowDt = new Date(`${dateStr}T12:00:00Z`);
       tomorrowDt.setUTCDate(tomorrowDt.getUTCDate() + 1);
@@ -504,9 +507,9 @@ export function startBotDailyScheduler(): void {
       const key = `bot_flight_1d_${dateStr}`;
       if (!alreadySentSchedule(key)) {
         markSentSchedule(key);
-        const flights = db
+        const deals = db
           .prepare(
-            `SELECT s.id, s.firma_id, s.masul_id, s.yonalish, s.muddat, s.nom,
+            `SELECT s.id, s.firma_id, s.masul_id, s.tur, s.yonalish, s.muddat, s.nom,
                     COALESCE(NULLIF(m.ism,''), s.mijoz_ism, s.mijoz_tg, 'Mijoz') as mijoz_ism,
                     COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
                     COALESCE(s.mijoz_tg, m.telegram, '') as mijoz_tg,
@@ -514,7 +517,7 @@ export function startBotDailyScheduler(): void {
              FROM savdolar s
              LEFT JOIN mijozlar m ON m.id = s.mijoz_id
              JOIN users u ON u.id = s.masul_id
-             WHERE s.bosqich = 'yopildi'
+             WHERE s.bosqich IN ('yangi','jarayonda','taklif','yopildi')
                AND s.muddat LIKE ?
                AND u.faol = 1
                AND TRIM(COALESCE(u.tg_chat,'')) != ''`
@@ -523,6 +526,7 @@ export function startBotDailyScheduler(): void {
           id: number;
           firma_id: number;
           masul_id: number;
+          tur: string;
           yonalish: string;
           muddat: string;
           nom: string;
@@ -531,20 +535,26 @@ export function startBotDailyScheduler(): void {
           mijoz_tg: string;
           tg_chat: string;
         }>;
-        for (const fl of flights) {
+        const typeLabel = (tur: string) => {
+          const low = String(tur || '').toLowerCase();
+          if (low.includes('vis') || low.includes('viz')) return 'Viza';
+          if (low.includes('tur') || low.includes('tour') || low.includes('paket')) return 'Tur paket';
+          return 'Aviabilet';
+        };
+        for (const fl of deals) {
           const exists = db
             .prepare('SELECT id FROM parvoz_eslatma WHERE savdo_id = ? AND uchish_sana = ? LIMIT 1')
             .get(fl.id, tomorrowStr);
           if (exists) continue;
           const timeHint = fl.nom || fl.yonalish || '';
+          const tLabel = typeLabel(fl.tur);
           const msgText =
-            `✈️ <b>Ertaga uchish eslatmasi!</b>\n` +
-            `<b>${fl.mijoz_ism}</b>\n` +
-            `Ertaga (${tomorrowStr})\n` +
-            `${timeHint}\n\n` +
-            `Mijozni ogohlantirib eslatma yuboraymi?\n` +
-            `✅ /xa — ha, tasdiqlayman\n` +
-            `❌ /yoq — hozircha shart emas`;
+            `🔔 <b>1 kun oldin eslatma!</b>\n` +
+            `Ertaga (${tomorrowStr}) <b>${fl.mijoz_ism}</b> uchun:\n` +
+            `${tLabel}: ${timeHint}\n\n` +
+            `Shu shaxsga eslatma yuborelikmi?\n` +
+            `✅ /xa — ha, yuborilsin\n` +
+            `❌ /yoq — kerak emas`;
           const ins = db
             .prepare(
               `INSERT INTO parvoz_eslatma (firma_id, masul_id, savdo_id, mijoz_ism, mijoz_tel, mijoz_tg, yonalish, uchish_sana, xabar, holat, yaratilgan)
@@ -555,135 +565,64 @@ export function startBotDailyScheduler(): void {
           await tgSend(token, fl.tg_chat, msgText, {
             reply_markup: {
               inline_keyboard: [[
-                { text: '✅ Ha (/xa)', callback_data: `fl_xa:${remId}` },
-                { text: '❌ Yo‘q (/yoq)', callback_data: `fl_yoq:${remId}` },
+                { text: '✅ Ha', callback_data: `fl_xa:${remId}` },
+                { text: '❌ Yo‘q', callback_data: `fl_yoq:${remId}` },
               ]],
             },
           });
         }
-      }
-    }
 
-    // 18:00 — Reminder to linked staff with 0 deals today + unanswered count
-    if (hour === 18 && minute < 5) {
-      const key = `bot_sched_18_${dateStr}`;
-      if (!alreadySentSchedule(key)) {
-        markSentSchedule(key);
-        const linked = db
-          .prepare("SELECT id, firma_id, ism, rol, til, tg_chat FROM users WHERE faol = 1 AND TRIM(COALESCE(tg_chat,'')) != ''")
-          .all() as Array<{ id: number; firma_id: number | null; ism: string; rol: string; til: string; tg_chat: string }>;
-        for (const u of linked) {
-          const fid = u.firma_id ?? 1;
-          const cnt = (
-            db
-              .prepare('SELECT COUNT(*) as c FROM savdolar WHERE firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?')
-              .get(fid, u.id, `${dateStr}%`) as { c: number }
-          ).c;
-          const unanswered = getUnansweredChatsSummary(fid, u.id, (u.til || 'uz') as 'uz' | 'ru' | 'en', 5);
-          if (cnt === 0 || unanswered.count > 0) {
-            const msg =
-              `Eslatma: bugungi savdolaringizni kiriting.\n` +
-              `Botga shunchaki yozsangiz bo'ladi, masalan:\n` +
-              `TAS-DXB 26.10 2 300 320 Ali 998901234567\n` +
-              `Rasxod bo'lsa: #rasxod 414000 izoh` +
-              (cnt === 0 ? `\n\nBugungi savdolar: 0 ta.` : `\n\nBugungi savdolar: ${cnt} ta.`) +
-              (unanswered.count > 0 ? `\n${unanswered.text}` : '');
-            await tgSendPlain(token, u.tg_chat, msg);
+        // Also scan connected Gmail accounts (Visa / Tour / Aviabilet) for tomorrow's departures/dates
+        const mailUsers = db
+          .prepare(
+            `SELECT id, COALESCE(firma_id, 0) as firma_id, tg_chat, pochta_email
+             FROM users
+             WHERE faol = 1
+               AND TRIM(COALESCE(tg_chat,'')) != ''
+               AND TRIM(COALESCE(pochta_email,'')) != ''`
+          )
+          .all() as Array<{ id: number; firma_id: number; tg_chat: string; pochta_email: string }>;
+        const tomorrowDM = `${tomorrowStr.slice(8, 10)}.${tomorrowStr.slice(5, 7)}`;
+        const tomorrowMD = `${tomorrowStr.slice(8, 10)}/${tomorrowStr.slice(5, 7)}`;
+        for (const mu of mailUsers) {
+          try {
+            const mailCheck = await analyzeFirmMailFlightChanges(mu.firma_id, { userId: mu.id, limit: 15 });
+            for (const al of mailCheck.alerts) {
+              const hay = `${al.subject || ''} ${al.summary || ''}`.toLowerCase();
+              const isTomorrow =
+                hay.includes(tomorrowStr) || hay.includes(tomorrowDM) || hay.includes(tomorrowMD);
+              if (!isTomorrow) continue;
+              const dedupKey = `mail:${al.subject.slice(0, 80)}`;
+              const exists = db
+                .prepare('SELECT id FROM parvoz_eslatma WHERE masul_id = ? AND yonalish = ? AND uchish_sana = ? LIMIT 1')
+                .get(mu.id, dedupKey, tomorrowStr);
+              if (exists) continue;
+              const msgText =
+                `📧 <b>Gmail — 1 kun oldin eslatma!</b>\n` +
+                `Ertaga (${tomorrowStr}): <b>${al.subject.slice(0, 120)}</b>\n` +
+                `${al.summary.slice(0, 260)}\n\n` +
+                `Shu shaxsga eslatma yuborelikmi?\n` +
+                `✅ /xa — ha, yuborilsin\n` +
+                `❌ /yoq — kerak emas`;
+              const ins = db
+                .prepare(
+                  `INSERT INTO parvoz_eslatma (firma_id, masul_id, savdo_id, mijoz_ism, mijoz_tel, mijoz_tg, yonalish, uchish_sana, xabar, holat, yaratilgan)
+                   VALUES (?, ?, 0, ?, '', '', ?, ?, ?, 'pending', ?)`
+                )
+                .run(mu.firma_id, mu.id, al.subject.slice(0, 100), dedupKey, tomorrowStr, msgText, nowIso());
+              const remId = Number(ins.lastInsertRowid);
+              await tgSend(token, mu.tg_chat, msgText, {
+                reply_markup: {
+                  inline_keyboard: [[
+                    { text: '✅ Ha', callback_data: `fl_xa:${remId}` },
+                    { text: '❌ Yo‘q', callback_data: `fl_yoq:${remId}` },
+                  ]],
+                },
+              });
+            }
+          } catch {
+            // keep scheduler resilient per user
           }
-        }
-      }
-    }
-
-    // 21:00 — Closing summary + /tasdiq prompt
-    if (hour === 21 && minute < 5) {
-      const key = `bot_sched_21_${dateStr}`;
-      if (!alreadySentSchedule(key)) {
-        markSentSchedule(key);
-        const linked = db
-          .prepare("SELECT id, firma_id, ism, rol, til, tg_chat FROM users WHERE faol = 1 AND TRIM(COALESCE(tg_chat,'')) != ''")
-          .all() as Array<{ id: number; firma_id: number | null; ism: string; rol: string; til: string; tg_chat: string }>;
-        for (const u of linked) {
-          const fid = u.firma_id ?? 1;
-          const row = db
-            .prepare('SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit FROM savdolar WHERE firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?')
-            .get(fid, u.id, `${dateStr}%`) as { cnt: number; profit: number };
-          const unanswered = getUnansweredChatsSummary(fid, u.id, (u.til || 'uz') as 'uz' | 'ru' | 'en', 5);
-          const text =
-            row.cnt === 0
-              ? `Bugungi yakuningiz · ${dateStr}\nBugun savdo kiritilmagan.\nTo'g'rimi? Tasdiqlang. Esdan chiqqan savdo bo'lsa — hozir kiriting,\nsoat 23:00 gacha vaqt bor, keyin rahbarga yuboriladi.` +
-                (unanswered.count > 0 ? `\n\n${unanswered.text}` : '')
-              : `Bugungi yakuningiz · ${dateStr}\n${row.cnt} ta savdo · foyda ${fmtMoney(row.profit, 'USD')}.\nTo'g'rimi? Tasdiqlang: /tasdiq\nSoat 23:00 gacha vaqt bor, keyin rahbarga yuboriladi.` +
-                (unanswered.count > 0 ? `\n\n${unanswered.text}` : '');
-          await tgSendPlain(token, u.tg_chat, text);
-        }
-      }
-    }
-
-    // 22:00 — Follow-up if still unconfirmed before 23:00 boss report
-    if (hour === 22 && minute < 5) {
-      const key = `bot_sched_22_${dateStr}`;
-      if (!alreadySentSchedule(key)) {
-        markSentSchedule(key);
-        const linked = db
-          .prepare("SELECT id, firma_id, ism, rol, til, tg_chat FROM users WHERE faol = 1 AND TRIM(COALESCE(tg_chat,'')) != ''")
-          .all() as Array<{ id: number; firma_id: number | null; ism: string; rol: string; til: string; tg_chat: string }>;
-        for (const u of linked) {
-          const fid = u.firma_id ?? 1;
-          const total = (
-            db
-              .prepare('SELECT COUNT(*) as c FROM savdolar WHERE firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?')
-              .get(fid, u.id, `${dateStr}%`) as { c: number }
-          ).c;
-          const confirmed = (
-            db
-              .prepare('SELECT COUNT(*) as c FROM savdolar WHERE firma_id = ? AND masul_id = ? AND yaratilgan LIKE ? AND tasdiq = 1')
-              .get(fid, u.id, `${dateStr}%`) as { c: number }
-          ).c;
-          if (total === 0 || confirmed < total) {
-            const line =
-              total === 0
-                ? 'Bugun savdo kiritilmagan.'
-                : `${total} ta savdodan ${total - confirmed} tasi tasdiqlanmagan (/tasdiq).`;
-            await tgSendPlain(token, u.tg_chat, `Hali tasdiqlamadingiz · ${dateStr}\n${line}\nSoat 23:00 da rahbarga shu holatda ketadi.`);
-          }
-        }
-      }
-    }
-
-    // 23:00 — Boss summary strictly per firm
-    if (hour === 23 && minute < 5) {
-      const key = `bot_sched_23_${dateStr}`;
-      if (!alreadySentSchedule(key)) {
-        markSentSchedule(key);
-        const bosses = db
-          .prepare("SELECT id, firma_id, ism, til, tg_chat FROM users WHERE faol = 1 AND rol = 'boshliq' AND TRIM(COALESCE(tg_chat,'')) != ''")
-          .all() as Array<{ id: number; firma_id: number; ism: string; til: string; tg_chat: string }>;
-        for (const b of bosses) {
-          const firmRow = db.prepare('SELECT nom FROM firmalar WHERE id = ?').get(b.firma_id) as { nom: string } | undefined;
-          const empRows = db
-            .prepare(
-              `SELECT u.ism, COUNT(s.id) as cnt, COALESCE(SUM(s.summa - s.xarajat), 0) as profit
-               FROM users u
-               LEFT JOIN savdolar s ON s.masul_id = u.id AND s.firma_id = ? AND s.yaratilgan LIKE ?
-               WHERE u.firma_id = ? AND u.faol = 1 AND u.rol IN ('xodim','boshliq')
-               GROUP BY u.id
-               ORDER BY profit DESC`
-            )
-            .all(b.firma_id, `${dateStr}%`, b.firma_id) as Array<{ ism: string; cnt: number; profit: number }>;
-          const totalDeals = empRows.reduce((s, r) => s + Number(r.cnt || 0), 0);
-          const totalProfit = empRows.reduce((s, r) => s + Number(r.profit || 0), 0);
-          const expRows = db
-            .prepare('SELECT valyuta, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM rasxodlar WHERE firma_id = ? AND sana = ? GROUP BY valyuta')
-            .all(b.firma_id, dateStr) as Array<{ valyuta: string; cnt: number; total: number }>;
-          const expCount = expRows.reduce((s, r) => s + Number(r.cnt || 0), 0);
-          const expParts = expRows.map((r) => fmtMoney(Number(r.total || 0), r.valyuta === 'USD' ? 'USD' : 'UZS'));
-          const empLines = empRows.map((r) => `• ${r.ism}: ${r.cnt} ta · ${fmtMoney(r.profit, 'USD')}`);
-          const msg =
-            `🏢 ${firmRow?.nom || 'Firma'} — kunlik hisobot (${dateStr})\n` +
-            `Jami: ${totalDeals} ta savdo · Foyda: ${fmtMoney(totalProfit, 'USD')}\n` +
-            (expCount > 0 ? `Rasxod: ${expCount} ta (${expParts.join(' + ')})\n` : '') +
-            `\n${empLines.join('\n')}`;
-          await tgSendPlain(token, b.tg_chat, msg);
         }
       }
     }

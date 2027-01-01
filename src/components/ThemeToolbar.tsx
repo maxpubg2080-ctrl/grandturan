@@ -8,7 +8,7 @@ import {
   BACKGROUND_PRESETS,
   BackgroundLayerId,
   isComboBackground,
-  isCustomBackgroundImage,
+  isCustomBackgroundMedia,
   isValidHex,
   MAX_COMBO_LAYERS,
   parseBackgroundLayers,
@@ -60,7 +60,7 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const activeLayers = parseBackgroundLayers(design.background);
-  const isCustomBg = isCustomBackgroundImage(design.background);
+  const isCustomBg = isCustomBackgroundMedia(design.background);
 
   useEffect(() => {
     setHexDraft(design.accent);
@@ -312,7 +312,7 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
                       }`}
                     >
                       <span className="h-9 w-full block overflow-hidden bg-slate-950">
-                        <PresetThumbnail id={bg.id} />
+                        <PresetThumbnail id={bg.id} accent={design.accent} accent2={design.accent2} />
                       </span>
                       <span className="px-1 py-0.5 text-[9.5px] font-medium text-[var(--text)] truncate bg-[var(--surface-subtle)]">
                         {t(bg.labelKey)}

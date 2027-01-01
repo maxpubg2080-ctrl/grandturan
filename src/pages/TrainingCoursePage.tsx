@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  GraduationCap,
   Loader2,
   Maximize2,
   Pause,
@@ -14,6 +16,7 @@ import {
 import { useApp } from '../lib/context';
 import { Locale } from '../shared/i18n-core';
 import { BrandMark } from '../components/UI';
+import { BotGuidePage } from './BotGuidePage';
 
 interface LessonSlide {
   badge: Record<Locale, string>;
@@ -715,8 +718,50 @@ export function TrainingCoursePage() {
   const doneCount = doneIds.length;
   const isDone = doneIds.includes(lesson.id);
 
+  const [section, setSection] = useState<'course' | 'bot'>('course');
+  const sectionLabels =
+    locale === 'ru'
+      ? { course: 'Видеоуроки (11)', bot: 'Руководство по боту' }
+      : locale === 'en'
+      ? { course: 'Video Lessons (11)', bot: 'Telegram Bot Guide' }
+      : { course: 'Video darslar (11)', bot: 'Bot qo‘llanmasi' };
+
   return (
     <div className="space-y-5">
+      {/* Section Tabs: 11 Lessons + Telegram Bot Guide */}
+      <div className="inline-flex items-center gap-1 p-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)]">
+        <button
+          type="button"
+          onClick={() => setSection('course')}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[6px] transition cursor-pointer ${
+            section === 'course'
+              ? 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
+          }`}
+        >
+          <GraduationCap size={14} /> {sectionLabels.course}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setPlaying(false);
+            if (audioRef.current) audioRef.current.pause();
+            setSection('bot');
+          }}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-[6px] transition cursor-pointer ${
+            section === 'bot'
+              ? 'bg-[var(--accent)] text-[var(--accent-contrast)] shadow-sm'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text)]'
+          }`}
+        >
+          <Bot size={14} /> {sectionLabels.bot}
+        </button>
+      </div>
+
+      {section === 'bot' ? (
+        <BotGuidePage />
+      ) : (
+        <>
       {/* Header matching image_0dc0435b.png */}
       <div className="gt-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1021,6 +1066,8 @@ export function TrainingCoursePage() {
           </div>
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 }

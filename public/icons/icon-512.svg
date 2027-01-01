@@ -1,5 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <rect width="512" height="512" rx="96" fill="#1F5EFF"/>
-  <path d="M138 342L256 126l118 216-118-58-118 58z" fill="#ffffff"/>
-  <circle cx="256" cy="256" r="28" fill="#1F5EFF"/>
+  <rect width="512" height="512" rx="96" fill="#0146D1"/>
+  <g transform="translate(256 226) scale(2.6)" fill="none" stroke="#ffffff" stroke-width="7.5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M0 -8 C-10 -24 -36 -28 -36 -10 C-36 4 -18 2 -12 2"/>
+    <path d="M0 -8 C-8 14 -38 26 -38 6 C-38 -2 -30 -4 -22 -4"/>
+    <path d="M0 -8 C10 -24 36 -28 36 -10 C36 4 18 2 12 2"/>
+    <path d="M0 -8 C8 14 38 26 38 6 C38 -2 30 -4 22 -4"/>
+  </g>
+  <polygon points="256,118 270,145 297,159 270,173 256,200 242,173 215,159 242,145" fill="#FBBF24"/>
+  <text x="256" y="366" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="700" font-size="66" fill="#ffffff">Grand Turan</text>
+  <text x="256" y="418" text-anchor="middle" font-family="Plus Jakarta Sans, Arial, sans-serif" font-weight="500" font-size="30" fill="#E0ECFF">Travel agency</text>
 </svg>

@@ -4,7 +4,8 @@ import {
   computePresetLayerOpacity,
   deriveAccentVars,
   deriveAtmosphereVars,
-  isCustomBackgroundImage,
+  isCustomBackgroundMedia,
+  isCustomBackgroundVideo,
   parseBackgroundLayers,
   resolveThemeMode,
   sanitizeBackgroundValue,
@@ -16,6 +17,8 @@ import { AuroraLayer } from '../components/AuroraLayer';
 import { FlightRoutesLayer } from '../components/FlightRoutesLayer';
 import { AmbientCanvasLayer, CANVAS_LAYER_IDS } from '../components/AmbientCanvasLayer';
 import { AmbientCssLayer } from '../components/AmbientCssLayer';
+import { RealScenePhotoLayer } from '../components/RealScenePhotoLayer';
+import { getRealScenePhoto } from '../components/canvas/realPhotos';
 
 export interface UserProfile {
   id: number;
@@ -31,6 +34,7 @@ export interface UserProfile {
   til: Locale;
   mavzu: string;
   rang: string;
+  rang2?: string;
   fon: string;
   oylik_maqsad: number;
   bonus_foiz: number;
@@ -52,6 +56,7 @@ export interface FirmProfile {
   ai_limit: number;
   mavzu: ThemeMode;
   rang: string;
+  rang2?: string;
   fon: string;
   fon_shaffoflik: number;
   fon_blur: number;
@@ -69,6 +74,7 @@ export interface FirmProfile {
 export interface DesignConfig {
   mode: ThemeMode;
   accent: string;
+  accent2: string;
   background: string;
   overlayOpacity: number;
   blur: number;
@@ -114,6 +120,7 @@ interface AppContextValue {
 const DEFAULT_DESIGN: DesignConfig = {
   mode: 'fazo',
   accent: '#0146D1',
+  accent2: '',
   background: 'cosmos',
   overlayOpacity: 20,
   blur: 0,
@@ -124,12 +131,24 @@ const DEFAULT_DESIGN: DesignConfig = {
 const EMPTY_DICTS: Record<Locale, Dict> = { uz: {}, ru: {}, en: {} };
 const SESSION_TOKEN_KEY = 'gt_sid_token';
 
-function readStoredToken(): string | null {
+function safeGetStorage(key: string): string | null {
   try {
-    return localStorage.getItem(SESSION_TOKEN_KEY);
+    return localStorage.getItem(key);
   } catch {
     return null;
   }
+}
+
+function safeSetStorage(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readStoredToken(): string | null {
+  return safeGetStorage(SESSION_TOKEN_KEY);
 }
 
 function writeStoredToken(token: string | null) {
@@ -147,7 +166,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [dicts, setDicts] = useState<Record<Locale, Dict>>(EMPTY_DICTS);
   const [locale, setLocaleState] = useState<Locale>(() => {
-    const saved = localStorage.getItem('gt_locale');
+    const saved = safeGetStorage('gt_locale');
     if (saved) return normalizeLocale(saved);
     return 'uz';
   });
@@ -158,11 +177,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [sessionToken, setSessionToken] = useState<string | null>(() => readStoredToken());
   const [design, setDesign] = useState<DesignConfig>(() => ({
     ...DEFAULT_DESIGN,
-    mode: (localStorage.getItem('gt_theme_mode') as ThemeMode) || 'fazo',
-    accent: localStorage.getItem('gt_accent') || '#0146D1',
-    background: sanitizeBackgroundValue(localStorage.getItem('gt_background'), 'cosmos'),
-    overlayOpacity: Number(localStorage.getItem('gt_overlay_opacity') ?? 20),
-    blur: Number(localStorage.getItem('gt_bg_blur') ?? 0),
+    mode: (safeGetStorage('gt_theme_mode') as ThemeMode) || 'fazo',
+    accent: safeGetStorage('gt_accent') || '#0146D1',
+    accent2: safeGetStorage('gt_accent2') || '',
+    background: sanitizeBackgroundValue(safeGetStorage('gt_background'), 'cosmos'),
+    overlayOpacity: Number(safeGetStorage('gt_overlay_opacity') ?? 20),
+    blur: Number(safeGetStorage('gt_bg_blur') ?? 0),
   }));
   const [systemDark, setSystemDark] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
@@ -170,7 +190,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false));
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('gt_sidebar') === 'icons');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => safeGetStorage('gt_sidebar') === 'icons');
 
   const resolvedTheme = resolveThemeMode(design.mode, systemDark);
 
@@ -197,7 +217,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     window.addEventListener('beforeinstallprompt', onPrompt);
 
     if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+      const host = window.location.hostname;
+      const isDevPreview =
+        !import.meta.env.PROD ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.startsWith('ais-dev-');
+      if (isDevPreview) {
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+          .catch(() => undefined);
+        if ('caches' in window) {
+          caches
+            .keys()
+            .then((keys) => Promise.all(keys.filter((k) => k.startsWith('grandturan-')).map((k) => caches.delete(k))))
+            .catch(() => undefined);
+        }
+      } else {
+        navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+      }
     }
 
     return () => {
@@ -216,16 +255,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     root.classList.toggle('dark', isDarkLike);
     root.classList.toggle('fazo', resolvedTheme === 'fazo');
 
-    const accentVars = deriveAccentVars(design.accent, isDarkLike);
-    const atmo = deriveAtmosphereVars(design.accent, resolvedTheme);
+    const accentVars = deriveAccentVars(design.accent, isDarkLike, design.accent2);
+    const atmo = deriveAtmosphereVars(design.accent, resolvedTheme, design.accent2);
 
     root.style.setProperty('--accent', accentVars.accent);
+    root.style.setProperty('--accent-2', accentVars.accent2 || accentVars.accent);
+    root.style.setProperty('--accent-grad', accentVars.accentGrad);
+    root.style.setProperty('--accent-grad-strong', accentVars.accentGradStrong);
     root.style.setProperty('--accent-strong', accentVars.accentStrong);
     root.style.setProperty('--accent-weak', accentVars.accentWeak);
+    root.style.setProperty('--accent-2-weak', accentVars.accent2Weak);
     root.style.setProperty('--accent-border', accentVars.accentBorder);
     root.style.setProperty('--accent-contrast', accentVars.accentContrast);
 
-    // Full harmonious workspace atmosphere tinted by the chosen accent color
+    // Full harmonious workspace atmosphere tinted by the chosen accent color(s)
     root.style.setProperty('--bg', atmo.bg);
     root.style.setProperty('--surface', atmo.surface);
     root.style.setProperty('--surface-subtle', atmo.surfaceSubtle);
@@ -244,11 +287,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', accentVars.accent);
 
-    localStorage.setItem('gt_theme_mode', design.mode);
-    localStorage.setItem('gt_accent', accentVars.accent);
-    localStorage.setItem('gt_background', design.background || 'none');
-    localStorage.setItem('gt_overlay_opacity', String(design.overlayOpacity));
-    localStorage.setItem('gt_bg_blur', String(design.blur));
+    safeSetStorage('gt_theme_mode', design.mode);
+    safeSetStorage('gt_accent', accentVars.accent);
+    safeSetStorage('gt_accent2', accentVars.accent2);
+    safeSetStorage('gt_background', design.background || 'none');
+    safeSetStorage('gt_overlay_opacity', String(design.overlayOpacity));
+    safeSetStorage('gt_bg_blur', String(design.blur));
   }, [design, resolvedTheme]);
 
   const applyDesignPreview = useCallback((next: Partial<DesignConfig>) => {
@@ -269,17 +313,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setFirm(f);
         setReadOnly(Boolean(data.readOnly));
 
-        const nextLocale = normalizeLocale(u.til || f?.til || localStorage.getItem('gt_locale') || 'uz');
+        const nextLocale = normalizeLocale(u.til || f?.til || safeGetStorage('gt_locale') || 'uz');
         setLocaleState(nextLocale);
-        localStorage.setItem('gt_locale', nextLocale);
+        safeSetStorage('gt_locale', nextLocale);
 
-        const nextMode = (u.mavzu || f?.mavzu || localStorage.getItem('gt_theme_mode') || 'fazo') as ThemeMode;
-        const nextAccent = u.rang || f?.rang || localStorage.getItem('gt_accent') || '#0146D1';
-        const rawBg = u.fon || f?.fon || localStorage.getItem('gt_background') || 'cosmos';
+        const nextMode = (u.mavzu || f?.mavzu || safeGetStorage('gt_theme_mode') || 'fazo') as ThemeMode;
+        const nextAccent = u.rang || f?.rang || safeGetStorage('gt_accent') || '#0146D1';
+        const nextAccent2 = u.rang2 ?? f?.rang2 ?? safeGetStorage('gt_accent2') ?? '';
+        const rawBg = u.fon || f?.fon || safeGetStorage('gt_background') || 'cosmos';
         const nextBg = sanitizeBackgroundValue(rawBg, 'cosmos');
         setDesign({
           mode: ['light', 'dark', 'fazo', 'auto'].includes(nextMode) ? nextMode : 'fazo',
           accent: nextAccent,
+          accent2: nextAccent2,
           background: nextBg,
           overlayOpacity: Number(f?.fon_shaffoflik ?? 20),
           blur: Number(f?.fon_blur ?? 0),
@@ -350,7 +396,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const setLocale = useCallback(
     async (lang: Locale) => {
       setLocaleState(lang);
-      localStorage.setItem('gt_locale', lang);
+      safeSetStorage('gt_locale', lang);
       if (user) {
         await fetch('/api/auth/preferences', {
           method: 'POST',
@@ -370,6 +416,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         const body: Record<string, string> = {};
         if (next.mode !== undefined) body.mavzu = next.mode;
         if (next.accent !== undefined) body.rang = next.accent;
+        if (next.accent2 !== undefined) body.rang2 = next.accent2;
         if (next.background !== undefined && !next.background.startsWith('data:')) body.fon = next.background;
         if (Object.keys(body).length > 0) {
           await fetch('/api/auth/preferences', {
@@ -415,7 +462,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const toggleSidebar = useCallback(() => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
-      localStorage.setItem('gt_sidebar', next ? 'icons' : 'expanded');
+      safeSetStorage('gt_sidebar', next ? 'icons' : 'expanded');
       return next;
     });
   }, []);
@@ -446,11 +493,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [authHeaders]
   );
 
-  // Strictly decoupled independent background layer stack (single preset OR combo up to 3 layers)
-  const atmoPreview = deriveAtmosphereVars(design.accent, resolvedTheme);
-  const isCustomImageBg = isCustomBackgroundImage(design.background);
-  const activeBgLayers = isCustomImageBg ? [] : parseBackgroundLayers(design.background);
+  // Strictly decoupled independent background layer stack (single preset OR combo up to 3 layers OR custom photo/video)
+  const atmoPreview = deriveAtmosphereVars(design.accent, resolvedTheme, design.accent2);
+  const isCustomMediaBg = isCustomBackgroundMedia(design.background);
+  const isCustomVideoBg = isCustomBackgroundVideo(design.background);
+  const activeBgLayers = isCustomMediaBg ? [] : parseBackgroundLayers(design.background);
   const layerOpacity = computePresetLayerOpacity(design.overlayOpacity);
+  const bgParallaxRef = React.useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (isCustomMediaBg || activeBgLayers.length === 0) return;
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReduced) return;
+    // Skip global container parallax when the sole layer already has its own 3D photo parallax
+    const onlyRealPhoto = activeBgLayers.length === 1 && Boolean(getRealScenePhoto(activeBgLayers[0]));
+    if (onlyRealPhoto) return;
+
+    let tx = 0;
+    let ty = 0;
+    let cx = 0;
+    let cy = 0;
+    let raf = 0;
+    const onMove = (e: PointerEvent) => {
+      tx = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * -18;
+      ty = (e.clientY / Math.max(window.innerHeight, 1) - 0.5) * -12;
+    };
+    const tick = () => {
+      cx += (tx - cx) * 0.045;
+      cy += (ty - cy) * 0.045;
+      if (bgParallaxRef.current) {
+        const ry = (cx / -18) * 1.1;
+        const rx = (cy / 12) * 0.8;
+        bgParallaxRef.current.style.transform = `perspective(1200px) translate3d(${cx.toFixed(2)}px, ${cy.toFixed(2)}px, 0) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) scale(1.045)`;
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+    window.addEventListener('pointermove', onMove, { passive: true });
+    raf = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('pointermove', onMove);
+    };
+  }, [isCustomMediaBg, activeBgLayers.join('+')]);
 
   return (
     <AppContext.Provider
@@ -485,14 +571,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       <div className="relative min-h-screen w-full overflow-x-hidden">
-        {!isCustomImageBg && activeBgLayers.length > 0 && (
+        {!isCustomMediaBg && activeBgLayers.length > 0 && (
           <div
+            ref={bgParallaxRef}
             aria-hidden="true"
             data-bg-active={activeBgLayers.join('+')}
-            className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
+            className="pointer-events-none fixed inset-0 z-0 overflow-hidden will-change-transform"
             style={{ opacity: layerOpacity }}
           >
-            {activeBgLayers.map((layerId) => {
+            {activeBgLayers.map((layerId, idx) => {
+              if (getRealScenePhoto(layerId)) {
+                return <RealScenePhotoLayer key={layerId} id={layerId} blur={design.blur} blend={idx > 0} />;
+              }
               if (layerId === 'cosmos') return <StarfieldLayer key={layerId} theme={resolvedTheme} />;
               if (layerId === 'horizon') return <AuroraLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
               if (layerId === 'routes') return <FlightRoutesLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
@@ -517,16 +607,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             })}
           </div>
         )}
-        {isCustomImageBg && (
+        {isCustomMediaBg && (
           <>
-            <div
-              aria-hidden="true"
-              className="pointer-events-none fixed inset-0 z-0 bg-cover bg-center"
-              style={{
-                backgroundImage: `url("${design.background}")`,
-                filter: design.blur > 0 ? `blur(${design.blur}px)` : undefined,
-              }}
-            />
+            {isCustomVideoBg ? (
+              <video
+                key={design.background}
+                src={design.background}
+                autoPlay
+                loop
+                muted
+                playsInline
+                aria-hidden="true"
+                className="pointer-events-none fixed inset-0 z-0 h-full w-full object-cover"
+                style={{
+                  filter: design.blur > 0 ? `blur(${design.blur}px)` : undefined,
+                }}
+              />
+            ) : (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none fixed inset-0 z-0 bg-cover bg-center"
+                style={{
+                  backgroundImage: `url("${design.background}")`,
+                  filter: design.blur > 0 ? `blur(${design.blur}px)` : undefined,
+                }}
+              />
+            )}
             <div
               aria-hidden="true"
               className="pointer-events-none fixed inset-0 z-0"

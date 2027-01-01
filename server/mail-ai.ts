@@ -2,8 +2,11 @@ import { db, nowIso } from './db';
 import { runAiTask } from './ai';
 import { resolveTgBotToken, tgSendPlain } from './tg';
 
-const FLIGHT_KEYWORDS_RE =
-  /\b(flight|airline|airways|rebook|reschedul|schedule\s*change|delay|cancel|boarding|terminal|gate|baggage|luggage|pnr|booking|e-?ticket|itinerary|departure|arrival|reyis|reys|bilet|bagaj|parvoz|uchish|перенос|задерж|вылет|прилет|рейс|билет|багаж|бронь|отмен)\b/i;
+const TRAVEL_MAIL_KEYWORDS_RE =
+  /\b(flight|airline|airways|rebook|reschedul|schedule\s*change|delay|cancel|boarding|terminal|gate|baggage|luggage|pnr|booking|e-?ticket|itinerary|departure|arrival|visa|e-?visa|embassy|consul|passport|tour|package|hotel|voucher|check-?in|check-?out|transfer|reyis|reys|bilet|aviabilet|bagaj|parvoz|uchish|viza|tur\s*paket|mehmonxona|vaucher|перенос|задерж|вылет|прилет|рейс|билет|авиабилет|багаж|бронь|отмен|виза|тур|пакет|отель|ваучер)\b/i;
+
+const IGNORE_MAIL_RE =
+  /\b(unsubscribe|newsletter|promotion|promo\s*code|discount\s*code|webinar|job\s*alert|noreply@linkedin|no-reply@facebook|receipt\s*from\s*apple|google\s*play|password\s*reset|verification\s*code|otp)\b/i;
 
 export interface FlightAlertResult {
   checked: number;
@@ -16,8 +19,9 @@ export interface FlightAlertResult {
 }
 
 /**
- * Analyzes recent airline / booking emails strictly within ONE firm against that firm's
- * upcoming deals, and sends a clear Uzbek alert ONLY to that firm's linked Telegram bot users.
+ * Analyzes recent Gmail emails strictly within ONE firm/user for ONLY:
+ * Visa, Tour packages, and Airline tickets (aviabilet).
+ * Everything else (ads, newsletters, bank alerts, etc.) is ignored.
  */
 export async function analyzeFirmMailFlightChanges(
   firmaId: number,
@@ -26,7 +30,7 @@ export async function analyzeFirmMailFlightChanges(
   const userId = options?.userId ? Number(options.userId) : 0;
   if ((!firmaId || firmaId <= 0) && userId <= 0) return { checked: 0, alerts: [] };
 
-  const limit = Math.min(20, Math.max(1, options?.limit ?? 10));
+  const limit = Math.min(20, Math.max(1, options?.limit ?? 12));
   let mails: Array<{ id: number; kimdan: string; mavzu: string; matn: string; vaqt: string }> = [];
 
   if (options?.onlyMailIds && options.onlyMailIds.length > 0) {
@@ -70,7 +74,11 @@ export async function analyzeFirmMailFlightChanges(
           .all(firmaId, limit) as typeof mails);
   }
 
-  const candidateMails = mails.filter((m) => FLIGHT_KEYWORDS_RE.test(`${m.mavzu} ${m.matn}`));
+  const candidateMails = mails.filter((m) => {
+    const hay = `${m.kimdan} ${m.mavzu} ${m.matn}`;
+    if (IGNORE_MAIL_RE.test(hay)) return false;
+    return TRAVEL_MAIL_KEYWORDS_RE.test(hay);
+  });
   if (candidateMails.length === 0) {
     return { checked: 0, alerts: [] };
   }
@@ -78,17 +86,19 @@ export async function analyzeFirmMailFlightChanges(
   const upcomingDeals = firmaId > 0
     ? (db
         .prepare(
-          `SELECT s.id, s.yonalish, s.nom, s.muddat, s.masul_id,
+          `SELECT s.id, s.tur, s.yonalish, s.nom, s.muddat, s.masul_id,
                   COALESCE(NULLIF(m.ism,''), s.mijoz_ism, s.mijoz_tg, '') as mijoz_ism,
                   COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel
            FROM savdolar s
            LEFT JOIN mijozlar m ON m.id = s.mijoz_id
            WHERE s.firma_id = ? AND s.bosqich IN ('yangi','jarayonda','taklif','yopildi')
+             AND lower(COALESCE(s.tur,'')) IN ('avia','bilet','viza','visa','tur','tour','paket','')
            ORDER BY s.muddat DESC, s.id DESC
            LIMIT 30`
         )
         .all(firmaId) as Array<{
         id: number;
+        tur: string;
         yonalish: string;
         nom: string;
         muddat: string;
@@ -99,7 +109,7 @@ export async function analyzeFirmMailFlightChanges(
     : [];
 
   const dealCtx = upcomingDeals
-    .map((d) => `#${d.id} | ${d.mijoz_ism || 'Mijoz'} | ${d.yonalish} | Sana: ${d.muddat || '—'} | Izoh: ${d.nom || '—'}`)
+    .map((d) => `#${d.id} [${d.tur || 'tur'}] | ${d.mijoz_ism || 'Mijoz'} | ${d.yonalish} | Sana: ${d.muddat || '—'} | Izoh: ${d.nom || '—'}`)
     .join('\n');
 
   const botToken = resolveTgBotToken(firmaId);
@@ -123,12 +133,17 @@ export async function analyzeFirmMailFlightChanges(
     if (already) continue;
 
     const prompt = [
-      `Quyidagi kiruvchi aviakompaniya/bron xatini tahlil qil va mavjud savdolar bilan solishtir.`,
-      `Agar xatda REYS O'ZGARISHI (sana, uchish/qo'nish vaqti, bagaj kg, terminal/gate, bekor qilish yoki kechikish) bo'lsa, O'zbek tilida qisqa va ANIQ xabar yoz:`,
-      `- Oldingi ma'lumot (agar savdoda bo'lsa)`,
-      `- Yangi ma'lumot (xatdan)`,
-      `- Qaysi mijoz / yo'nalishga tegishli`,
-      `Agar hech qanday o'zgarish yoki muhim parvoz xabari bo'lmasa, faqatgina "NO_CHANGE" deb javob ber.`,
+      `Quyidagi Gmail xatini tahlil qil. FAQAT quyidagi 3 toifaga tegishli muhim xatlar bo'lsa javob ber:`,
+      `1) VISA (viza tasdiqlandi/rad etildi/hujjat so'raldi/muddat)`,
+      `2) TUR PAKET (mehmonxona bron, vaucher, transfer, sana o'zgarishi, bekor qilish)`,
+      `3) AVIABILET (PNR, e-ticket, reys vaqti/sana o'zgarishi, bagaj, terminal/gate, kechikish/bekor qilish)`,
+      ``,
+      `Boshqa barcha xatlar (reklama, aksiya, yangilik, bank, spam, shaxsiy) uchun FAQAT "NO_CHANGE" deb javob ber.`,
+      `Agar muhim bo'lsa, O'zbek tilida qisqa va aniq yoz:`,
+      `- Toifa: [Viza / Tur paket / Aviabilet]`,
+      `- Mijoz / PNR / Yo'nalish`,
+      `- Asosiy o'zgarish yoki holat`,
+      `- Tavsiya etilgan amal`,
       ``,
       `MAVJUD SAVDOLAR:`,
       dealCtx || '(hozircha savdo yo‘q)',
@@ -137,7 +152,7 @@ export async function analyzeFirmMailFlightChanges(
       `Kimdan: ${mail.kimdan}`,
       `Mavzu: ${mail.mavzu}`,
       `Sana: ${mail.vaqt}`,
-      `Matn:\n${String(mail.matn || '').slice(0, 2500)}`,
+      `Matn:\n${String(mail.matn || '').slice(0, 2200)}`,
     ].join('\n');
 
     const aiRes = await runAiTask(firmaId, 'xulosa', prompt, { locale: 'uz', skipCache: false });
@@ -153,7 +168,7 @@ export async function analyzeFirmMailFlightChanges(
     }
 
     let sent = false;
-    const alertMsg = `📧✈️ AI Pochta ogohlantirishi!\nMavzu: ${mail.mavzu}\n\n${summary.slice(0, 1800)}`;
+    const alertMsg = `📧 AI Gmail tahlili (Viza / Tur / Bilet)\nMavzu: ${mail.mavzu}\n\n${summary.slice(0, 1800)}`;
     if (botToken && recipients.length > 0) {
       for (const rec of recipients) {
         try {

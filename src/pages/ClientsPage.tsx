@@ -28,7 +28,7 @@ interface ClientDetail {
 }
 
 export function ClientsPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { t, apiFetch, showToast, readOnly } = useApp();
+  const { t, apiFetch, showToast, readOnly, locale } = useApp();
   const [clients, setClients] = useState<ClientRow[]>([]);
   const [query, setQuery] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -111,7 +111,7 @@ export function ClientsPage({ onNavigate }: { onNavigate: (path: string) => void
           className="gt-input px-3 py-1.5 text-xs w-56"
         />
         <div className="flex items-center gap-2">
-          <a href="/api/export/clients.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs">
+          <a href={`/api/export/clients.xlsx?til=${locale}`} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs">
             <FileSpreadsheet size={14} /> Excel
           </a>
           <button type="button" onClick={() => onNavigate('/import')} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer">

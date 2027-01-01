@@ -98,7 +98,7 @@ export function CashPage() {
 
 // ---------------- DEBTS ----------------
 export function DebtsPage({ onNavigate }: { onNavigate: (path: string) => void }) {
-  const { t, apiFetch, showToast, readOnly } = useApp();
+  const { t, apiFetch, showToast, readOnly, locale } = useApp();
   const [data, setData] = useState<{ debtors: Array<Record<string, unknown>>; totalDebt: number; count: number } | null>(null);
 
   const load = useCallback(() => {
@@ -123,7 +123,7 @@ export function DebtsPage({ onNavigate }: { onNavigate: (path: string) => void }
           <MetricCard label={t('debts.total_debt')} value={fmtMoney(data?.totalDebt ?? 0, 'USD')} tone="danger" />
           <MetricCard label={t('debts.debtors_count')} value={data?.count ?? 0} />
         </div>
-        <a href="/api/export/debts.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs">
+        <a href={`/api/export/debts.xlsx?til=${locale}`} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs">
           <FileSpreadsheet size={14} /> Excel
         </a>
       </div>
@@ -301,7 +301,7 @@ export function TasksPage() {
 
 // ---------------- REPORTS (+ QARZLAR, KASSA, RASXOD) ----------------
 export function ReportsPage({ onNavigate }: { onNavigate?: (path: string) => void }) {
-  const { t, user, apiFetch } = useApp();
+  const { t, user, apiFetch, locale } = useApp();
   const isStaff = user?.rol === 'xodim';
   const [subTab, setSubTab] = useState<'overview' | 'debts' | 'cash' | 'expenses'>(isStaff ? 'expenses' : 'overview');
   const [period, setPeriod] = useState('month');
@@ -355,7 +355,7 @@ export function ReportsPage({ onNavigate }: { onNavigate?: (path: string) => voi
                 { value: 'all', label: t('common.all') },
               ]}
             />
-        <a href="/api/export/deals.xlsx" className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs">
+        <a href={`/api/export/deals.xlsx?til=${locale}`} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs">
           <FileSpreadsheet size={14} /> Excel
         </a>
       </div>

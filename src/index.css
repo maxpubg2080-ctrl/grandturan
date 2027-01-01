@@ -20,6 +20,9 @@
   --text-muted: #64748b;
 
   --accent: #0146d1;
+  --accent-2: #0146d1;
+  --accent-grad: #0146d1;
+  --accent-grad-strong: #0136a4;
   --accent-strong: #0136a4;
   --accent-weak: rgba(1, 70, 209, 0.12);
   --accent-border: rgba(1, 70, 209, 0.28);
@@ -137,8 +140,8 @@ body {
 
 .gt-hero-card {
   background:
-    radial-gradient(280px 180px at 92% 88%, rgba(251, 146, 60, 0.55), transparent 68%),
-    linear-gradient(135deg, var(--accent) 0%, var(--accent-strong) 62%, rgba(15, 10, 35, 0.92) 100%);
+    radial-gradient(280px 180px at 92% 88%, var(--accent-2-weak, rgba(251, 146, 60, 0.45)), transparent 68%),
+    linear-gradient(135deg, var(--accent) 0%, var(--accent-2, var(--accent-strong)) 70%, rgba(15, 10, 35, 0.88) 100%);
   color: #ffffff;
   border-radius: var(--radius);
   border: 1px solid rgba(255, 255, 255, 0.18);
@@ -195,15 +198,16 @@ body {
 }
 
 .gt-btn-primary {
-  background-color: var(--accent);
+  background: var(--accent-grad, var(--accent));
   color: var(--accent-contrast);
   border-radius: var(--radius-sm);
   font-weight: 600;
-  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms ease;
+  transition: filter 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 120ms ease;
 }
 
 .gt-btn-primary:hover:not(:disabled) {
-  background-color: var(--accent-strong);
+  background: var(--accent-grad-strong, var(--accent-strong));
+  filter: brightness(1.04);
 }
 
 .gt-btn-primary:disabled {
@@ -580,6 +584,29 @@ body {
 
 .gt-spectrum-shift {
   animation: gt-spectrum-shift 16s ease-in-out infinite;
+}
+
+@keyframes gt-kenburns-slow {
+  0% {
+    transform: scale(1.02) translate3d(-0.6%, -0.4%, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(0.7%, 0.5%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(-0.6%, -0.4%, 0);
+  }
+}
+
+.gt-kenburns-slow {
+  animation: gt-kenburns-slow 26s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gt-kenburns-slow {
+    animation: none;
+  }
 }
 
 @media print {

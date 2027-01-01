@@ -569,10 +569,14 @@ function runMigrations() {
     `ALTER TABLE savdolar ADD COLUMN mijoz_ism TEXT DEFAULT ''`,
     `ALTER TABLE savdolar ADD COLUMN mijoz_tel TEXT DEFAULT ''`,
     `ALTER TABLE savdolar ADD COLUMN mijoz_viloyat TEXT DEFAULT ''`,
+    `ALTER TABLE users ADD COLUMN rang2 TEXT DEFAULT ''`,
+    `ALTER TABLE firmalar ADD COLUMN rang2 TEXT DEFAULT ''`,
+    `ALTER TABLE xabarlar ADD COLUMN tg_msg_id INTEGER`,
     `CREATE INDEX IF NOT EXISTS idx_pochta_user ON pochta_xatlari(user_id, papka, vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_owner ON suhbatlar(masul_id, kanal, oxirgi_vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_firma_ext ON suhbatlar(firma_id, tashqi_id)`,
     `CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat_id ON xabarlar(suhbat_id, id)`,
+    `CREATE INDEX IF NOT EXISTS idx_xabarlar_tg_msg ON xabarlar(suhbat_id, tg_msg_id)`,
   ];
   for (const sql of safeAlters) {
     try {

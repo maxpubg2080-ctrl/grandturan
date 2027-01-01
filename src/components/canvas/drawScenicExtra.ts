@@ -477,14 +477,23 @@ export function startExtraScenicLoop(canvas: HTMLCanvasElement, mode: ExtraSceni
         ctx.closePath();
         ctx.fill();
       }
-      // Blowing sand wisps
+      // Blowing sand wisps (soft tapered streaks, zero rectangles)
       for (const p of dust) {
         p.x += p.vx * step;
         p.y += p.vy * step;
-        if (p.x > w + 10) p.x = -10;
-        const a = p.alpha * (0.5 + 0.5 * Math.sin(t * p.freq + p.phase));
-        ctx.fillStyle = `rgba(${p.color},${a.toFixed(3)})`;
-        ctx.fillRect(p.x, p.y, p.size * 3.2, 1);
+        if (p.x > w + 20) p.x = -20;
+        const a = p.alpha * (0.45 + 0.55 * Math.sin(t * p.freq + p.phase));
+        const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 3.8);
+        g.addColorStop(0, `rgba(${p.color},${a.toFixed(3)})`);
+        g.addColorStop(1, `rgba(${p.color},0)`);
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.scale(1, 0.28);
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size * 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
     } else if (mode === 'moonlight') {
       const sky = ctx.createLinearGradient(0, 0, 0, h);
@@ -820,45 +829,102 @@ export function startExtraScenicLoop(canvas: HTMLCanvasElement, mode: ExtraSceni
       }
     } else if (mode === 'sunrise_sea') {
       const hy = h * 0.56;
-      const sky = ctx.createLinearGradient(0, 0, 0, hy);
-      sky.addColorStop(0, isLight ? 'rgba(14,165,233,0.48)' : 'rgba(30,27,75,0.52)');
-      sky.addColorStop(0.58, 'rgba(249,115,22,0.42)');
-      sky.addColorStop(1, 'rgba(254,240,138,0.62)');
+      const sky = ctx.createLinearGradient(0, 0, 0, hy + 48);
+      sky.addColorStop(0, isLight ? 'rgba(14,165,233,0.46)' : 'rgba(15,23,42,0.72)');
+      sky.addColorStop(0.38, isLight ? 'rgba(56,189,248,0.34)' : 'rgba(49,46,129,0.42)');
+      sky.addColorStop(0.72, 'rgba(234,88,12,0.34)');
+      sky.addColorStop(0.92, 'rgba(251,191,36,0.44)');
+      sky.addColorStop(1, 'rgba(254,240,138,0.0)');
       ctx.fillStyle = sky;
-      ctx.fillRect(0, 0, w, hy);
+      ctx.fillRect(0, 0, w, hy + 48);
 
       const sx = w * 0.5;
-      const sunG = ctx.createRadialGradient(sx, hy - 14, 14, sx, hy, 220);
-      sunG.addColorStop(0, 'rgba(255,251,235,0.96)');
-      sunG.addColorStop(0.24, 'rgba(251,191,36,0.68)');
-      sunG.addColorStop(1, 'rgba(249,115,22,0)');
-      ctx.fillStyle = sunG;
+      // Wide atmospheric sunrise scattering dome
+      const wideGlow = ctx.createRadialGradient(sx, hy, 12, sx, hy, Math.max(w * 0.55, 360));
+      wideGlow.addColorStop(0, 'rgba(255,251,235,0.88)');
+      wideGlow.addColorStop(0.14, 'rgba(253,224,71,0.52)');
+      wideGlow.addColorStop(0.36, 'rgba(249,115,22,0.24)');
+      wideGlow.addColorStop(0.7, 'rgba(124,45,18,0.08)');
+      wideGlow.addColorStop(1, 'rgba(15,23,42,0)');
+      ctx.fillStyle = wideGlow;
       ctx.beginPath();
-      ctx.arc(sx, hy - 14, 220, 0, Math.PI * 2);
+      ctx.arc(sx, hy, Math.max(w * 0.55, 360), 0, Math.PI * 2);
       ctx.fill();
 
+      // Soft cirrus/stratus dawn wisps lit from below
       for (const cl of fish) {
         cl.x += cl.vx * step;
-        if (cl.x > w + 240) cl.x = -240;
-        drawVolumetricCloud(ctx, cl.x, cl.y, cl.size, '254,215,170', '249,115,22', 0.22);
+        if (cl.x > w + 280) cl.x = -280;
+        drawVolumetricCloud(ctx, cl.x, cl.y, cl.size * 1.15, '255,237,213', '194,65,12', 0.28);
       }
 
+      // Deep reflective ocean gradient starting smoothly from horizon
       const water = ctx.createLinearGradient(0, hy, 0, h);
-      water.addColorStop(0, 'rgba(120,53,15,0.42)');
-      water.addColorStop(0.35, 'rgba(30,58,138,0.48)');
-      water.addColorStop(1, 'rgba(2,6,23,0.72)');
+      water.addColorStop(0, 'rgba(124,45,18,0.36)');
+      water.addColorStop(0.16, 'rgba(30,41,82,0.56)');
+      water.addColorStop(0.55, 'rgba(15,23,42,0.72)');
+      water.addColorStop(1, 'rgba(2,6,23,0.86)');
       ctx.fillStyle = water;
       ctx.fillRect(0, hy, w, h - hy);
 
-      // Broken shimmering golden path across rolling waves
-      for (let i = 0; i < 30; i++) {
-        const frac = i / 29;
-        const y = hy + frac * (h - hy);
-        const hw = (28 + frac * 155) * (0.68 + 0.32 * Math.sin(t * 2.5 + i * 1.3));
-        const a = (0.62 - frac * 0.4) * (0.72 + 0.28 * Math.sin(t * 3.4 + i));
-        ctx.fillStyle = `rgba(254,240,138,${a.toFixed(3)})`;
-        ctx.fillRect(sx - hw + Math.sin(t * 1.8 + i) * 16, y, hw * 2, 2 + frac * 2.8);
+      // Soft atmospheric horizon mist seam (eliminates harsh cut line)
+      const seam = ctx.createLinearGradient(0, hy - 26, 0, hy + 28);
+      seam.addColorStop(0, 'rgba(254,215,170,0)');
+      seam.addColorStop(0.5, 'rgba(254,215,170,0.28)');
+      seam.addColorStop(1, 'rgba(254,215,170,0)');
+      ctx.fillStyle = seam;
+      ctx.fillRect(0, hy - 26, w, 54);
+
+      // Smooth perspective sun reflection cone (layered soft ellipses — ZERO rectangular bars!)
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const coneG = ctx.createRadialGradient(sx, hy + 8, 6, sx, hy + (h - hy) * 0.42, (h - hy) * 0.72);
+      coneG.addColorStop(0, 'rgba(254,240,138,0.52)');
+      coneG.addColorStop(0.32, 'rgba(251,146,60,0.22)');
+      coneG.addColorStop(1, 'rgba(251,146,60,0)');
+      ctx.fillStyle = coneG;
+      ctx.beginPath();
+      ctx.ellipse(sx, hy + (h - hy) * 0.42, 220, (h - hy) * 0.56, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      for (let i = 0; i < 42; i++) {
+        const frac = Math.pow(i / 41, 1.35);
+        const y = hy + 6 + frac * (h - hy - 14);
+        const spread = 18 + frac * 175;
+        const sway = Math.sin(t * 1.45 + i * 1.37) * spread * 0.34;
+        const rx = (18 + frac * 78) * (0.65 + 0.35 * Math.sin(t * 2.1 + i * 0.9));
+        const ry = 1.6 + frac * 4.2;
+        const a = (0.34 - frac * 0.22) * (0.68 + 0.32 * Math.sin(t * 2.7 + i * 1.7));
+        ctx.save();
+        ctx.translate(sx + sway, y);
+        ctx.scale(1, ry / Math.max(1, rx));
+        const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+        rg.addColorStop(0, `rgba(255,251,235,${(a * 1.15).toFixed(3)})`);
+        rg.addColorStop(0.45, `rgba(253,224,71,${(a * 0.65).toFixed(3)})`);
+        rg.addColorStop(1, 'rgba(249,115,22,0)');
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.arc(0, 0, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
+      ctx.restore();
+
+      // Subtle rolling dark wave silhouettes for real 3D ocean depth
+      ctx.save();
+      for (let wv = 0; wv < 4; wv++) {
+        const baseY = hy + (h - hy) * (0.28 + wv * 0.2);
+        ctx.strokeStyle = `rgba(255,237,213,${(0.06 + wv * 0.015).toFixed(3)})`;
+        ctx.lineWidth = 1.2 + wv * 0.35;
+        ctx.beginPath();
+        for (let x = 0; x <= w; x += 28) {
+          const wy = baseY + Math.sin(x * (0.008 - wv * 0.001) + t * (0.7 + wv * 0.15) + wv * 2) * (3 + wv * 2);
+          if (x === 0) ctx.moveTo(x, wy);
+          else ctx.lineTo(x, wy);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     raf = window.requestAnimationFrame(frame);

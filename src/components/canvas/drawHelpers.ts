@@ -237,26 +237,31 @@ export function drawVolumetricCloud(
   bottomRgb: string,
   alpha: number
 ) {
-  const puffs = [
-    { ox: -52, oy: 12, rx: 46, ry: 26 },
-    { ox: -16, oy: -8, rx: 52, ry: 36 },
-    { ox: 26, oy: -2, rx: 48, ry: 32 },
-    { ox: 60, oy: 14, rx: 42, ry: 24 },
-    { ox: 4, oy: 18, rx: 86, ry: 24 },
+  // Soft feathered multi-layer atmospheric cloud strata (zero cartoon blobs or hard edges)
+  const wisps = [
+    { ox: -78, oy: 6, rx: 118, ry: 18, a: 0.36 },
+    { ox: 64, oy: 9, rx: 126, ry: 16, a: 0.32 },
+    { ox: -24, oy: -4, rx: 94, ry: 22, a: 0.44 },
+    { ox: 28, oy: -2, rx: 88, ry: 20, a: 0.40 },
+    { ox: 0, oy: 12, rx: 158, ry: 17, a: 0.38 },
   ];
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scale, scale);
-  for (let i = 0; i < puffs.length; i++) {
-    const p = puffs[i];
-    const g = ctx.createRadialGradient(p.ox, p.oy - p.ry * 0.42, p.ry * 0.12, p.ox, p.oy, p.rx * 1.12);
-    g.addColorStop(0, `rgba(${topRgb}, ${alpha.toFixed(3)})`);
-    g.addColorStop(0.58, `rgba(${bottomRgb}, ${(alpha * 0.58).toFixed(3)})`);
+  for (let i = 0; i < wisps.length; i++) {
+    const p = wisps[i];
+    ctx.save();
+    ctx.translate(p.ox, p.oy);
+    ctx.scale(1, p.ry / p.rx);
+    const g = ctx.createRadialGradient(0, -p.rx * 0.12, p.rx * 0.04, 0, 0, p.rx);
+    g.addColorStop(0, `rgba(${topRgb}, ${(alpha * p.a).toFixed(3)})`);
+    g.addColorStop(0.45, `rgba(${bottomRgb}, ${(alpha * p.a * 0.48).toFixed(3)})`);
     g.addColorStop(1, `rgba(${bottomRgb}, 0)`);
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.ellipse(p.ox, p.oy, p.rx * 1.12, p.ry * 1.12, 0, 0, Math.PI * 2);
+    ctx.arc(0, 0, p.rx, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
   }
   ctx.restore();
 }

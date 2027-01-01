@@ -592,23 +592,32 @@ export function startScenicLoop(
         drawSkyLantern(ctx, l.x, l.y, l.size, Math.sin(t * l.freq + l.phase), flicker, l.alpha);
       }
     } else if (mode === 'aurora_curtain') {
-      const rays = 42;
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const rays = 32;
       for (let i = 0; i < rays; i++) {
-        const bx = (i / rays) * w * 1.1 - w * 0.05;
-        const wave = Math.sin(t * 0.55 + i * 0.24) * 48;
+        const bx = (i / rays) * w * 1.12 - w * 0.06;
+        const wave = Math.sin(t * 0.55 + i * 0.28) * 52;
         const x = bx + wave;
-        const height = h * (0.42 + 0.22 * Math.sin(t * 0.38 + i * 0.31));
-        const shift = 0.5 + 0.5 * Math.sin(t * 0.7 + i * 0.18);
+        const ry = h * (0.34 + 0.16 * Math.sin(t * 0.38 + i * 0.35));
+        const rx = (w / rays) * 1.8;
+        const shift = 0.5 + 0.5 * Math.sin(t * 0.7 + i * 0.22);
         const col = shift > 0.6 ? '56,189,248' : shift > 0.3 ? '16,185,129' : '167,139,250';
-        const alpha = (0.14 + 0.22 * Math.pow(0.5 + 0.5 * Math.sin(t * 1.1 + i * 0.45), 2)) * (isLight ? 0.55 : 1);
-        const grad = ctx.createLinearGradient(x, 0, x, height);
-        grad.addColorStop(0, `rgba(${col}, 0)`);
-        grad.addColorStop(0.28, `rgba(${col}, ${alpha.toFixed(3)})`);
-        grad.addColorStop(0.75, `rgba(139,92,246, ${(alpha * 0.45).toFixed(3)})`);
+        const alpha = (0.14 + 0.18 * Math.pow(0.5 + 0.5 * Math.sin(t * 1.05 + i * 0.48), 2)) * (isLight ? 0.55 : 1);
+        ctx.save();
+        ctx.translate(x, ry * 0.58);
+        ctx.scale(1, ry / Math.max(1, rx));
+        const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+        grad.addColorStop(0, `rgba(${col}, ${alpha.toFixed(3)})`);
+        grad.addColorStop(0.5, `rgba(139,92,246, ${(alpha * 0.42).toFixed(3)})`);
         grad.addColorStop(1, 'rgba(139,92,246, 0)');
         ctx.fillStyle = grad;
-        ctx.fillRect(x, 0, (w / rays) * 1.45, height);
+        ctx.beginPath();
+        ctx.arc(0, 0, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
+      ctx.restore();
     } else if (mode === 'dandelion') {
       for (const s of objs) {
         s.x += (s.vx + Math.sin(t * s.freq + s.phase) * 0.55) * step;
@@ -692,6 +701,8 @@ export function startScenicLoop(
       }
       ctx.restore();
     } else if (mode === 'waterfall') {
+      ctx.save();
+      ctx.lineCap = 'round';
       for (const s of objs) {
         s.y += s.vy * step;
         if (s.y - s.size > h) {
@@ -700,17 +711,22 @@ export function startScenicLoop(
         }
         const grad = ctx.createLinearGradient(s.x, s.y - s.size, s.x, s.y);
         grad.addColorStop(0, `rgba(${s.color}, 0)`);
-        grad.addColorStop(0.55, `rgba(${s.color}, ${s.alpha.toFixed(3)})`);
+        grad.addColorStop(0.5, `rgba(${s.color}, ${s.alpha.toFixed(3)})`);
         grad.addColorStop(1, `rgba(${s.color}, 0)`);
-        ctx.fillStyle = grad;
-        ctx.fillRect(s.x, s.y - s.size, s.extra, s.size);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = s.extra;
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y - s.size);
+        ctx.lineTo(s.x, s.y);
+        ctx.stroke();
       }
+      ctx.restore();
       // Rising mist spray along bottom
-      const mist = ctx.createLinearGradient(0, h, 0, h - 140);
-      mist.addColorStop(0, isLight ? 'rgba(255,255,255,0.52)' : 'rgba(186,230,253,0.24)');
+      const mist = ctx.createLinearGradient(0, h, 0, h - 160);
+      mist.addColorStop(0, isLight ? 'rgba(255,255,255,0.52)' : 'rgba(186,230,253,0.22)');
       mist.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = mist;
-      ctx.fillRect(0, h - 140, w, 140);
+      ctx.fillRect(0, h - 160, w, 160);
     } else if (mode === 'mountains') {
       // Atmospheric sky + sun/moon + twinkling high stars + 3 parallax mountain ridges
       const sky = ctx.createLinearGradient(0, 0, 0, h);
@@ -862,15 +878,44 @@ export function startScenicLoop(
       ctx.closePath();
       ctx.fill();
 
-      // Rippling reflection shimmer bars
-      for (let i = 0; i < 26; i++) {
-        const frac = i / 25;
-        const y = horizonY + frac * (h - horizonY);
-        const halfW = (24 + frac * 115) * (0.7 + 0.3 * Math.sin(t * 2.2 + i * 1.4));
-        const alpha = (0.48 - frac * 0.32) * (0.7 + 0.3 * Math.sin(t * 3 + i * 0.9));
-        ctx.fillStyle = isLight ? `rgba(254,240,138,${alpha.toFixed(3)})` : `rgba(224,242,254,${alpha.toFixed(3)})`;
-        ctx.fillRect(ox - halfW + Math.sin(t * 1.8 + i) * 14, y, halfW * 2, 2 + frac * 2.6);
+      // Soft atmospheric horizon seam
+      const lakeSeam = ctx.createLinearGradient(0, horizonY - 22, 0, horizonY + 24);
+      lakeSeam.addColorStop(0, 'rgba(224,242,254,0)');
+      lakeSeam.addColorStop(0.5, isLight ? 'rgba(255,255,255,0.26)' : 'rgba(186,230,253,0.16)');
+      lakeSeam.addColorStop(1, 'rgba(224,242,254,0)');
+      ctx.fillStyle = lakeSeam;
+      ctx.fillRect(0, horizonY - 22, w, 46);
+
+      // Smooth rippling elliptical reflection glints (ZERO blocky bars!)
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      for (let i = 0; i < 34; i++) {
+        const frac = Math.pow(i / 33, 1.3);
+        const y = horizonY + 6 + frac * (h - horizonY - 12);
+        const sway = Math.sin(t * 1.45 + i * 1.3) * (12 + frac * 42);
+        const rx = (16 + frac * 76) * (0.68 + 0.32 * Math.sin(t * 2.1 + i * 1.1));
+        const ry = 1.5 + frac * 3.8;
+        const alpha = (0.34 - frac * 0.22) * (0.68 + 0.32 * Math.sin(t * 2.8 + i * 0.9));
+        ctx.save();
+        ctx.translate(ox + sway, y);
+        ctx.scale(1, ry / Math.max(1, rx));
+        const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, rx);
+        if (isLight) {
+          rg.addColorStop(0, `rgba(255,251,235,${alpha.toFixed(3)})`);
+          rg.addColorStop(0.5, `rgba(253,224,71,${(alpha * 0.55).toFixed(3)})`);
+          rg.addColorStop(1, 'rgba(253,224,71,0)');
+        } else {
+          rg.addColorStop(0, `rgba(240,249,255,${alpha.toFixed(3)})`);
+          rg.addColorStop(0.5, `rgba(186,230,253,${(alpha * 0.55).toFixed(3)})`);
+          rg.addColorStop(1, 'rgba(186,230,253,0)');
+        }
+        ctx.fillStyle = rg;
+        ctx.beginPath();
+        ctx.arc(0, 0, rx, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
       }
+      ctx.restore();
     } else if (mode === 'fireworks') {
       fwTimer -= dt;
       if (fwTimer <= 0) {

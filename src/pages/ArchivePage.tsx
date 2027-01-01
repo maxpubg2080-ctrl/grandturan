@@ -486,7 +486,10 @@ export function ArchivePage() {
     }
   };
 
-  const exportUrl = isOwner && firmFilter !== 'all' ? `/api/archive/export.xlsx?firma_id=${firmFilter}` : '/api/archive/export.xlsx';
+  const exportUrl =
+    isOwner && firmFilter !== 'all'
+      ? `/api/archive/export.xlsx?firma_id=${firmFilter}&til=${locale}`
+      : `/api/archive/export.xlsx?til=${locale}`;
 
   return (
     <div className="space-y-5">
@@ -505,7 +508,7 @@ export function ArchivePage() {
         {canManage && (
           <div className="flex flex-wrap items-center gap-2">
             <a
-              href="/api/archive/template.xlsx"
+              href={`/api/archive/template.xlsx?til=${locale}`}
               className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap"
             >
               <Download size={13} /> {L.templateBtn}

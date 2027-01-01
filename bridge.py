@@ -22,10 +22,11 @@ SESS = HERE / 'sessions'
 CHAT_MEDIA_DIR = HERE / 'data' / 'uploads' / 'chat'
 ZONE = ZoneInfo('Asia/Tashkent')
 SERVICE_PEERS = {777000, 42777}
-MAX_MEDIA_BYTES = 15 * 1024 * 1024
+MAX_MEDIA_BYTES = 20 * 1024 * 1024
 ALLOWED_MEDIA_EXT = {
     '.jpg', '.jpeg', '.png', '.webp', '.gif',
-    '.ogg', '.opus', '.mp3', '.m4a', '.wav', '.webm',
+    '.mp4', '.mov', '.m4v', '.webm',
+    '.ogg', '.opus', '.mp3', '.m4a', '.wav',
     '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt', '.zip', '.rar',
 }
 
@@ -80,6 +81,8 @@ def ensure_tg_phone_col():
         "ALTER TABLE suhbatlar ADD COLUMN tg_phone TEXT DEFAULT ''",
         "ALTER TABLE xabarlar ADD COLUMN media_type TEXT DEFAULT ''",
         "ALTER TABLE xabarlar ADD COLUMN media_name TEXT DEFAULT ''",
+        "ALTER TABLE xabarlar ADD COLUMN tg_msg_id INTEGER",
+        "CREATE INDEX IF NOT EXISTS idx_xabarlar_tg_msg ON xabarlar(suhbat_id, tg_msg_id)",
     ]:
         try:
             c.execute(sql)
@@ -135,51 +138,98 @@ def baseline(firma, user):
     return m
 
 
-def save_in(firma, user, tg_phone, peer, name, text, dt, fayl_yol='', media_type='', media_name=''):
+def find_or_create_suhbat(c, firma, user, tg_phone, peer, name, text, dt, is_outgoing=False):
+    """Strict per-user lookup deduplicated by (masul_id, tashqi_id, kanal='tg') so a peer never splits into 2 rows."""
+    s = c.execute(
+        "SELECT id, oqilmagan FROM suhbatlar WHERE masul_id=? AND tashqi_id=? AND kanal='tg' ORDER BY id DESC LIMIT 1",
+        (user, str(peer))
+    ).fetchone()
+    if s:
+        sid = s['id']
+        if is_outgoing:
+            c.execute(
+                "UPDATE suhbatlar SET oxirgi_matn=?, oxirgi_vaqt=?, tg_phone=?, oqilmagan=0 WHERE id=? AND masul_id=?",
+                (text[:300], dt, tg_phone, sid, user)
+            )
+        else:
+            c.execute(
+                "UPDATE suhbatlar SET oxirgi_matn=?, oxirgi_vaqt=?, tg_phone=?, "
+                "oqilmagan=COALESCE(oqilmagan,0)+1 WHERE id=? AND masul_id=?",
+                (text[:300], dt, tg_phone, sid, user)
+            )
+        return sid
+    store_firma = firma
+    if firma == 0:
+        row = c.execute('SELECT COALESCE(firma_id, 0) fid FROM users WHERE id=?', (user,)).fetchone()
+        store_firma = int(row['fid']) if row else 0
+    cur = c.execute(
+        "INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, "
+        "oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, tg_phone, yaratilgan) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (store_firma, user, 'tg', str(peer), name, text[:300], dt, dt, 0 if is_outgoing else 1, tg_phone, dt)
+    )
+    return cur.lastrowid
+
+
+def save_msg(firma, user, tg_phone, peer, name, text, dt, fayl_yol='', media_type='', media_name='', is_outgoing=False, tg_msg_id=None):
     if int(peer) in SERVICE_PEERS:
         return
     c = con()
-    # Strict per-user isolation: match BOTH (firma_id, masul_id, tashqi_id)
-    if firma == 0:
-        s = c.execute(
-            "SELECT id FROM suhbatlar WHERE masul_id=? AND tashqi_id=? AND kanal='tg'",
-            (user, str(peer))
+    # Deduplicate by tg_msg_id first (handles outgoing echo from CRM-sent messages & reconnect replays)
+    existing_chat = c.execute(
+        "SELECT id FROM suhbatlar WHERE masul_id=? AND tashqi_id=? AND kanal='tg' ORDER BY id DESC LIMIT 1",
+        (user, str(peer))
+    ).fetchone()
+    if existing_chat and tg_msg_id is not None:
+        dup = c.execute(
+            "SELECT id FROM xabarlar WHERE suhbat_id=? AND tg_msg_id=? LIMIT 1",
+            (existing_chat['id'], int(tg_msg_id))
         ).fetchone()
-    else:
-        s = c.execute(
-            "SELECT id FROM suhbatlar WHERE firma_id=? AND masul_id=? AND tashqi_id=? AND kanal='tg'",
-            (firma, user, str(peer))
-        ).fetchone()
-    if s:
-        sid = s['id']
-        c.execute(
-            "UPDATE suhbatlar SET oxirgi_matn=?, oxirgi_vaqt=?, tg_phone=?, "
-            "oqilmagan=COALESCE(oqilmagan,0)+1 WHERE id=? AND masul_id=?",
-            (text[:300], dt, tg_phone, sid, user)
-        )
-    else:
-        store_firma = firma
-        if firma == 0:
-            row = c.execute('SELECT COALESCE(firma_id, 0) fid FROM users WHERE id=?', (user,)).fetchone()
-            store_firma = int(row['fid']) if row else 0
-        cur = c.execute(
-            "INSERT INTO suhbatlar (firma_id, masul_id, kanal, tashqi_id, ism, "
-            "oxirgi_matn, oxirgi_vaqt, kelgan_vaqt, oqilmagan, tg_phone, yaratilgan) "
-            "VALUES (?,?,?,?,?,?,?,?,1,?,?)",
-            (store_firma, user, 'tg', str(peer), name, text[:300], dt, dt, tg_phone, dt)
-        )
-        sid = cur.lastrowid
+        if dup:
+            c.close()
+            return
+        # Fallback echo guard for CRM-sent messages currently in flight before sender() writes tg_msg_id
+        if is_outgoing:
+            recent = c.execute(
+                "SELECT id FROM xabarlar WHERE suhbat_id=? AND kim='xodim' AND tg_msg_id IS NULL "
+                "AND yuborilgan IN (0, 2) AND matn=? ORDER BY id DESC LIMIT 1",
+                (existing_chat['id'], text[:2000])
+            ).fetchone()
+            if recent:
+                c.execute(
+                    "UPDATE xabarlar SET tg_msg_id=?, yuborilgan=2 WHERE id=?",
+                    (int(tg_msg_id), recent['id'])
+                )
+                c.execute(
+                    "UPDATE suhbatlar SET oqilmagan=0, oxirgi_matn=?, oxirgi_vaqt=? WHERE id=?",
+                    (text[:300], dt, existing_chat['id'])
+                )
+                c.commit()
+                c.close()
+                return
+
+    sid = find_or_create_suhbat(c, firma, user, tg_phone, peer, name, text, dt, is_outgoing=is_outgoing)
     msg_firma = firma
     if firma == 0:
         row = c.execute('SELECT COALESCE(firma_id, 0) fid FROM users WHERE id=?', (user,)).fetchone()
         msg_firma = int(row['fid']) if row else 0
+    kim = 'xodim' if is_outgoing else 'mijoz'
+    yub = 2 if is_outgoing else 1
     c.execute(
-        "INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal, fayl_yol, media_type, media_name) "
-        "VALUES (?,?,?,?,1,?,?,?,?,?)",
-        (msg_firma, sid, 'mijoz', text[:2000], dt, 'tg', fayl_yol or '', media_type or '', (media_name or '')[:120])
+        "INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal, fayl_yol, media_type, media_name, tg_msg_id) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            msg_firma, sid, kim, text[:2000], yub, dt, 'tg',
+            fayl_yol or '', media_type or '', (media_name or '')[:120],
+            int(tg_msg_id) if tg_msg_id is not None else None,
+        )
     )
     c.commit()
     c.close()
+
+
+def save_in(firma, user, tg_phone, peer, name, text, dt, fayl_yol='', media_type='', media_name='', tg_msg_id=None):
+    save_msg(firma, user, tg_phone, peer, name, text, dt, fayl_yol, media_type, media_name, is_outgoing=False, tg_msg_id=tg_msg_id)
 
 
 async def sender(firma, user, cl, bases):
@@ -226,30 +276,33 @@ async def sender(firma, user, cl, bases):
                     if fayl_yol and safe_media_filename(fayl_yol):
                         fpath = (CHAT_MEDIA_DIR / fayl_yol).resolve()
                         if fpath.is_file() and CHAT_MEDIA_DIR.resolve() in fpath.parents:
-                            fallback_labels = {'[Rasm]', '[Ovozli xabar]', '[Fayl]'}
+                            fallback_labels = {'[Rasm]', '[Ovozli xabar]', '[Video]', '[Fayl]'}
                             caption = '' if (raw_text in fallback_labels or raw_text.startswith('[Fayl: ')) else raw_text
-                            await cl.send_file(
+                            sent = await cl.send_file(
                                 int(peer_raw),
                                 str(fpath),
                                 caption=caption or None,
                                 voice_note=(media_type == 'voice'),
                             )
+                            sent_id = getattr(sent, 'id', None)
                             print(f'[{firma}/{user}] MEDIA YUBORILDI ->', peer_raw, media_type, fayl_yol, flush=True)
-                            c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
-                        elif raw_text and raw_text not in {'[Rasm]', '[Ovozli xabar]', '[Fayl]'} and not raw_text.startswith('[Fayl: '):
-                            await cl.send_message(int(peer_raw), raw_text)
+                            c.execute('UPDATE xabarlar SET yuborilgan=2, tg_msg_id=? WHERE id=?', (sent_id, r['id']))
+                        elif raw_text and raw_text not in {'[Rasm]', '[Ovozli xabar]', '[Video]', '[Fayl]'} and not raw_text.startswith('[Fayl: '):
+                            sent = await cl.send_message(int(peer_raw), raw_text)
+                            sent_id = getattr(sent, 'id', None)
                             print(f'[{firma}/{user}] YUBORILDI ->', peer_raw, raw_text[:40], flush=True)
-                            c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                            c.execute('UPDATE xabarlar SET yuborilgan=2, tg_msg_id=? WHERE id=?', (sent_id, r['id']))
                         else:
                             print(f'[{firma}/{user}] XATO media topilmadi:', fayl_yol, flush=True)
                             c.execute('UPDATE xabarlar SET yuborilgan=-1 WHERE id=?', (r['id'],))
                     elif raw_text:
-                        await cl.send_message(int(peer_raw), raw_text)
+                        sent = await cl.send_message(int(peer_raw), raw_text)
+                        sent_id = getattr(sent, 'id', None)
                         print(f'[{firma}/{user}] YUBORILDI ->', peer_raw, raw_text[:40], flush=True)
-                        c.execute('UPDATE xabarlar SET yuborilgan=2 WHERE id=?', (r['id'],))
+                        c.execute('UPDATE xabarlar SET yuborilgan=2, tg_msg_id=? WHERE id=?', (sent_id, r['id']))
                     else:
                         c.execute('UPDATE xabarlar SET yuborilgan=-1 WHERE id=?', (r['id'],))
-                    await asyncio.sleep(1.2)
+                    await asyncio.sleep(0.4)
                 except Exception as e:
                     print(f'[{firma}/{user}] XATO yuborish', r['id'], e, flush=True)
                     c.execute('UPDATE xabarlar SET yuborilgan=-1 WHERE id=?', (r['id'],))
@@ -365,21 +418,25 @@ async def main():
         clients[(firma, user)] = cl
         print(f'[{firma}/{user}] ulandi: {me.first_name} (@{me.username}) tel:{my_phone}', flush=True)
 
-        def make_handler(f, u, ph):
-            async def _h(event):
+        def make_handlers(f, u, ph, my_uid):
+            async def _on_new(event):
                 try:
                     if not event.is_private:
                         return
-                    if int(event.chat_id) in SERVICE_PEERS:
-                        return
-                    snd = await event.get_sender()
-                    if getattr(snd, 'bot', False) or getattr(snd, 'is_self', False):
+                    peer_id = int(event.chat_id)
+                    if peer_id in SERVICE_PEERS or peer_id == int(my_uid):
                         return
                     msg = event.message
+                    is_out = bool(getattr(msg, 'out', False))
+                    chat = await event.get_chat()
+                    if getattr(chat, 'bot', False) or getattr(chat, 'is_self', False):
+                        return
+
                     txt = (msg.message or '').strip()
                     fayl_yol = ''
                     media_type = ''
                     media_name = ''
+                    ext = '.bin'
 
                     if getattr(msg, 'photo', None):
                         media_type = 'image'
@@ -389,6 +446,12 @@ async def main():
                         media_type = 'voice'
                         ext = '.ogg'
                         media_name = f'voice{ext}'
+                    elif getattr(msg, 'video', None):
+                        media_type = 'file'
+                        orig = getattr(getattr(msg, 'file', None), 'name', '') or ''
+                        raw_ext = Path(orig).suffix.lower()
+                        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp4'
+                        media_name = orig or f'video{ext}'
                     elif getattr(msg, 'audio', None):
                         media_type = 'voice'
                         orig = getattr(getattr(msg, 'file', None), 'name', '') or ''
@@ -425,7 +488,7 @@ async def main():
                             except Exception as dl_err:
                                 print(f'[{f}/{u}] XATO media yuklab olish:', dl_err, flush=True)
                         else:
-                            media_name = f'{media_name} (>15MB)'
+                            media_name = f'{media_name} (>20MB)'
 
                     if not txt:
                         if media_type == 'image':
@@ -437,17 +500,94 @@ async def main():
                         else:
                             return
 
-                    name = ' '.join(filter(None, [getattr(snd, 'first_name', None),
-                                                  getattr(snd, 'last_name', None)]))
+                    # Peer display name (always use chat peer, NOT sender, so outgoing messages stay inside client's thread)
+                    name = ' '.join(filter(None, [getattr(chat, 'first_name', None),
+                                                  getattr(chat, 'last_name', None)]))
                     if not name:
-                        name = getattr(snd, 'username', '') or str(event.chat_id)
-                    save_in(f, u, ph, event.chat_id, name, txt, now(), fayl_yol, media_type, media_name)
-                    print(f'[{f}/{u}] KELDI <-', name, media_type or 'text', txt[:40], flush=True)
+                        name = getattr(chat, 'username', '') or str(peer_id)
+                    save_msg(
+                        f, u, ph, peer_id, name, txt, now(),
+                        fayl_yol, media_type, media_name,
+                        is_outgoing=is_out,
+                        tg_msg_id=getattr(msg, 'id', None),
+                    )
+                    tag = 'CHIQDI ->' if is_out else 'KELDI <-'
+                    print(f'[{f}/{u}] {tag}', name, media_type or 'text', txt[:40], flush=True)
                 except Exception as e:
-                    print(f'[{f}/{u}] XATO kirish:', e, flush=True)
-            return _h
+                    print(f'[{f}/{u}] XATO sync:', e, flush=True)
 
-        cl.add_event_handler(make_handler(firma, user, my_phone), events.NewMessage(incoming=True))
+            async def _on_edit(event):
+                try:
+                    if not event.is_private:
+                        return
+                    peer_id = int(event.chat_id)
+                    msg = event.message
+                    mid = getattr(msg, 'id', None)
+                    txt = (msg.message or '').strip()
+                    if not mid or not txt:
+                        return
+                    c = con()
+                    chat = c.execute(
+                        "SELECT id FROM suhbatlar WHERE masul_id=? AND tashqi_id=? AND kanal='tg' ORDER BY id DESC LIMIT 1",
+                        (u, str(peer_id))
+                    ).fetchone()
+                    if chat:
+                        c.execute(
+                            "UPDATE xabarlar SET matn=? WHERE suhbat_id=? AND tg_msg_id=?",
+                            (txt[:2000], chat['id'], int(mid))
+                        )
+                        c.commit()
+                    c.close()
+                except Exception:
+                    pass
+
+            async def _on_read(event):
+                try:
+                    if not event.is_private:
+                        return
+                    # When owner reads incoming messages on phone/desktop, clear unread counter in CRM too
+                    if getattr(event, 'inbox', False):
+                        peer_id = int(event.chat_id)
+                        c = con()
+                        c.execute(
+                            "UPDATE suhbatlar SET oqilmagan=0 WHERE masul_id=? AND tashqi_id=? AND kanal='tg'",
+                            (u, str(peer_id))
+                        )
+                        c.commit()
+                        c.close()
+                except Exception:
+                    pass
+
+            async def _on_delete(event):
+                try:
+                    mids = [int(x) for x in (getattr(event, 'deleted_ids', None) or [])]
+                    if not mids:
+                        return
+                    c = con()
+                    ph_marks = ','.join(['?'] * len(mids))
+                    if getattr(event, 'chat_id', None):
+                        peer_id = int(event.chat_id)
+                        chat = c.execute(
+                            "SELECT id FROM suhbatlar WHERE masul_id=? AND tashqi_id=? AND kanal='tg' ORDER BY id DESC LIMIT 1",
+                            (u, str(peer_id))
+                        ).fetchone()
+                        if chat:
+                            c.execute(
+                                f"DELETE FROM xabarlar WHERE suhbat_id=? AND tg_msg_id IN ({ph_marks})",
+                                [chat['id'], *mids]
+                            )
+                            c.commit()
+                    c.close()
+                except Exception:
+                    pass
+
+            return _on_new, _on_edit, _on_read, _on_delete
+
+        h_new, h_edit, h_read, h_del = make_handlers(firma, user, my_phone, me.id)
+        cl.add_event_handler(h_new, events.NewMessage())
+        cl.add_event_handler(h_edit, events.MessageEdited())
+        cl.add_event_handler(h_read, events.MessageRead())
+        cl.add_event_handler(h_del, events.MessageDeleted())
 
     if not clients:
         raise SystemExit('XATO: hech bir sessiya ishlamadi')

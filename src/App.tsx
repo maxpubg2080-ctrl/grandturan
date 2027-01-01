@@ -1,30 +1,49 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { AppProvider, useApp } from './lib/context';
 import { Layout } from './components/Layout';
 import { AuthPage } from './pages/AuthPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { DealsPage } from './pages/DealsPage';
-import { DealDetailPage } from './pages/DealDetailPage';
-import { ClientsPage } from './pages/ClientsPage';
-import { InboxPage } from './pages/InboxPage';
-import { BotWorkbenchPage } from './pages/BotWorkbenchPage';
-import { KpiPage } from './pages/KpiPage';
-import { CashPage, DebtsPage, HealthPage, RemindersPage, ReportsPage, TasksPage } from './pages/OpsPages';
-import { AuditPage, EmployeesPage, FirmsPage, ImportPage, TariffsPage } from './pages/AdminPages';
-import { SettingsPage } from './pages/SettingsPage';
-import { PublicPortalPage } from './pages/PublicPortalPage';
-import { PdfEditorPage } from './pages/PdfEditorPage';
-import { TrainingCoursePage } from './pages/TrainingCoursePage';
-import { MailPage } from './pages/MailPage';
-import { TicketsPage } from './pages/TicketsPage';
-import { ProfilePage } from './pages/ProfilePage';
-import { IntegrationsPage } from './pages/IntegrationsPage';
-import { ArchivePage } from './pages/ArchivePage';
-import { CalendarPage } from './pages/CalendarPage';
-import { ToursPage } from './pages/ToursPage';
-import { SupportPage } from './pages/SupportPage';
-import { BotGuidePage } from './pages/BotGuidePage';
 import { canAccessRoute } from './shared/scope';
+
+// Lazy-load inner pages so heavy modules (recharts, pdf-lib, pdfjs-dist) never block initial boot.
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const DealsPage = lazy(() => import('./pages/DealsPage').then((m) => ({ default: m.DealsPage })));
+const DealDetailPage = lazy(() => import('./pages/DealDetailPage').then((m) => ({ default: m.DealDetailPage })));
+const ClientsPage = lazy(() => import('./pages/ClientsPage').then((m) => ({ default: m.ClientsPage })));
+const InboxPage = lazy(() => import('./pages/InboxPage').then((m) => ({ default: m.InboxPage })));
+const BotWorkbenchPage = lazy(() => import('./pages/BotWorkbenchPage').then((m) => ({ default: m.BotWorkbenchPage })));
+const KpiPage = lazy(() => import('./pages/KpiPage').then((m) => ({ default: m.KpiPage })));
+const CashPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.CashPage })));
+const DebtsPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.DebtsPage })));
+const HealthPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.HealthPage })));
+const RemindersPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.RemindersPage })));
+const ReportsPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.ReportsPage })));
+const TasksPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.TasksPage })));
+const AuditPage = lazy(() => import('./pages/AdminPages').then((m) => ({ default: m.AuditPage })));
+const EmployeesPage = lazy(() => import('./pages/AdminPages').then((m) => ({ default: m.EmployeesPage })));
+const FirmsPage = lazy(() => import('./pages/AdminPages').then((m) => ({ default: m.FirmsPage })));
+const ImportPage = lazy(() => import('./pages/AdminPages').then((m) => ({ default: m.ImportPage })));
+const TariffsPage = lazy(() => import('./pages/AdminPages').then((m) => ({ default: m.TariffsPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const PublicPortalPage = lazy(() => import('./pages/PublicPortalPage').then((m) => ({ default: m.PublicPortalPage })));
+const PdfEditorPage = lazy(() => import('./pages/PdfEditorPage').then((m) => ({ default: m.PdfEditorPage })));
+const TrainingCoursePage = lazy(() => import('./pages/TrainingCoursePage').then((m) => ({ default: m.TrainingCoursePage })));
+const MailPage = lazy(() => import('./pages/MailPage').then((m) => ({ default: m.MailPage })));
+const TicketsPage = lazy(() => import('./pages/TicketsPage').then((m) => ({ default: m.TicketsPage })));
+const ProfilePage = lazy(() => import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const IntegrationsPage = lazy(() => import('./pages/IntegrationsPage').then((m) => ({ default: m.IntegrationsPage })));
+const ArchivePage = lazy(() => import('./pages/ArchivePage').then((m) => ({ default: m.ArchivePage })));
+const CalendarPage = lazy(() => import('./pages/CalendarPage').then((m) => ({ default: m.CalendarPage })));
+const ToursPage = lazy(() => import('./pages/ToursPage').then((m) => ({ default: m.ToursPage })));
+const SupportPage = lazy(() => import('./pages/SupportPage').then((m) => ({ default: m.SupportPage })));
+const BotGuidePage = lazy(() => import('./pages/BotGuidePage').then((m) => ({ default: m.BotGuidePage })));
+
+function RouteFallback() {
+  return (
+    <div className="min-h-[240px] flex items-center justify-center text-xs text-[var(--text-muted)]">
+      GrandTuran CRM...
+    </div>
+  );
+}
 
 function Router() {
   const { ready, authenticated, user, t } = useApp();
@@ -58,7 +77,11 @@ function Router() {
   // Public tokenized Client Portal route (/portal/:token)
   const portalMatch = pathname.match(/^\/portal\/([^/]+)/);
   if (portalMatch) {
-    return <PublicPortalPage token={decodeURIComponent(portalMatch[1])} />;
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <PublicPortalPage token={decodeURIComponent(portalMatch[1])} />
+      </Suspense>
+    );
   }
 
   // Auth gate
@@ -176,7 +199,7 @@ function Router() {
 
   return (
     <Layout currentPath={pathname} onNavigate={navigate} pageTitle={pageTitle} compactMobile={isWebApp}>
-      {content}
+      <Suspense fallback={<RouteFallback />}>{content}</Suspense>
     </Layout>
   );
 }

@@ -128,9 +128,7 @@ export function startWatchers() {
     try {
       await flightReminders();
     } catch {}
-    try {
-      await unansweredDigest();
-    } catch {}
+    // Unsolicited unanswered chat digest disabled per user request so the bot never spams chats on its own.
   };
   setTimeout(run, 20000);
   setInterval(run, 10 * 60 * 1000);

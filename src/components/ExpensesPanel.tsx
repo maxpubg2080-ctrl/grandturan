@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, Loader2, Plus, Receipt, Trash2 } from 'lucide-react';
+import { Building2, FileSpreadsheet, Loader2, Plus, Receipt, Trash2, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { Modal } from './UI';
 import { fmtDate, fmtMoney } from '../shared/i18n-core';
@@ -23,7 +23,7 @@ function todayStr() {
 }
 
 export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
-  const { user, apiFetch, showToast, readOnly, t } = useApp();
+  const { user, apiFetch, showToast, readOnly, t, locale } = useApp();
   const isBossOrOwner = user?.rol === 'boshliq' || user?.rol === 'ega';
   const isOwner = user?.rol === 'ega';
 
@@ -32,6 +32,7 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [firms, setFirms] = useState<Array<{ id: number; nom: string }>>([]);
   const [firmFilter, setFirmFilter] = useState('');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   const [summa, setSumma] = useState('');
   const [valyuta, setValyuta] = useState<'UZS' | 'USD'>('UZS');
@@ -100,15 +101,20 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
   };
 
   const handleDelete = async (row: ExpenseRow) => {
-    if (!window.confirm(`Rasxodni o'chirmoqchimisiz?\n${row.izoh}`)) return;
     try {
       await apiFetch(`/api/expenses/${row.id}`, { method: 'DELETE' });
+      setConfirmDeleteId(null);
       showToast(t('common.deleted'));
       await load();
     } catch {
       showToast(t('errors.server'));
     }
   };
+
+  const exportUrl =
+    isOwner && firmFilter
+      ? `/api/export/expenses.xlsx?firma_id=${firmFilter}&til=${locale}`
+      : `/api/export/expenses.xlsx?til=${locale}`;
 
   return (
     <div className="space-y-4">
@@ -151,6 +157,9 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
                       .join(' · ')}
               </strong>
             </div>
+            <a href={exportUrl} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap">
+              <FileSpreadsheet size={14} /> Excel
+            </a>
           </div>
         </div>
       )}
@@ -273,15 +282,36 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
                       -{fmtMoney(r.summa, r.valyuta === 'USD' ? 'USD' : 'UZS')}
                     </td>
                     <td className="text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={readOnly}
-                        onClick={() => handleDelete(r)}
-                        aria-label={`O'chirish: ${r.izoh}`}
-                        className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                      {confirmDeleteId === r.id ? (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={readOnly}
+                            onClick={() => handleDelete(r)}
+                            className="px-2 py-0.5 text-[11px] font-semibold rounded-[var(--radius-sm)] bg-[var(--danger)] text-white cursor-pointer"
+                          >
+                            {t('common.delete')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            aria-label={t('common.cancel')}
+                            className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                          >
+                            <X size={12} />
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={readOnly}
+                          onClick={() => setConfirmDeleteId(r.id)}
+                          aria-label={`O'chirish: ${r.izoh}`}
+                          className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))
