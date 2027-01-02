@@ -314,6 +314,8 @@ export function ReportsPage({ onNavigate }: { onNavigate?: (path: string) => voi
   const isStaff = user?.rol === 'xodim';
   const [subTab, setSubTab] = useState<'overview' | 'debts' | 'cash' | 'expenses'>(isStaff ? 'expenses' : 'overview');
   const [period, setPeriod] = useState('month');
+  const [selectedFirmId, setSelectedFirmId] = useState<string>(user?.rol === 'ega' ? 'mine' : 'all');
+  const [firms, setFirms] = useState<Array<{ id: number; nom: string }>>([]);
   const [data, setData] = useState<{
     summary: { revenue: number; cost: number; profit: number; debts: number; conversion: number; dealCount: number };
     byEmployee: Array<{ name: string; count: number; revenue: number; profit: number }>;
@@ -322,9 +324,16 @@ export function ReportsPage({ onNavigate }: { onNavigate?: (path: string) => voi
   } | null>(null);
 
   useEffect(() => {
+    if (user?.rol !== 'ega') return;
+    apiFetch<Array<{ id: number; nom: string }>>('/api/firms').then(setFirms).catch(() => undefined);
+  }, [apiFetch, user?.rol]);
+
+  useEffect(() => {
     if (isStaff || subTab !== 'overview') return;
-    apiFetch<typeof data>(`/api/reports?period=${period}`).then(setData).catch(() => undefined);
-  }, [apiFetch, isStaff, period, subTab]);
+    const qs = new URLSearchParams({ period });
+    if (user?.rol === 'ega') qs.set('firma_id', selectedFirmId);
+    apiFetch<typeof data>(`/api/reports?${qs.toString()}`).then(setData).catch(() => undefined);
+  }, [apiFetch, isStaff, period, selectedFirmId, subTab, user?.rol]);
 
   return (
     <div className="space-y-5">
@@ -354,16 +363,37 @@ export function ReportsPage({ onNavigate }: { onNavigate?: (path: string) => voi
       ) : (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <SegmentedTabs
-              value={period}
-              onChange={setPeriod}
-              options={[
-                { value: 'today', label: t('common.today') },
-                { value: 'last7', label: t('common.last7') },
-                { value: 'month', label: t('common.month') },
-                { value: 'all', label: t('common.all') },
-              ]}
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedTabs
+                value={period}
+                onChange={setPeriod}
+                options={[
+                  { value: 'today', label: t('common.today') },
+                  { value: 'last7', label: t('common.last7') },
+                  { value: 'month', label: t('common.month') },
+                  { value: 'all', label: t('common.all') },
+                ]}
+              />
+              {user?.rol === 'ega' && (
+                <select
+                  value={selectedFirmId}
+                  onChange={(e) => setSelectedFirmId(e.target.value)}
+                  aria-label="Firma"
+                  className="gt-input px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  <option value="mine">O&apos;zimniki (Ega)</option>
+                  {firms.map((f) => (
+                    <option key={f.id} value={String(f.id)}>
+                      {f.nom}
+                    </option>
+                  ))}
+                  <option value="all">Barcha firmalar</option>
+                </select>
+              )}
+              <span className="px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-[11px] font-mono-num text-[var(--text-secondary)]">
+                {data?.summary.dealCount ?? 0} ta savdo
+              </span>
+            </div>
         <a href={`/api/export/deals.xlsx?til=${locale}`} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs">
           <FileSpreadsheet size={14} /> Excel
         </a>

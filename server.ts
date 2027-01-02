@@ -1448,7 +1448,8 @@ app.get('/api/deals', requireAuth, (req, res) => {
                     COALESCE(NULLIF(s.mijoz_viloyat,''), m.viloyat, '') as mijoz_viloyat,
                     m.telegram as mijoz_telegram, u.ism as masul_nom, u.rol as masul_rol,
                     eu.ism as tahrir_kim_nom,
-                    COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+                    COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan,
+                    (SELECT COUNT(*) FROM savdolar s2 WHERE COALESCE(s2.firma_id, 0) = COALESCE(s.firma_id, 0) AND s2.id <= s.id) as raqam
              FROM savdolar s
              LEFT JOIN firmalar f ON f.id = s.firma_id
              LEFT JOIN mijozlar m ON m.id = s.mijoz_id
@@ -1482,6 +1483,7 @@ app.get('/api/deals', requireAuth, (req, res) => {
         String(r.mijoz_telegram || '').toLowerCase().includes(q) ||
         String(r.masul_nom || '').toLowerCase().includes(q) ||
         String(r.mijoz_tg || '').toLowerCase().includes(q) ||
+        String(r.raqam || '').includes(q) ||
         String(r.id).includes(q)
     );
   }
@@ -1505,6 +1507,7 @@ app.get('/api/deals', requireAuth, (req, res) => {
       mijoz_tg: String(r.mijoz_tg || r.mijoz_telegram || ''),
       foyda: Number(r.summa || 0) - Number(r.xarajat || 0),
       qarz: Math.max(0, Number(r.summa || 0) - Number(r.tolangan || 0)),
+      raqam: Number(r.raqam || r.id),
       avvalgi,
       tahrir_soni: Number(r.tahrir_soni || 0),
       tahrir_vaqt: String(r.tahrir_vaqt || ''),
@@ -1524,7 +1527,8 @@ app.get('/api/deals/:id', requireAuth, (req, res) => {
               COALESCE(NULLIF(m.ism,''), s.mijoz_ism, '') as mijoz_nom,
               COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
               COALESCE(NULLIF(s.mijoz_viloyat,''), m.viloyat, '') as mijoz_viloyat,
-              m.telegram as mijoz_telegram, u.ism as masul_nom, u.telefon as masul_tel
+              m.telegram as mijoz_telegram, u.ism as masul_nom, u.telefon as masul_tel,
+              (SELECT COUNT(*) FROM savdolar s2 WHERE COALESCE(s2.firma_id, 0) = COALESCE(s.firma_id, 0) AND s2.id <= s.id) as raqam
        FROM savdolar s
        LEFT JOIN mijozlar m ON m.id = s.mijoz_id
        LEFT JOIN users u ON u.id = s.masul_id

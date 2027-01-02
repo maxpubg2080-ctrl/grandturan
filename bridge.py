@@ -525,9 +525,11 @@ async def extract_msg_payload(msg, max_media_bytes=MAX_MEDIA_BYTES, download_med
     # 2) Media detection (stickers, GIFs, video notes checked before generic photo/video/document)
     media_type, ext, media_name, fallback_label = classify_tg_media(msg)
 
-    if media_type and download_media and media_type not in ('sticker',):
+    if media_type and download_media:
         file_size = getattr(getattr(msg, 'file', None), 'size', 0) or 0
-        if 0 < file_size <= max_media_bytes:
+        is_sticker_tgs = media_type == 'sticker' and ext == '.tgs'
+        size_cap = 1024 * 1024 if media_type == 'sticker' else max_media_bytes
+        if not is_sticker_tgs and 0 < file_size <= size_cap:
             try:
                 CHAT_MEDIA_DIR.mkdir(parents=True, exist_ok=True)
                 ext_safe = ext if ext in ALLOWED_MEDIA_EXT else '.bin'
@@ -562,7 +564,7 @@ async def extract_msg_payload(msg, max_media_bytes=MAX_MEDIA_BYTES, download_med
     }
 
 
-async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=120, msgs_per_dialog=30):
+async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=120, msgs_per_dialog=45):
     """Pull recent private dialogs (including calls, stickers, GIFs, phone-sent messages, read receipts, exact unread counts)."""
     print(f'[{firma}/{user}] Dialog sinxronizatsiya boshlandi...', flush=True)
     sync_stamp = now()
@@ -617,14 +619,16 @@ async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=120
                             changed = True
                         # Refresh stale generic labels (e.g. old [Rasm] for sticker, [Fayl: video.mp4] for GIF)
                         old_txt = str(existing['matn'] or '')
-                        if is_stale_generic_label(old_txt):
-                            refreshed_type, _, refreshed_name, refreshed_label = classify_tg_media(msg)
-                            if refreshed_label and refreshed_label != old_txt:
+                        old_type = str(existing['media_type'] or '')
+                        refreshed_type, _, refreshed_name, refreshed_label = classify_tg_media(msg)
+                        if is_stale_generic_label(old_txt) or (refreshed_type in ('sticker', 'gif') and old_type != refreshed_type):
+                            if refreshed_type:
+                                new_txt = refreshed_label if (is_stale_generic_label(old_txt) or not old_txt) else old_txt
                                 c_chk.execute(
                                     "UPDATE xabarlar SET matn=?, media_type=?, media_name=? WHERE id=?",
-                                    (refreshed_label, refreshed_type, (refreshed_name or '')[:120], existing['id'])
+                                    (new_txt, refreshed_type, (refreshed_name or '')[:120], existing['id'])
                                 )
-                                last_text = refreshed_label
+                                last_text = new_txt
                                 changed = True
                             else:
                                 last_text = old_txt or last_text
@@ -687,6 +691,38 @@ async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=120
                     )
                 d_msg = getattr(dialog, 'message', None)
                 if d_msg is not None:
+                    d_mid = getattr(d_msg, 'id', None)
+                    if d_mid is not None:
+                        has_d = c_fin.execute(
+                            "SELECT id FROM xabarlar WHERE suhbat_id=? AND tg_msg_id=? LIMIT 1",
+                            (chat_fin['id'], int(d_mid))
+                        ).fetchone()
+                        if not has_d:
+                            c_fin.close()
+                            d_payload = await extract_msg_payload(
+                                d_msg, max_media_bytes=INITIAL_SYNC_MAX_MEDIA_BYTES, download_media=True
+                            )
+                            if d_payload:
+                                save_msg(
+                                    firma, user, my_phone, peer_id, name, d_payload['txt'],
+                                    fmt_tg_dt(getattr(d_msg, 'date', None)),
+                                    fayl_yol=d_payload['fayl_yol'],
+                                    media_type=d_payload['media_type'],
+                                    media_name=d_payload['media_name'],
+                                    is_outgoing=d_payload['is_out'],
+                                    tg_msg_id=int(d_mid),
+                                    username=username,
+                                    peer_phone=peer_phone,
+                                    reply_to_tg_id=d_payload['reply_to_tg_id'],
+                                    call_duration=d_payload['call_duration'],
+                                    call_video=d_payload['call_video'],
+                                    call_status=d_payload['call_status'],
+                                    is_read_by_peer=bool(d_payload['is_out'] and int(d_mid) <= read_outbox_max),
+                                    unread_override=unread_count,
+                                    is_backfill=False,
+                                    synced_at=sync_stamp,
+                                )
+                            c_fin = con()
                     d_txt = (getattr(d_msg, 'message', None) or '').strip()
                     if not d_txt:
                         _, _, _, d_txt = classify_tg_media(d_msg)

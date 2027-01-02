@@ -2,6 +2,7 @@ export type AmbientSoundKind =
   | 'thunderstorm'
   | 'rain'
   | 'ocean'
+  | 'waterfall'
   | 'forest'
   | 'fire'
   | 'wind'
@@ -9,6 +10,7 @@ export type AmbientSoundKind =
   | 'aviation'
   | 'night'
   | 'space'
+  | 'aurora'
   | 'city'
   | 'silent';
 
@@ -23,13 +25,15 @@ const SOUND_LABELS: Record<AmbientSoundKind, { uz: string; ru: string; en: strin
   thunderstorm: { uz: 'Chaqmoq va yomg‘ir', ru: 'Гроза и дождь', en: 'Thunder & rain' },
   rain: { uz: 'Mayin yomg‘ir', ru: 'Лёгкий дождь', en: 'Gentle rain' },
   ocean: { uz: 'Dengiz to‘lqinlari', ru: 'Шум волн', en: 'Ocean waves' },
-  forest: { uz: 'O‘rmon va qushlar', ru: 'Лес и природа', en: 'Forest breeze' },
+  waterfall: { uz: 'Sharshara shovqini', ru: 'Шум водопада', en: 'Waterfall rush' },
+  forest: { uz: 'O‘rmon va qushlar', ru: 'Лес и природа', en: 'Forest birds' },
   fire: { uz: 'Olov va uchqun', ru: 'Треск костра', en: 'Warm embers' },
   wind: { uz: 'Tog‘ shamoli', ru: 'Горный ветер', en: 'Mountain wind' },
   snow: { uz: 'Qishki sokinlik', ru: 'Зимняя метель', en: 'Soft snowfall' },
   aviation: { uz: 'Parvoz atmosferasi', ru: 'Атмосфера полёта', en: 'High-altitude hum' },
-  night: { uz: 'Tungi sokinlik', ru: 'Ночная тишина', en: 'Night ambience' },
+  night: { uz: 'Tungi chigirtka', ru: 'Ночные сверчки', en: 'Night crickets' },
   space: { uz: 'Kosmik ovoz', ru: 'Космический эмбиент', en: 'Cosmic pad' },
+  aurora: { uz: 'Shimoliy yog‘du', ru: 'Северное сияние', en: 'Aurora shimmer' },
   city: { uz: 'Shahar oqshomi', ru: 'Вечерний город', en: 'City evening' },
   silent: { uz: 'Jimjitlik', ru: 'Тишина', en: 'Silent' },
 };
@@ -46,11 +50,11 @@ const SCENE_MAP: Record<string, AmbientSoundKind> = {
 
   // Ocean / Water
   sunrise_sea: 'ocean',
-  waterfall: 'ocean',
+  waterfall: 'waterfall',
   lake: 'ocean',
   coral: 'ocean',
   waves: 'ocean',
-  bubbles: 'ocean',
+  bubbles: 'waterfall',
   ripples: 'ocean',
   caustics: 'ocean',
 
@@ -96,13 +100,13 @@ const SCENE_MAP: Record<string, AmbientSoundKind> = {
   bokeh: 'night',
 
   // Space / Cosmic
-  aurora_curtain: 'space',
+  aurora_curtain: 'aurora',
   galaxy: 'space',
   cosmos: 'space',
   meteors: 'space',
   eclipse: 'space',
   milkyway: 'space',
-  spectrum: 'space',
+  spectrum: 'aurora',
 
   // Silent
   none: 'silent',

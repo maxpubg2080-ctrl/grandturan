@@ -5,16 +5,21 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Download,
   GraduationCap,
+  HelpCircle,
   Loader2,
   Maximize2,
   Pause,
   Play,
+  RotateCcw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { Locale } from '../shared/i18n-core';
+import { EXTRA_LESSONS, LESSON_QUIZZES } from '../shared/academy-extra';
+import { exportLessonWebmVideo } from '../lib/lessonVideoExport';
 import { BrandMark } from '../components/UI';
 import { BotGuidePage } from './BotGuidePage';
 
@@ -498,7 +503,9 @@ const LESSONS: LessonDef[] = [
   },
 ];
 
+const ALL_LESSONS: LessonDef[] = [...LESSONS, ...EXTRA_LESSONS];
 const STORAGE_KEY = 'gt_course_done_v1';
+const QUIZ_STORAGE_KEY = 'gt_course_quiz_v1';
 
 function formatTimer(sec: number): string {
   const m = Math.floor(sec / 60);
@@ -541,6 +548,15 @@ export function TrainingCoursePage() {
     }
   });
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
+  const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(QUIZ_STORAGE_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  });
+  const [exportingVideo, setExportingVideo] = useState(false);
+  const [exportPct, setExportPct] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [loadingAudio, setLoadingAudio] = useState(false);
   const [elapsed, setElapsed] = useState(0);
@@ -551,7 +567,8 @@ export function TrainingCoursePage() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const requestGenRef = useRef(0);
 
-  const lesson = useMemo(() => LESSONS.find((l) => l.id === activeId) || LESSONS[0], [activeId]);
+  const lesson = useMemo(() => ALL_LESSONS.find((l) => l.id === activeId) || ALL_LESSONS[0], [activeId]);
+  const hasStaticAudio = Boolean(AUDIO_DURATIONS[lesson.id]);
   const captionLang: Locale = voiceMode === 'off' ? locale : voiceMode;
   const knownDuration = AUDIO_DURATIONS[lesson.id]?.[captionLang] || lesson.durationSec;
   const effectiveDuration = audioDuration && audioDuration > 1 ? audioDuration : knownDuration;
@@ -560,6 +577,8 @@ export function TrainingCoursePage() {
     Math.floor((elapsed / Math.max(1, effectiveDuration)) * lesson.slides.length)
   );
   const slide = lesson.slides[slideIndex];
+  const quizList = LESSON_QUIZZES[lesson.id] || [];
+  const quizCorrectCount = quizList.filter((q, idx) => quizAnswers[`${lesson.id}-${idx}`] === q.answerIndex).length;
 
   // Follow UI locale when user switches UZ/RU/EN (unless muted); swap static audio track seamlessly
   useEffect(() => {
@@ -595,9 +614,9 @@ export function TrainingCoursePage() {
     }
   }, [speed]);
 
-  // Timer ONLY when muted (voiceMode === 'off')
+  // Timer when muted OR for built-in animated lessons 12-15 (prevents 404 audio requests)
   useEffect(() => {
-    if (!playing || voiceMode !== 'off') return;
+    if (!playing || (voiceMode !== 'off' && hasStaticAudio)) return;
     const id = window.setInterval(() => {
       setElapsed((prev) => {
         const next = prev + 0.5 * speed;
@@ -609,10 +628,26 @@ export function TrainingCoursePage() {
       });
     }, 500);
     return () => window.clearInterval(id);
-  }, [playing, voiceMode, speed, effectiveDuration]);
+  }, [playing, voiceMode, hasStaticAudio, speed, effectiveDuration]);
 
   // Play pre-recorded static studio MP3 directly (ZERO AI / ZERO API key required)
   const loadAndPlayAudio = async (lang: 'uz' | 'ru' | 'en', restartFromZero = false) => {
+    if (!hasStaticAudio) {
+      if (restartFromZero) setElapsed(0);
+      setPlaying(true);
+      try {
+        if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+          window.speechSynthesis.cancel();
+          const u = new SpeechSynthesisUtterance(`${lesson.title[lang]}. ${lesson.intro[lang]}`);
+          u.lang = lang === 'ru' ? 'ru-RU' : lang === 'en' ? 'en-US' : 'uz-UZ';
+          u.rate = speed === 2 ? 1.35 : speed === 1.5 ? 1.18 : 1;
+          window.speechSynthesis.speak(u);
+        }
+      } catch {
+        // silent animated playback fallback
+      }
+      return;
+    }
     const gen = ++requestGenRef.current;
     const audio = audioRef.current;
     if (!audio) return;
@@ -653,6 +688,7 @@ export function TrainingCoursePage() {
       setPlaying(false);
       setLoadingAudio(false);
       if (audio) audio.pause();
+      try { window.speechSynthesis?.cancel(); } catch { /* noop */ }
       return;
     }
     const atEnd = elapsed >= effectiveDuration - 0.3;
@@ -714,6 +750,57 @@ export function TrainingCoursePage() {
     }
   };
 
+  const handleAnswerQuiz = (qIdx: number, optIdx: number) => {
+    const key = `${lesson.id}-${qIdx}`;
+    setQuizAnswers((prev) => {
+      const next = { ...prev, [key]: optIdx };
+      try { localStorage.setItem(QUIZ_STORAGE_KEY, JSON.stringify(next)); } catch { /* noop */ }
+      return next;
+    });
+  };
+
+  const resetLessonQuiz = () => {
+    setQuizAnswers((prev) => {
+      const next = { ...prev };
+      for (let i = 0; i < quizList.length; i++) delete next[`${lesson.id}-${i}`];
+      try { localStorage.setItem(QUIZ_STORAGE_KEY, JSON.stringify(next)); } catch { /* noop */ }
+      return next;
+    });
+  };
+
+  const handleDownloadWebm = async () => {
+    if (exportingVideo) return;
+    setExportingVideo(true);
+    setExportPct(0);
+    try {
+      const blob = await exportLessonWebmVideo({
+        day: lesson.day,
+        title: lesson.title[captionLang],
+        lang: captionLang,
+        slides: lesson.slides.map((s) => ({
+          badge: s.badge[captionLang],
+          heading: s.heading[captionLang],
+          caption: s.caption[captionLang],
+          bullets: s.bullets[captionLang],
+        })),
+        onProgress: setExportPct,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `grandturan-lesson-${lesson.day}-${captionLang}.webm`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+      showToast(locale === 'ru' ? 'Видео сохранено (.webm)' : locale === 'en' ? 'Video saved (.webm)' : 'Video yuklandi (.webm)');
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setExportingVideo(false);
+    }
+  };
+
   const pct = Math.min(100, Math.round((elapsed / Math.max(1, effectiveDuration)) * 100));
   const doneCount = doneIds.length;
   const isDone = doneIds.includes(lesson.id);
@@ -721,10 +808,10 @@ export function TrainingCoursePage() {
   const [section, setSection] = useState<'course' | 'bot'>('course');
   const sectionLabels =
     locale === 'ru'
-      ? { course: 'Видеоуроки (11)', bot: 'Руководство по боту' }
+      ? { course: `Видеоуроки (${ALL_LESSONS.length})`, bot: 'Руководство по боту' }
       : locale === 'en'
-      ? { course: 'Video Lessons (11)', bot: 'Telegram Bot Guide' }
-      : { course: 'Video darslar (11)', bot: 'Bot qo‘llanmasi' };
+      ? { course: `Video Lessons (${ALL_LESSONS.length})`, bot: 'Telegram Bot Guide' }
+      : { course: `Video darslar (${ALL_LESSONS.length})`, bot: 'Bot qo‘llanmasi' };
 
   return (
     <div className="space-y-5">
@@ -774,22 +861,24 @@ export function TrainingCoursePage() {
               {t('course.badge')}
             </span>
             <span className="font-mono-num text-xs font-bold px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text)]">
-              {doneCount}/{LESSONS.length}
+              {doneCount}/{ALL_LESSONS.length}
             </span>
           </div>
         </div>
 
-        {/* 11-Lesson Horizontal Stepper Strip */}
-        <div className="flex items-stretch gap-2.5 overflow-x-auto pb-2">
-          {LESSONS.map((l) => {
+        {/* 15-Lesson Horizontal Stepper Strip */}
+        <div className="flex items-stretch gap-2.5 overflow-x-auto pb-2 px-1 scroll-pl-1">
+          {ALL_LESSONS.map((l) => {
             const active = l.id === activeId;
             const completed = doneIds.includes(l.id);
+            const qList = LESSON_QUIZZES[l.id] || [];
+            const qPassed = qList.length > 0 && qList.every((q, idx) => quizAnswers[`${l.id}-${idx}`] === q.answerIndex);
             return (
               <button
                 key={l.id}
                 type="button"
                 onClick={() => setActiveId(l.id)}
-                className={`min-w-[116px] shrink-0 text-left px-3.5 py-2.5 rounded-[var(--radius-sm)] border transition-all cursor-pointer ${
+                className={`min-w-[122px] shrink-0 text-left px-3.5 py-2.5 rounded-[var(--radius-sm)] border transition-all cursor-pointer ${
                   active
                     ? 'border-[var(--accent)] bg-[var(--accent-weak)] shadow-sm'
                     : completed
@@ -801,7 +890,10 @@ export function TrainingCoursePage() {
                   <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
                     {l.day} - {t('course.day')}
                   </span>
-                  {completed && <CheckCircle2 size={13} className="text-emerald-400 shrink-0" />}
+                  <span className="inline-flex items-center gap-1">
+                    {qPassed && <span className="text-[9px] font-bold px-1 rounded bg-amber-500/20 text-amber-300">✓</span>}
+                    {completed && <CheckCircle2 size={13} className="text-emerald-400 shrink-0" />}
+                  </span>
                 </div>
                 <div className="text-xs font-bold text-[var(--text)] mt-1 truncate">{l.shortTitle[locale]}</div>
               </button>
@@ -904,7 +996,7 @@ export function TrainingCoursePage() {
             {/* Hidden HTML5 Audio element for 100% offline static studio MP3 playback (zero AI needed) */}
             <audio
               ref={audioRef}
-              src={voiceMode === 'off' ? undefined : courseAudioUrl(lesson.id, voiceMode)}
+              src={!hasStaticAudio || voiceMode === 'off' ? undefined : courseAudioUrl(lesson.id, voiceMode)}
               preload="metadata"
               onLoadedMetadata={(e) => {
                 const dur = e.currentTarget.duration;
@@ -979,6 +1071,18 @@ export function TrainingCoursePage() {
 
               <button
                 type="button"
+                disabled={exportingVideo}
+                onClick={handleDownloadWebm}
+                title={locale === 'ru' ? 'Скачать видео (.webm)' : locale === 'en' ? 'Download video (.webm)' : 'Videoni yuklab olish (.webm)'}
+                aria-label="Download lesson video"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {exportingVideo ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                <span className="hidden sm:inline">{exportingVideo ? `${exportPct}%` : '.webm'}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={toggleFullscreen}
                 aria-label="Fullscreen"
                 className="p-1.5 rounded bg-white/10 hover:bg-white/20 text-white cursor-pointer"
@@ -1003,6 +1107,82 @@ export function TrainingCoursePage() {
               {slide.caption[captionLang]}
             </p>
           </div>
+
+          {/* Interactive Mini-Quiz Card (UZ / RU / EN) */}
+          {quizList.length > 0 && (
+            <div className="gt-card p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="inline-flex items-center gap-2 text-sm font-bold text-[var(--text)]">
+                  <HelpCircle size={16} className="text-amber-400" />
+                  <span>
+                    {locale === 'ru'
+                      ? 'Мини-тест для закрепления'
+                      : locale === 'en'
+                      ? 'Quick Knowledge Check'
+                      : 'Kichik test (bilimni tekshirish)'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono-num text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/35 text-amber-300">
+                    {quizCorrectCount}/{quizList.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={resetLessonQuiz}
+                    className="gt-btn-secondary inline-flex items-center gap-1 px-2 py-1 text-[11px] cursor-pointer"
+                  >
+                    <RotateCcw size={11} />
+                    <span>{locale === 'ru' ? 'Сброс' : locale === 'en' ? 'Retry' : 'Qayta'}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                {quizList.map((qItem, qIdx) => {
+                  const chosen = quizAnswers[`${lesson.id}-${qIdx}`];
+                  const answered = chosen !== undefined;
+                  const isRight = chosen === qItem.answerIndex;
+                  return (
+                    <div key={`${lesson.id}-q-${qIdx}`} className="p-3.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] space-y-2.5">
+                      <div className="text-xs sm:text-sm font-semibold text-[var(--text)]">
+                        {qIdx + 1}. {qItem.q[locale]}
+                      </div>
+                      <div className="grid grid-cols-1 gap-2">
+                        {qItem.options[locale].map((opt, optIdx) => {
+                          const picked = chosen === optIdx;
+                          const correctOpt = optIdx === qItem.answerIndex;
+                          let cls = 'border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:border-[var(--accent)]';
+                          if (answered && correctOpt) {
+                            cls = 'border-emerald-500/60 bg-emerald-500/15 text-emerald-300';
+                          } else if (picked && !correctOpt) {
+                            cls = 'border-rose-500/60 bg-rose-500/15 text-rose-300';
+                          }
+                          return (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => handleAnswerQuiz(qIdx, optIdx)}
+                              className={`text-left px-3 py-2 rounded-[var(--radius-sm)] border text-xs font-medium transition-colors cursor-pointer ${cls}`}
+                            >
+                              {opt}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {answered && (
+                        <div className={`text-[11px] font-medium ${isRight ? 'text-emerald-300' : 'text-amber-300'}`}>
+                          {isRight
+                            ? locale === 'ru' ? '✓ Верно! ' : locale === 'en' ? '✓ Correct! ' : '✓ To‘g‘ri! '
+                            : locale === 'ru' ? '✗ Попробуйте запомнить: ' : locale === 'en' ? '✗ Note: ' : '✗ Eslab qoling: '}
+                          {qItem.explain[locale]}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right Side: Practice Checklist + Navigation */}
@@ -1057,8 +1237,8 @@ export function TrainingCoursePage() {
             </button>
             <button
               type="button"
-              disabled={lesson.id >= LESSONS.length}
-              onClick={() => setActiveId((id) => Math.min(LESSONS.length, id + 1))}
+              disabled={lesson.id >= ALL_LESSONS.length}
+              onClick={() => setActiveId((id) => Math.min(ALL_LESSONS.length, id + 1))}
               className="flex-1 gt-btn-secondary inline-flex items-center justify-center gap-1 py-2 text-xs disabled:opacity-40 cursor-pointer"
             >
               {t('course.next')} <ChevronRight size={14} />

@@ -89,7 +89,11 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
 
     type Mote = { x: number; y: number; r: number; vx: number; vy: number; a: number; ph: number };
     const isStar = id === 'galaxy' || id === 'aurora_curtain' || id === 'cosmos' || id === 'moonlight' || id === 'milkyway' || id === 'meteors' || id === 'eclipse' || id === 'dusk';
-    const isSpark = id === 'sunrise_sea' || id === 'lake' || id === 'summer' || id === 'waves' || id === 'caustics';
+    const isSpark = id === 'sunrise_sea' || id === 'lake' || id === 'summer' || id === 'waves' || id === 'caustics' || id === 'ripples';
+    const isWater = isSpark || id === 'waterfall' || id === 'coral' || id === 'bubbles';
+    const isAurora = id === 'aurora_curtain' || id === 'spectrum';
+    const isCloudDrift = id === 'mountains' || id === 'clouds' || id === 'fog' || id === 'dawn' || id === 'horizon';
+    const isWindRibbon = id === 'wind' || id === 'desert' || id === 'canyon';
     const isEmber = id === 'volcano' || id === 'embers' || id === 'fireworks';
     const isBubble = id === 'coral' || id === 'bubbles';
     const isSnow = id === 'snow' || id === 'frost';
@@ -222,28 +226,115 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
       ctx.clearRect(0, 0, w, h);
       ctx.globalCompositeOperation = 'screen';
 
-      // Subtle live meteors across deep-space 'cosmos'
-      if (id === 'cosmos') {
+      // Subtle live meteors across deep-space & starry scenes
+      if (id === 'cosmos' || id === 'milkyway' || id === 'meteors' || id === 'galaxy' || id === 'moonlight') {
+        // Gentle drifting translucent cosmic nebula glow
+        for (let n = 0; n < 2; n++) {
+          const nx = w * (0.28 + n * 0.44) + Math.sin(t * 0.14 + n * 2.1) * 90;
+          const ny = h * (0.3 + n * 0.25) + Math.cos(t * 0.11 + n * 1.7) * 45;
+          const nr = Math.max(w, h) * 0.26;
+          const ng = ctx.createRadialGradient(nx, ny, 10, nx, ny, nr);
+          ng.addColorStop(0, n === 0 ? 'rgba(99,102,241,0.12)' : 'rgba(56,189,248,0.10)');
+          ng.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = ng;
+          ctx.beginPath();
+          ctx.arc(nx, ny, nr, 0, Math.PI * 2);
+          ctx.fill();
+        }
         for (let m = 0; m < 2; m++) {
-          const cycle = (t * 0.14 + m * 0.52) % 1;
+          const cycle = (t * 0.18 + m * 0.52) % 1;
           if (cycle < 0.18) {
             const p = cycle / 0.18;
-            const sx = w * (m === 0 ? 0.18 : 0.72) + p * w * 0.28;
-            const sy = h * (m === 0 ? 0.16 : 0.22) + p * h * 0.16;
+            const sx = w * (m === 0 ? 0.14 : 0.68) + p * w * 0.3;
+            const sy = h * (m === 0 ? 0.14 : 0.2) + p * h * 0.18;
             const fade = Math.sin(p * Math.PI);
-            const len = 110;
+            const len = 125;
             const g = ctx.createLinearGradient(sx, sy, sx - len, sy - len * 0.56);
             g.addColorStop(0, `rgba(255,255,255,${(0.95 * fade).toFixed(3)})`);
-            g.addColorStop(0.28, `rgba(125,211,252,${(0.55 * fade).toFixed(3)})`);
+            g.addColorStop(0.28, `rgba(125,211,252,${(0.6 * fade).toFixed(3)})`);
             g.addColorStop(1, 'rgba(56,189,248,0)');
             ctx.strokeStyle = g;
-            ctx.lineWidth = 2.0;
+            ctx.lineWidth = 2.1;
             ctx.lineCap = 'round';
             ctx.beginPath();
             ctx.moveTo(sx, sy);
             ctx.lineTo(sx - len, sy - len * 0.56);
             ctx.stroke();
           }
+        }
+      }
+
+      // Live shimmering water ripple / caustic wave bands for ocean, lake, waves, waterfall
+      if (isWater) {
+        const rows = 9;
+        for (let r = 0; r < rows; r++) {
+          const frac = (r + 0.5) / rows;
+          const ry = h * (0.56 + frac * 0.42);
+          const waveAlpha = 0.06 + frac * 0.11;
+          ctx.beginPath();
+          for (let x = 0; x <= w; x += 28) {
+            const y = ry + Math.sin(x * 0.014 + t * (1.2 + frac * 0.8) + r * 1.3) * (4 + frac * 7);
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = id === 'sunrise_sea'
+            ? `rgba(254,240,138,${waveAlpha.toFixed(3)})`
+            : `rgba(186,230,253,${waveAlpha.toFixed(3)})`;
+          ctx.lineWidth = 1.2 + frac * 1.6;
+          ctx.stroke();
+        }
+      }
+
+      // Undulating emerald/cyan aurora ribbons
+      if (isAurora) {
+        for (let b = 0; b < 3; b++) {
+          const by = h * (0.2 + b * 0.1);
+          ctx.beginPath();
+          for (let x = 0; x <= w; x += 32) {
+            const y = by + Math.sin(x * 0.005 + t * (0.55 + b * 0.12) + b * 2) * 44;
+            if (x === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          const ag = ctx.createLinearGradient(0, by - 50, 0, by + 110);
+          ag.addColorStop(0, b === 1 ? 'rgba(56,189,248,0.16)' : 'rgba(52,211,153,0.18)');
+          ag.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.strokeStyle = ag;
+          ctx.lineWidth = 68;
+          ctx.lineCap = 'round';
+          ctx.stroke();
+        }
+      }
+
+      // Soft drifting cloud / mist wisps across sky, mountains, dawn, horizon
+      if (isCloudDrift) {
+        for (let c = 0; c < 4; c++) {
+          const cx = ((t * (14 + c * 5) + c * (w * 0.34)) % (w + 360)) - 180;
+          const cy = h * (0.18 + c * 0.14);
+          const cg = ctx.createRadialGradient(cx, cy, 12, cx, cy, 190);
+          cg.addColorStop(0, 'rgba(255,255,255,0.09)');
+          cg.addColorStop(1, 'rgba(255,255,255,0)');
+          ctx.fillStyle = cg;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, 210, 56, 0, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Flowing golden wind/sand ribbons for desert, canyon, wind
+      if (isWindRibbon) {
+        for (let r = 0; r < 5; r++) {
+          const sy = h * (0.28 + r * 0.14);
+          const sx = ((t * (95 + r * 24) + r * 260) % (w + 420)) - 220;
+          const wg = ctx.createLinearGradient(sx, sy, sx + 220, sy);
+          wg.addColorStop(0, 'rgba(254,243,199,0)');
+          wg.addColorStop(0.5, 'rgba(254,243,199,0.22)');
+          wg.addColorStop(1, 'rgba(254,243,199,0)');
+          ctx.strokeStyle = wg;
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.quadraticCurveTo(sx + 110, sy + Math.sin(t * 2 + r) * 18, sx + 220, sy);
+          ctx.stroke();
         }
       }
 

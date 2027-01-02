@@ -53,6 +53,7 @@ interface DealRow {
   tahrir_soni?: number;
   tahrir_vaqt?: string;
   tahrir_kim_nom?: string;
+  raqam?: number;
 }
 
 interface ClientOpt {
@@ -611,7 +612,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
             {unpaidDeals.slice(0, 6).map((d) => (
               <div key={d.id} className="py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="font-mono-num text-[var(--text-muted)]">#{d.id}</span>
+                  <span className="font-mono-num text-[var(--text-muted)]">#{d.raqam ?? d.id}</span>
                   <span className="font-semibold text-[var(--text)] truncate">{d.mijoz_tg || d.mijoz_nom || '—'}</span>
                   {d.mijoz_tel && <span className="font-mono-num text-[var(--text-muted)]">{d.mijoz_tel}</span>}
                   <span className="text-[var(--text-muted)] truncate hidden sm:inline">· {d.yonalish}</span>
@@ -771,9 +772,9 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                                 onClick={() => onNavigate(`/savdolar/${d.id}`)}
                                 className="text-xs font-semibold text-[var(--text)] hover:text-[var(--accent)] text-left leading-snug cursor-pointer truncate"
                               >
-                                {d.mijoz_tg || d.mijoz_nom || `#${d.id}`}
+                                {d.mijoz_tg || d.mijoz_nom || `#${d.raqam ?? d.id}`}
                               </button>
-                              <span className="font-mono-num text-[10px] text-[var(--text-muted)] shrink-0">#{d.id}</span>
+                              <span className="font-mono-num text-[10px] text-[var(--text-muted)] shrink-0">#{d.raqam ?? d.id}</span>
                             </div>
                             <div className="text-[11px] text-[var(--text-secondary)] truncate">{d.yonalish}</div>
                             <div className="flex items-center justify-between gap-1 pt-0.5">
@@ -862,7 +863,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                   </thead>
                   <tbody>
                     {grp.deals.map((d) => {
-                      const clientPrimary = d.mijoz_tg || d.mijoz_nom || `#${d.id}`;
+                      const clientPrimary = d.mijoz_tg || d.mijoz_nom || `#${d.raqam ?? d.id}`;
                       const serviceLabel = t(`deals.type.${d.tur}`);
                       const isEdited = Number(d.tahrir_soni || 0) > 0;
                       const diffs = isEdited ? computeDealDiff(d.avvalgi, d) : [];
@@ -1038,7 +1039,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
             <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-xs space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-[var(--text)]">
-                  #{debtDeal.id} · {t(`deals.type.${debtDeal.tur}`)} · {debtDeal.yonalish}
+                  #{debtDeal.raqam ?? debtDeal.id} · {t(`deals.type.${debtDeal.tur}`)} · {debtDeal.yonalish}
                 </span>
                 <StageText stage={debtDeal.bosqich} label={t(`deals.stage.${debtDeal.bosqich}`)} />
               </div>
@@ -1407,7 +1408,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
           <div className="space-y-4 text-sm">
             <p className="text-[var(--text-secondary)]">{t('deals.delete_confirm')}</p>
             <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-xs">
-              <strong>#{confirmDeleteDeal.id}</strong> · {confirmDeleteDeal.yonalish} · {fmtMoney(confirmDeleteDeal.summa, confirmDeleteDeal.valyuta)}
+              <strong>#{confirmDeleteDeal.raqam ?? confirmDeleteDeal.id}</strong> · {confirmDeleteDeal.yonalish} · {fmtMoney(confirmDeleteDeal.summa, confirmDeleteDeal.valyuta)}
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setConfirmDeleteDeal(null)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">

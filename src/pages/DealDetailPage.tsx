@@ -141,7 +141,7 @@ export function DealDetailPage({ dealId, onNavigate }: { dealId: number; onNavig
           </button>
           <div>
             <div className="text-base font-semibold text-[var(--text)]">
-              #{dealId} · {String(d.yonalish || '')}
+              #{String(d.raqam ?? dealId)} · {String(d.yonalish || '')}
             </div>
             <div className="text-xs text-[var(--text-muted)]">
               {String(d.mijoz_nom || '—')} · {fmtDate(String(d.muddat || ''))} · {String(d.odam)} {t('common.pax')} · <StageText stage={String(d.bosqich)} label={t(`deals.stage.${String(d.bosqich)}`)} />

@@ -4,6 +4,7 @@ import {
   Bot,
   Check,
   CheckCheck,
+  ChevronDown,
   Clock,
   CornerUpLeft,
   Download,
@@ -29,7 +30,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { SegmentedTabs } from '../components/UI';
-import { ChatMediaBubble } from '../components/ChatMediaBubble';
+import { ChatMediaBubble, resolveRenderMediaType } from '../components/ChatMediaBubble';
 import { fmtDateTime } from '../shared/i18n-core';
 import {
   formatCallDuration,
@@ -76,11 +77,22 @@ interface MessageRow {
 }
 
 const CHANNEL_LABEL: Record<string, string> = { tg: 'TG', ig: 'IG', wa: 'WA' };
-const FALLBACK_MEDIA_LABELS = new Set(['[Rasm]', '[Ovozli xabar]', '[Video]', '[Fayl]']);
+const FALLBACK_MEDIA_LABELS = new Set([
+  '[Rasm]',
+  '[Ovozli xabar]',
+  '[Video]',
+  '[Video xabar]',
+  '[GIF]',
+  '[Stiker]',
+  '[Fayl]',
+]);
 
 function isAutoMediaCaption(text: string): boolean {
   const txt = String(text || '').trim();
-  return !txt || FALLBACK_MEDIA_LABELS.has(txt) || txt.startsWith('[Fayl: ');
+  if (!txt || FALLBACK_MEDIA_LABELS.has(txt)) return true;
+  if (txt.startsWith('[Fayl: ')) return true;
+  if (/^[^\w]{0,6}\s*Stiker$/iu.test(txt)) return true;
+  return false;
 }
 
 function shortTime(val?: string): string {
@@ -90,9 +102,26 @@ function shortTime(val?: string): string {
   return s;
 }
 
+function msgDayKey(val?: string): string {
+  const s = String(val || '').trim();
+  return s.length >= 10 ? s.slice(0, 10) : '';
+}
+
+function formatDayPill(dayKey: string, locale: string): string {
+  if (!dayKey) return '';
+  const today = new Date().toISOString().slice(0, 10);
+  const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  if (dayKey === today) return locale === 'ru' ? 'Сегодня' : locale === 'en' ? 'Today' : 'Bugun';
+  if (dayKey === yest) return locale === 'ru' ? 'Вчера' : locale === 'en' ? 'Yesterday' : 'Kecha';
+  const [y, m, d] = dayKey.split('-');
+  return d && m && y ? `${d}.${m}.${y}` : dayKey;
+}
+
 export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void }) {
-  const { t, user, apiFetch, authHeaders, sessionToken, showToast, readOnly, refreshAuth } = useApp();
+  const { t, locale, user, apiFetch, authHeaders, sessionToken, showToast, readOnly, refreshAuth } = useApp();
   const [channel, setChannel] = useState('all');
+  const [folder, setFolder] = useState<'all' | 'unread'>('all');
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [loadingChats, setLoadingChats] = useState(false);
@@ -124,6 +153,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
   const selectedIdRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLInputElement | null>(null);
+  const msgListRef = useRef<HTMLDivElement | null>(null);
   const endOfMessagesRef = useRef<HTMLDivElement | null>(null);
   const prevMsgCountRef = useRef(0);
   const prevSelectedRef = useRef<number | null>(null);
@@ -283,14 +313,20 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
     prevMsgCountRef.current = messages.length;
   }, [messages, selectedId]);
 
+  const unreadChatsCount = useMemo(
+    () => chats.filter((c) => Number(c.oqilmagan || 0) > 0).length,
+    [chats]
+  );
+
   const filteredChats = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return chats;
     return chats.filter((c) => {
+      if (folder === 'unread' && Number(c.oqilmagan || 0) <= 0) return false;
+      if (!q) return true;
       const hay = `${c.ism || ''} ${c.oxirgi_matn || ''} ${c.tg_username || ''} ${c.tg_peer_phone || ''}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [chats, searchQuery]);
+  }, [chats, folder, searchQuery]);
 
   const triggerTelegramSync = async () => {
     if (syncing || readOnly) return;
@@ -719,10 +755,10 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
         </div>
       )}
 
-      <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[600px]">
-        {/* Left pane: thread list with search */}
-        <div className="border-r border-[var(--border)] flex flex-col max-h-[660px]">
-          <div className="p-3 border-b border-[var(--border)]">
+      <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[620px]">
+        {/* Left pane: Telegram/Plus-style chat list with search + folders */}
+        <div className="border-r border-[var(--border)] flex flex-col max-h-[680px] bg-black/15">
+          <div className="p-3 border-b border-[var(--border)] space-y-2.5">
             <div className="relative">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
               <input
@@ -731,8 +767,37 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t('inbox.search_placeholder')}
                 aria-label={t('inbox.search_placeholder')}
-                className="gt-input w-full pl-9 pr-3 py-1.5 text-xs"
+                className="gt-input w-full pl-9 pr-3 py-1.5 text-xs rounded-full"
               />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setFolder('all')}
+                className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer ${
+                  folder === 'all'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text)]'
+                }`}
+              >
+                {locale === 'ru' ? 'Все' : locale === 'en' ? 'All' : 'Hammasi'} ({chats.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setFolder('unread')}
+                className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+                  folder === 'unread'
+                    ? 'bg-[var(--accent)] text-white'
+                    : 'bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text)]'
+                }`}
+              >
+                <span>{locale === 'ru' ? 'Непрочитанные' : locale === 'en' ? 'Unread' : "O'qilmagan"}</span>
+                {unreadChatsCount > 0 && (
+                  <span className={`font-mono-num text-[10px] px-1.5 rounded-full ${folder === 'unread' ? 'bg-white/25 text-white' : 'bg-[var(--accent)] text-white'}`}>
+                    {unreadChatsCount}
+                  </span>
+                )}
+              </button>
             </div>
           </div>
           <div className="flex-1 overflow-y-auto">
@@ -799,17 +864,17 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
           </div>
         </div>
 
-        {/* Right pane: messages */}
-        <div className="md:col-span-2 flex flex-col max-h-[660px]">
+        {/* Right pane: Telegram/Plus-style messages */}
+        <div className="md:col-span-2 flex flex-col max-h-[680px] relative">
           {!activeChat ? (
             <div className="flex-1 flex items-center justify-center text-sm text-[var(--text-muted)] p-6">
               {t('inbox.select_chat')}
             </div>
           ) : (
             <>
-              <div className="px-5 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+              <div className="px-5 py-3 border-b border-[var(--border)] bg-black/20 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3 min-w-0">
-                  <div className={`w-9 h-9 rounded-full border flex items-center justify-center text-xs font-bold shrink-0 ${getAvatarToneClass(activeChat.tashqi_id || activeChat.id)}`}>
+                  <div className={`w-10 h-10 rounded-full border flex items-center justify-center text-xs font-bold shrink-0 ${getAvatarToneClass(activeChat.tashqi_id || activeChat.id)}`}>
                     {getAvatarInitials(activeChat.ism)}
                   </div>
                   <div className="min-w-0">
@@ -841,7 +906,18 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                 </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-5 space-y-3 min-h-[380px]">
+              <div
+                ref={msgListRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  setShowScrollBottom(el.scrollHeight - el.scrollTop - el.clientHeight > 180);
+                }}
+                className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-1.5 min-h-[400px]"
+                style={{
+                  backgroundImage:
+                    'radial-gradient(circle at 20% 20%, rgba(56,189,248,0.07), transparent 45%), radial-gradient(circle at 80% 80%, rgba(31,94,255,0.09), transparent 50%)',
+                }}
+              >
                 {msgError && (
                   <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--danger)]/30 bg-[var(--danger)]/10 text-xs text-[var(--danger)] flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5">
@@ -861,7 +937,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                     {activeChat.oxirgi_matn ? (
                       <>
                         <div className="text-[11px] text-[var(--text-muted)]">{t('inbox.no_messages_history')}</div>
-                        <div className="max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)] whitespace-pre-wrap break-words">
+                        <div className="max-w-[82%] px-3.5 py-2.5 rounded-2xl rounded-bl-sm text-sm bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)] whitespace-pre-wrap break-words">
                           {activeChat.oxirgi_matn}
                         </div>
                       </>
@@ -877,162 +953,220 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                     </button>
                   </div>
                 )}
-                {messages.map((m) => {
+                {messages.map((m, idx) => {
+                  const prevMsg = idx > 0 ? messages[idx - 1] : null;
+                  const dayKey = msgDayKey(m.vaqt);
+                  const showDayPill = Boolean(dayKey && dayKey !== msgDayKey(prevMsg?.vaqt));
+
                   if (m.media_type === 'call') {
-                    return renderCallEvent(m);
+                    return (
+                      <React.Fragment key={m.id}>
+                        {showDayPill && (
+                          <div className="flex justify-center my-3">
+                            <span className="px-3 py-0.5 rounded-full bg-black/45 backdrop-blur-sm border border-white/10 text-[11px] font-medium text-white/85">
+                              {formatDayPill(dayKey, locale)}
+                            </span>
+                          </div>
+                        )}
+                        {renderCallEvent(m)}
+                      </React.Fragment>
+                    );
                   }
                   const isOut = m.kim === 'xodim' || m.kim === 'bot';
                   const hasMedia = Boolean(m.fayl_yol);
-                  const showCaption = !hasMedia || !isAutoMediaCaption(m.matn);
+                  const effectiveType = hasMedia
+                    ? resolveRenderMediaType(m.media_type || '', m.fayl_yol || '', m.media_name, m.matn)
+                    : '';
+                  const isSticker = effectiveType === 'sticker';
+                  const isBareMedia = isSticker || effectiveType === 'gif' || effectiveType === 'video_note';
+                  const showCaption = !hasMedia || (!isAutoMediaCaption(m.matn) && !isSticker);
                   const yub = Number(m.yuborilgan ?? 0);
                   const isFailed = isOut && yub < 0;
                   const isReadByPeer = isOut && yub >= 3;
                   const isSentToTg = isOut && (yub === 1 || yub === 2);
                   const isConfirmingDelete = confirmDeleteId === m.id;
+                  const groupedWithPrev = Boolean(prevMsg && prevMsg.media_type !== 'call' && !showDayPill && prevMsg.kim === m.kim);
+
                   return (
-                    <div key={m.id} className={`group flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
-                      <div
-                        className={`max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm space-y-2 ${
-                          isOut
-                            ? isFailed
-                              ? 'bg-[var(--danger)]/15 text-[var(--text)] border border-[var(--danger)]/40'
-                              : 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                            : 'bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)]'
-                        }`}
-                      >
-                        {m.reply_preview && (
-                          <div
-                            className={`px-2.5 py-1.5 rounded border-l-2 text-xs truncate ${
-                              isOut && !isFailed
-                                ? 'border-white/70 bg-black/15 text-white/90'
-                                : 'border-[var(--accent)] bg-[var(--surface)] text-[var(--text-secondary)]'
-                            }`}
-                          >
-                            {m.reply_preview}
-                          </div>
-                        )}
-                        {hasMedia && (
-                          <ChatMediaBubble
-                            filename={m.fayl_yol!}
-                            mediaType={m.media_type || 'file'}
-                            mediaName={m.media_name}
-                            isOut={isOut && !isFailed}
-                            onOpenImage={(url, label) => setLightbox({ url, label })}
-                          />
-                        )}
-                        {showCaption && <div className="whitespace-pre-wrap break-words">{m.matn}</div>}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                        {m.edited_at ? <span className="italic">{t('inbox.edited_tag')}</span> : null}
-                        <span className="font-mono-num">{fmtDateTime(m.vaqt)}</span>
-                        {isOut && (
-                          <span
-                            title={
-                              isFailed
-                                ? t('inbox.msg_failed')
-                                : isReadByPeer
-                                ? t('inbox.msg_read')
-                                : isSentToTg
-                                ? t('inbox.msg_sent')
-                                : t('inbox.msg_queued')
-                            }
-                            aria-label={
-                              isFailed
-                                ? t('inbox.msg_failed')
-                                : isReadByPeer
-                                ? t('inbox.msg_read')
-                                : isSentToTg
-                                ? t('inbox.msg_sent')
-                                : t('inbox.msg_queued')
-                            }
-                            className="inline-flex items-center"
-                          >
-                            {isFailed ? (
-                              <AlertTriangle size={13} className="text-[var(--danger)]" />
-                            ) : isReadByPeer ? (
-                              <CheckCheck size={14} className="text-[var(--accent)]" />
-                            ) : isSentToTg ? (
-                              <Check size={13} className="text-[var(--text-muted)]" />
-                            ) : (
-                              <Clock size={12} className="text-[var(--text-muted)] opacity-75" />
-                            )}
+                    <React.Fragment key={m.id}>
+                      {showDayPill && (
+                        <div className="flex justify-center my-3">
+                          <span className="px-3 py-0.5 rounded-full bg-black/45 backdrop-blur-sm border border-white/10 text-[11px] font-medium text-white/85">
+                            {formatDayPill(dayKey, locale)}
                           </span>
-                        )}
-                        {!readOnly && (
-                          <div className="inline-flex items-center gap-1 opacity-70 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                            <button
-                              type="button"
-                              onClick={() => beginReply(m)}
-                              title={t('inbox.reply_btn')}
-                              aria-label={`${t('inbox.reply_btn')}: ${m.matn.slice(0, 24)}`}
-                              className="p-1 rounded hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] cursor-pointer"
-                            >
-                              <CornerUpLeft size={12} />
-                            </button>
-                            {isOut && !hasMedia && (
-                              <button
-                                type="button"
-                                onClick={() => beginEdit(m)}
-                                title={t('inbox.edit_btn')}
-                                aria-label={`${t('inbox.edit_btn')}: ${m.matn.slice(0, 24)}`}
-                                className="p-1 rounded hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] cursor-pointer"
-                              >
-                                <Pencil size={12} />
-                              </button>
-                            )}
-                            {isConfirmingDelete ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => confirmDeleteMessage(m.id)}
-                                  aria-label={t('common.confirm')}
-                                  className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-white text-[10px] font-semibold cursor-pointer"
-                                >
-                                  {t('inbox.delete_confirm')}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  aria-label={t('common.cancel')}
-                                  className="p-1 rounded hover:bg-[var(--surface-subtle)] cursor-pointer"
-                                >
-                                  <X size={11} />
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteId(m.id)}
-                                title={t('inbox.delete_btn')}
-                                aria-label={`${t('inbox.delete_btn')}: ${m.matn.slice(0, 24)}`}
-                                className="p-1 rounded hover:bg-[var(--danger)]/15 hover:text-[var(--danger)] cursor-pointer"
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            )}
-                          </div>
-                        )}
-                        {isOut && (
-                          <button
-                            type="button"
-                            disabled={aiBusy}
-                            onClick={() => runAiScore(m.id)}
-                            className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline cursor-pointer"
-                          >
-                            <Star size={11} /> {m.ball !== null ? `${m.ball}/100` : t('inbox.ai_score')}
-                          </button>
-                        )}
-                      </div>
-                      {m.baho && (
-                        <div className="mt-1 max-w-[82%] px-3 py-2 text-xs rounded border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] whitespace-pre-wrap">
-                          {m.baho}
                         </div>
                       )}
-                    </div>
+                      <div className={`group flex flex-col ${isOut ? 'items-end' : 'items-start'} ${groupedWithPrev ? 'mt-0.5' : 'mt-2.5'}`}>
+                        <div
+                          className={
+                            isBareMedia
+                              ? 'relative max-w-[82%]'
+                              : `max-w-[78%] px-3.5 py-2 text-[13.5px] leading-snug space-y-1.5 shadow-sm overflow-hidden ${
+                                  isOut
+                                    ? isFailed
+                                      ? 'rounded-2xl rounded-br-sm bg-[var(--danger)]/15 text-[var(--text)] border border-[var(--danger)]/40'
+                                      : 'rounded-2xl rounded-br-sm bg-[var(--accent)] text-[var(--accent-contrast)]'
+                                    : 'rounded-2xl rounded-bl-sm bg-[#162033]/92 text-slate-50 border border-white/10 backdrop-blur-sm'
+                                }`
+                          }
+                        >
+                          {m.reply_preview && !isBareMedia && (
+                            <div
+                              className={`px-2.5 py-1 rounded-lg border-l-2 text-xs truncate ${
+                                isOut && !isFailed
+                                  ? 'border-white/75 bg-black/15 text-white/90'
+                                  : 'border-[var(--accent)] bg-white/5 text-slate-200'
+                              }`}
+                            >
+                              {m.reply_preview}
+                            </div>
+                          )}
+                          {hasMedia && (
+                            <ChatMediaBubble
+                              filename={m.fayl_yol!}
+                              mediaType={m.media_type || 'file'}
+                              mediaName={m.media_name}
+                              isOut={isOut && !isFailed}
+                              onOpenImage={(url, label) => setLightbox({ url, label })}
+                            />
+                          )}
+                          {showCaption && (
+                            <div className="whitespace-pre-wrap break-words">{m.matn}</div>
+                          )}
+                          <div
+                            className={`inline-flex items-center gap-1 float-right ml-3 mt-0.5 text-[10px] leading-none ${
+                              isBareMedia
+                                ? 'px-1.5 py-0.5 rounded-full bg-black/60 backdrop-blur-sm text-white/95 absolute bottom-1.5 right-1.5'
+                                : isOut && !isFailed
+                                ? 'text-white/75'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {m.edited_at ? <span className="italic">{t('inbox.edited_tag')}</span> : null}
+                            <span className="font-mono-num">{shortTime(m.vaqt)}</span>
+                            {isOut && (
+                              <span
+                                title={
+                                  isFailed
+                                    ? t('inbox.msg_failed')
+                                    : isReadByPeer
+                                    ? t('inbox.msg_read')
+                                    : isSentToTg
+                                    ? t('inbox.msg_sent')
+                                    : t('inbox.msg_queued')
+                                }
+                                aria-label={
+                                  isFailed
+                                    ? t('inbox.msg_failed')
+                                    : isReadByPeer
+                                    ? t('inbox.msg_read')
+                                    : isSentToTg
+                                    ? t('inbox.msg_sent')
+                                    : t('inbox.msg_queued')
+                                }
+                                className="inline-flex items-center"
+                              >
+                                {isFailed ? (
+                                  <AlertTriangle size={11} className="text-rose-300" />
+                                ) : isReadByPeer ? (
+                                  <CheckCheck size={12} className={isBareMedia || !isOut ? 'text-sky-400' : 'text-white'} />
+                                ) : isSentToTg ? (
+                                  <Check size={11} />
+                                ) : (
+                                  <Clock size={10} className="opacity-75" />
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-[var(--text-muted)] opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity min-h-[18px]">
+                          {!readOnly && (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => beginReply(m)}
+                                title={t('inbox.reply_btn')}
+                                aria-label={`${t('inbox.reply_btn')}: ${m.matn.slice(0, 24)}`}
+                                className="p-1 rounded hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] cursor-pointer"
+                              >
+                                <CornerUpLeft size={11} />
+                              </button>
+                              {isOut && !hasMedia && (
+                                <button
+                                  type="button"
+                                  onClick={() => beginEdit(m)}
+                                  title={t('inbox.edit_btn')}
+                                  aria-label={`${t('inbox.edit_btn')}: ${m.matn.slice(0, 24)}`}
+                                  className="p-1 rounded hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] cursor-pointer"
+                                >
+                                  <Pencil size={11} />
+                                </button>
+                              )}
+                              {isConfirmingDelete ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => confirmDeleteMessage(m.id)}
+                                    aria-label={t('common.confirm')}
+                                    className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-white text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    {t('inbox.delete_confirm')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteId(null)}
+                                    aria-label={t('common.cancel')}
+                                    className="p-1 rounded hover:bg-[var(--surface-subtle)] cursor-pointer"
+                                  >
+                                    <X size={10} />
+                                  </button>
+                                </>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(m.id)}
+                                  title={t('inbox.delete_btn')}
+                                  aria-label={`${t('inbox.delete_btn')}: ${m.matn.slice(0, 24)}`}
+                                  className="p-1 rounded hover:bg-[var(--danger)]/15 hover:text-[var(--danger)] cursor-pointer"
+                                >
+                                  <Trash2 size={11} />
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          {isOut && (
+                            <button
+                              type="button"
+                              disabled={aiBusy}
+                              onClick={() => runAiScore(m.id)}
+                              className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline cursor-pointer"
+                            >
+                              <Star size={10} /> {m.ball !== null ? `${m.ball}/100` : t('inbox.ai_score')}
+                            </button>
+                          )}
+                        </div>
+                        {m.baho && (
+                          <div className="mt-1 max-w-[82%] px-3 py-2 text-xs rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] whitespace-pre-wrap">
+                            {m.baho}
+                          </div>
+                        )}
+                      </div>
+                    </React.Fragment>
                   );
                 })}
                 <div ref={endOfMessagesRef} />
               </div>
+
+              {showScrollBottom && (
+                <button
+                  type="button"
+                  onClick={() => endOfMessagesRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                  aria-label="Scroll to bottom"
+                  className="absolute right-5 bottom-20 w-9 h-9 rounded-full bg-[var(--surface)]/95 border border-[var(--border-strong)] shadow-lg flex items-center justify-center text-[var(--text)] hover:bg-[var(--accent)] hover:text-white transition-colors cursor-pointer z-10"
+                >
+                  <ChevronDown size={18} />
+                </button>
+              )}
 
               {aiSuggestions && (
                 <div className="mx-5 mb-2 p-3 text-xs rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] text-[var(--text)] whitespace-pre-wrap">
