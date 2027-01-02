@@ -170,14 +170,19 @@ export function BotGuidePage() {
   ];
 
   const liveCommands: Array<{ cmd: string; desc: string }> = [
-    { cmd: '/start', desc: locale === 'ru' ? 'Запуск / подписка на новости' : locale === 'en' ? 'Start / subscribe to updates' : 'Boshlash / obuna' },
-    { cmd: '/hisobot', desc: locale === 'ru' ? 'Сводка за сегодня и воронка' : locale === 'en' ? 'Today summary & funnel' : 'Bugungi hisobot va varonka' },
-    { cmd: '/savdo', desc: locale === 'ru' ? 'Список последних 5 сделок' : locale === 'en' ? 'Last 5 deals list' : 'Oxirgi 5 ta savdo ro‘yxati' },
+    { cmd: '/menu', desc: locale === 'ru' ? 'Меню с быстрыми кнопками (1 нажатие)' : locale === 'en' ? 'Quick action buttons menu (1 tap)' : 'Tezkor tugmalar menyusi (1 bosishda)' },
+    { cmd: '/bugun', desc: locale === 'ru' ? 'Сводка за сегодня: сделки, прибыль, долги и задачи' : locale === 'en' ? 'Today summary: deals, profit, debts & tasks' : 'Bugungi savdo, foyda, qarz va vazifalar' },
+    { cmd: '/savdo', desc: locale === 'ru' ? 'Список последних 5 сделок (для владельца: /savdo all)' : locale === 'en' ? 'Last 5 deals (owner: /savdo all)' : "Oxirgi 5 ta savdo ro‘yxati (ega: /savdo all)" },
     { cmd: '/varonka', desc: locale === 'ru' ? 'Статистика этапов воронки продаж' : locale === 'en' ? 'Sales pipeline stage stats' : 'Varonka bosqichlari statistikasi' },
-    { cmd: '/tahlil', desc: locale === 'ru' ? 'AI-анализ только подключённой почты Gmail (Виза / Тур / Авиабилет)' : locale === 'en' ? 'AI analysis of connected Gmail only (Visa / Tour / Flights)' : 'Faqat ulangan Gmail tahlili (Viza / Tur / Aviabilet)' },
+    { cmd: '/qarzlar', desc: locale === 'ru' ? 'Активные неоплаченные долги и сроки' : locale === 'en' ? 'Active unpaid debts & due dates' : "To‘lanmagan qarzlar va muddatlar" },
+    { cmd: '/qidir Ali', desc: locale === 'ru' ? 'Поиск сделок и клиентов по имени, тел. или маршруту' : locale === 'en' ? 'Search deals & clients by name, phone, or route' : "Savdo va mijoz qidirish (ism, tel, yo‘nalish)" },
+    { cmd: '/vazifa Matn', desc: locale === 'ru' ? 'Добавить личную задачу прямо из Telegram' : locale === 'en' ? 'Add a personal task directly from Telegram' : "Telegramdan yangi vazifa qo‘shish" },
+    { cmd: '/vazifalar', desc: locale === 'ru' ? 'Список открытых задач' : locale === 'en' ? 'Open tasks list' : "Ochiq vazifalar ro‘yxati" },
+    { cmd: '/hisobot', desc: locale === 'ru' ? 'Сводка за сегодня и воронка' : locale === 'en' ? 'Today summary & funnel' : 'Bugungi hisobot va varonka' },
     { cmd: '/tasdiq', desc: locale === 'ru' ? 'Подтверждение дневных сделок' : locale === 'en' ? 'Confirm daily deals' : 'Kunlik savdolarni tasdiqlash' },
     { cmd: '/reyting', desc: locale === 'ru' ? 'KPI и рейтинг сотрудников' : locale === 'en' ? 'KPI & staff leaderboard' : 'KPI va reyting' },
     { cmd: '/rasxod', desc: locale === 'ru' ? 'Ввод расхода (#rasxod)' : locale === 'en' ? 'Record expense (#rasxod)' : 'Rasxod kiritish (#rasxod)' },
+    { cmd: '/tahlil', desc: locale === 'ru' ? 'AI-анализ только подключённой почты Gmail (Виза / Тур / Авиабилет)' : locale === 'en' ? 'AI analysis of connected Gmail only (Visa / Tour / Flights)' : 'Faqat ulangan Gmail tahlili (Viza / Tur / Aviabilet)' },
     { cmd: '/stop', desc: locale === 'ru' ? 'Остановить подписку или AI-ответы' : locale === 'en' ? 'Stop subscription or AI replies' : 'Obuna yoki AI ni to‘xtatish' },
   ];
 
@@ -316,7 +321,20 @@ export function BotGuidePage() {
       <section className="gt-card p-6 space-y-4">
         <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--text-muted)]">
           <Terminal size={14} className="text-[var(--accent)]" />
-          <span>{locale === 'ru' ? 'Активные команды бота (Menu)' : locale === 'en' ? 'Active bot commands (Menu)' : 'Botdagi barcha aktiv buyruqlar (9 ta)'}</span>
+          <span>
+            {locale === 'ru'
+              ? `Активные команды бота (${liveCommands.length})`
+              : locale === 'en'
+              ? `Active bot commands (${liveCommands.length})`
+              : `Botdagi barcha aktiv buyruqlar (${liveCommands.length} ta)`}
+          </span>
+        </div>
+        <div className="p-3.5 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] text-xs text-[var(--text)] leading-relaxed">
+          {locale === 'ru'
+            ? 'Обновления: добавлены быстрое меню /menu с кнопками в 1 нажатие, сводка дня /bugun, поиск /qidir, список долгов /qarzlar и задачи /vazifa · /vazifalar. Все данные строго разделены по ролям (Владелец / Руководитель / Сотрудник). Автоматический анализ неотвеченных чатов отключён.'
+            : locale === 'en'
+            ? 'What’s new: added 1-tap /menu buttons, /bugun daily summary, /qidir search, /qarzlar debt tracker, and /vazifa · /vazifalar tasks. All records are strictly isolated by role (Owner / Manager / Staff). Automatic analysis of unanswered chats is intentionally disabled.'
+            : 'Yangiliklar: 1 bosishda ishlaydigan /menu tugmalari, /bugun kunlik xulosa, /qidir qidiruv, /qarzlar ro‘yxati hamda /vazifa va /vazifalar qo‘shildi. Ma’lumotlar rol bo‘yicha qat’iy ajratilgan (Ega / Boshliq / Xodim). Javobsiz qolgan chatlarni avtomatik tahlil qilish o‘chirilgan — bot faqat foydali savdo va vazifa buyruqlarini bajaradi.'}
         </div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
           {liveCommands.map((c) => {

@@ -1,33 +1,48 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
   Check,
   CheckCheck,
+  Clock,
+  CornerUpLeft,
   Download,
   ExternalLink,
   Loader2,
   Lock,
   Mic,
   Paperclip,
+  Pencil,
+  PhoneIncoming,
+  PhoneMissed,
+  PhoneOutgoing,
   RefreshCw,
+  Search,
   Send,
   Sparkles,
   Square,
   Star,
   Trash2,
   UserPlus,
+  Video,
   X,
 } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { SegmentedTabs } from '../components/UI';
 import { ChatMediaBubble } from '../components/ChatMediaBubble';
 import { fmtDateTime } from '../shared/i18n-core';
-import { formatRecordingTime } from '../shared/chat-media';
+import {
+  formatCallDuration,
+  formatRecordingTime,
+  getAvatarInitials,
+  getAvatarToneClass,
+  getTelegramDeepLink,
+} from '../shared/chat-media';
 
 interface ChatRow {
   id: number;
   kanal: 'tg' | 'ig' | 'wa';
+  tashqi_id?: string;
   ism: string;
   oxirgi_matn: string;
   oxirgi_vaqt: string;
@@ -35,6 +50,9 @@ interface ChatRow {
   mijoz_id: number | null;
   masul_nom: string;
   tg_phone?: string;
+  tg_username?: string;
+  tg_peer_phone?: string;
+  tg_last_synced_at?: string;
 }
 
 interface MessageRow {
@@ -48,24 +66,43 @@ interface MessageRow {
   fayl_yol?: string;
   media_type?: string;
   media_name?: string;
+  tg_msg_id?: number | null;
+  edited_at?: string;
+  reply_to_tg_id?: number | null;
+  reply_preview?: string;
+  call_duration?: number;
+  call_video?: number;
+  call_status?: string;
 }
 
 const CHANNEL_LABEL: Record<string, string> = { tg: 'TG', ig: 'IG', wa: 'WA' };
-const FALLBACK_MEDIA_LABELS = new Set(['[Rasm]', '[Ovozli xabar]', '[Fayl]']);
+const FALLBACK_MEDIA_LABELS = new Set(['[Rasm]', '[Ovozli xabar]', '[Video]', '[Fayl]']);
 
 function isAutoMediaCaption(text: string): boolean {
-  const t = String(text || '').trim();
-  return !t || FALLBACK_MEDIA_LABELS.has(t) || t.startsWith('[Fayl: ');
+  const txt = String(text || '').trim();
+  return !txt || FALLBACK_MEDIA_LABELS.has(txt) || txt.startsWith('[Fayl: ');
+}
+
+function shortTime(val?: string): string {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (s.length >= 16) return s.slice(11, 16);
+  return s;
 }
 
 export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void }) {
-  const { t, user, apiFetch, authHeaders, showToast, readOnly, refreshAuth } = useApp();
+  const { t, user, apiFetch, authHeaders, sessionToken, showToast, readOnly, refreshAuth } = useApp();
   const [channel, setChannel] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [chats, setChats] = useState<ChatRow[]>([]);
   const [loadingChats, setLoadingChats] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [reply, setReply] = useState('');
+  const [replyTo, setReplyTo] = useState<{ id: number; tgMsgId: number | null; preview: string } | null>(null);
+  const [editingMsg, setEditingMsg] = useState<{ id: number; originalText: string } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [aiSuggestions, setAiSuggestions] = useState('');
   const [aiBusy, setAiBusy] = useState(false);
   const [reportBusy, setReportBusy] = useState(false);
@@ -80,10 +117,13 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
   const [recording, setRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
   const [lightbox, setLightbox] = useState<{ url: string; label: string } | null>(null);
+  const [streamConnected, setStreamConnected] = useState(false);
 
   const chatSeqRef = useRef(0);
   const msgSeqRef = useRef(0);
+  const selectedIdRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const composerRef = useRef<HTMLInputElement | null>(null);
   const endOfMessagesRef = useRef<HTMLDivElement | null>(null);
   const prevMsgCountRef = useRef(0);
   const prevSelectedRef = useRef<number | null>(null);
@@ -95,6 +135,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
   const recCancelledRef = useRef(false);
 
   const myTgPhone = String(user?.telegram_raqam || '').trim();
+  selectedIdRef.current = selectedId;
 
   const stopRecordingResources = useCallback(() => {
     if (recTimerRef.current !== null) {
@@ -137,7 +178,8 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
     const seq = ++chatSeqRef.current;
     if (!opts?.silent) setLoadingChats(true);
     try {
-      const rows = await apiFetch<ChatRow[]>(`/api/chats?kanal=${channel}`);
+      const qs = new URLSearchParams({ kanal: channel });
+      const rows = await apiFetch<ChatRow[]>(`/api/chats?${qs.toString()}`);
       if (seq !== chatSeqRef.current) return;
       setChats(rows);
       setSelectedId((prev) => {
@@ -169,10 +211,16 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
   useEffect(() => {
     setAiSuggestions('');
     setMessages([]);
+    setReplyTo(null);
+    setEditingMsg(null);
+    setConfirmDeleteId(null);
     loadChats({ keepSelection: false });
   }, [loadChats]);
 
   useEffect(() => {
+    setReplyTo(null);
+    setEditingMsg(null);
+    setConfirmDeleteId(null);
     if (selectedId) {
       loadMessages(selectedId);
     } else {
@@ -180,17 +228,49 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
     }
   }, [selectedId, loadMessages]);
 
-  // Live 5-second polling like Telegram
+  // Real-time Server-Sent Events stream (receives updates from CRM & external bridge.py immediately)
   useEffect(() => {
-    const id = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
+    if (!user?.id || typeof EventSource === 'undefined') return;
+    const url = sessionToken
+      ? `/api/chats/stream?st=${encodeURIComponent(sessionToken)}`
+      : '/api/chats/stream';
+    const es = new EventSource(url, { withCredentials: true });
+    es.addEventListener('ready', () => setStreamConnected(true));
+    es.addEventListener('update', () => {
       loadChats({ keepSelection: true, silent: true });
-      if (selectedId) {
-        loadMessages(selectedId);
+      const activeId = selectedIdRef.current;
+      if (activeId) {
+        loadMessages(activeId);
       }
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [selectedId, loadChats, loadMessages]);
+    });
+    es.onerror = () => {
+      setStreamConnected(false);
+    };
+    return () => {
+      setStreamConnected(false);
+      es.close();
+    };
+  }, [user?.id, sessionToken, loadChats, loadMessages]);
+
+  // Lightweight fallback refresh when SSE disconnects or tab returns to focus
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        loadChats({ keepSelection: true, silent: true });
+        if (selectedIdRef.current) loadMessages(selectedIdRef.current);
+      }
+    };
+    document.addEventListener('visibilitychange', onVis);
+    const id = window.setInterval(() => {
+      if (streamConnected || document.visibilityState !== 'visible') return;
+      loadChats({ keepSelection: true, silent: true });
+      if (selectedIdRef.current) loadMessages(selectedIdRef.current);
+    }, 10000);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.clearInterval(id);
+    };
+  }, [streamConnected, loadChats, loadMessages]);
 
   // Auto-scroll on chat switch or new message
   useEffect(() => {
@@ -203,8 +283,32 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
     prevMsgCountRef.current = messages.length;
   }, [messages, selectedId]);
 
+  const filteredChats = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return chats;
+    return chats.filter((c) => {
+      const hay = `${c.ism || ''} ${c.oxirgi_matn || ''} ${c.tg_username || ''} ${c.tg_peer_phone || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [chats, searchQuery]);
+
+  const triggerTelegramSync = async () => {
+    if (syncing || readOnly) return;
+    setSyncing(true);
+    try {
+      await apiFetch('/api/chats/sync', { method: 'POST' });
+      showToast(t('inbox.sync_requested'));
+      await loadChats({ keepSelection: true, silent: true });
+      if (selectedId) await loadMessages(selectedId);
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const uploadMediaFile = useCallback(
-    async (file: File | Blob, filename: string, mediaType?: 'voice' | 'image' | 'file') => {
+    async (file: File | Blob, filename: string, mediaType?: 'voice' | 'image' | 'video' | 'file') => {
       if (!selectedId || readOnly) return;
       setUploading(true);
       try {
@@ -212,6 +316,8 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
         fd.append('file', file, filename);
         if (mediaType) fd.append('media_type', mediaType);
         if (reply.trim()) fd.append('matn', reply.trim());
+        if (replyTo?.tgMsgId) fd.append('reply_to_tg_id', String(replyTo.tgMsgId));
+        if (replyTo?.preview) fd.append('reply_preview', replyTo.preview);
         const res = await fetch(`/api/chats/${selectedId}/media`, {
           method: 'POST',
           credentials: 'include',
@@ -228,6 +334,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
           return;
         }
         setReply('');
+        setReplyTo(null);
         setAiSuggestions('');
         await loadMessages(selectedId);
         loadChats({ keepSelection: true, silent: true });
@@ -237,7 +344,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
         setUploading(false);
       }
     },
-    [selectedId, readOnly, reply, authHeaders, showToast, t, loadMessages, loadChats]
+    [selectedId, readOnly, reply, replyTo, authHeaders, showToast, t, loadMessages, loadChats]
   );
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -326,24 +433,80 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
   };
 
   const activeChat = chats.find((c) => c.id === selectedId) || null;
+  const activeDeepLink = activeChat && activeChat.kanal === 'tg'
+    ? getTelegramDeepLink(activeChat.tashqi_id, activeChat.tg_username, activeChat.tg_peer_phone)
+    : null;
 
-  const sendReply = async (e: React.FormEvent) => {
+  const submitComposer = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedId || !reply.trim() || sendingReply) return;
     setSendingReply(true);
     try {
-      await apiFetch(`/api/chats/${selectedId}/reply`, {
-        method: 'POST',
-        body: JSON.stringify({ matn: reply.trim() }),
-      });
-      setReply('');
-      setAiSuggestions('');
+      if (editingMsg) {
+        await apiFetch(`/api/chats/${selectedId}/messages/${editingMsg.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ matn: reply.trim() }),
+        });
+        setEditingMsg(null);
+        setReply('');
+        showToast(t('inbox.msg_edited'));
+      } else {
+        await apiFetch(`/api/chats/${selectedId}/reply`, {
+          method: 'POST',
+          body: JSON.stringify({
+            matn: reply.trim(),
+            ...(replyTo?.tgMsgId ? { reply_to_tg_id: replyTo.tgMsgId } : {}),
+            ...(replyTo?.preview ? { reply_preview: replyTo.preview } : {}),
+          }),
+        });
+        setReply('');
+        setReplyTo(null);
+        setAiSuggestions('');
+      }
       await loadMessages(selectedId);
       loadChats({ keepSelection: true, silent: true });
     } catch (err) {
       showToast(err instanceof Error ? t(err.message) : t('errors.server'));
     } finally {
       setSendingReply(false);
+    }
+  };
+
+  const beginReply = (m: MessageRow) => {
+    setEditingMsg(null);
+    setConfirmDeleteId(null);
+    setReplyTo({
+      id: m.id,
+      tgMsgId: m.tg_msg_id ?? null,
+      preview: String(m.matn || '').slice(0, 100),
+    });
+    composerRef.current?.focus();
+  };
+
+  const beginEdit = (m: MessageRow) => {
+    setReplyTo(null);
+    setConfirmDeleteId(null);
+    setEditingMsg({ id: m.id, originalText: m.matn });
+    setReply(m.matn);
+    composerRef.current?.focus();
+  };
+
+  const cancelComposerMode = () => {
+    if (editingMsg) setReply('');
+    setEditingMsg(null);
+    setReplyTo(null);
+  };
+
+  const confirmDeleteMessage = async (msgId: number) => {
+    if (!selectedId || readOnly) return;
+    try {
+      await apiFetch(`/api/chats/${selectedId}/messages/${msgId}`, { method: 'DELETE' });
+      setConfirmDeleteId(null);
+      showToast(t('inbox.msg_deleted'));
+      await loadMessages(selectedId);
+      loadChats({ keepSelection: true, silent: true });
+    } catch {
+      showToast(t('errors.server'));
     }
   };
 
@@ -411,6 +574,59 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
     }
   };
 
+  const renderCallEvent = (m: MessageRow) => {
+    const status = String(m.call_status || '');
+    const isMissed = status === 'missed' || status === 'declined' || status === 'busy';
+    const isOut = m.kim === 'xodim';
+    const isVideo = Boolean(m.call_video);
+    const dur = formatCallDuration(Number(m.call_duration || 0));
+
+    let label = m.matn;
+    if (status === 'missed') {
+      label = isOut ? t('inbox.call_cancelled') : t('inbox.call_missed');
+    } else if (status === 'busy') {
+      label = t('inbox.call_busy');
+    } else if (status === 'declined') {
+      label = t('inbox.call_declined');
+    } else if (status === 'outgoing') {
+      label = isVideo ? t('inbox.call_video_out') : t('inbox.call_outgoing');
+    } else if (status === 'incoming') {
+      label = isVideo ? t('inbox.call_video_in') : t('inbox.call_incoming');
+    }
+
+    const CallIcon = isMissed ? PhoneMissed : isOut ? PhoneOutgoing : PhoneIncoming;
+
+    return (
+      <div key={m.id} className="flex flex-col items-center my-1">
+        <div
+          className={`inline-flex items-center gap-3 px-4 py-2.5 rounded-[var(--radius-sm)] border text-xs ${
+            isMissed
+              ? 'border-[var(--danger)]/35 bg-[var(--danger)]/10 text-[var(--danger)]'
+              : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text)]'
+          }`}
+        >
+          <div
+            className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+              isMissed ? 'bg-[var(--danger)]/15' : 'bg-[var(--accent-weak)] text-[var(--accent)]'
+            }`}
+          >
+            {isVideo && !isMissed ? <Video size={15} /> : <CallIcon size={15} />}
+          </div>
+          <div className="min-w-0">
+            <div className="font-semibold flex items-center gap-1.5">
+              <span>{label}</span>
+              {isVideo && isMissed && <Video size={12} />}
+            </div>
+            <div className="text-[11px] opacity-80 font-mono-num">
+              {dur ? `${dur} · ` : ''}
+              {fmtDateTime(m.vaqt)}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -425,6 +641,15 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
           ]}
         />
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={syncing || readOnly}
+            onClick={triggerTelegramSync}
+            className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw size={13} className={syncing ? 'animate-spin text-[var(--accent)]' : 'text-[var(--accent)]'} />
+            <span>{t('inbox.sync_btn')}</span>
+          </button>
           <button
             type="button"
             disabled={reportBusy}
@@ -494,77 +719,129 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
         </div>
       )}
 
-      <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[560px]">
-        {/* Left pane: thread list */}
-        <div className="border-r border-[var(--border)] flex flex-col max-h-[620px] overflow-y-auto">
-          {loadingChats && chats.length === 0 ? (
-            <div className="p-6 text-xs text-[var(--text-muted)] text-center">{t('common.loading')}</div>
-          ) : chats.length === 0 ? (
-            <div className="p-6 text-center space-y-3">
-              <div className="text-xs text-[var(--text-muted)]">{t('common.empty')}</div>
-              <button
-                type="button"
-                onClick={() => (onNavigate ? onNavigate('/ulanishlar') : window.location.assign('/ulanishlar'))}
-                className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
-              >
-                <ExternalLink size={12} /> {t('inbox.open_integrations')}
-              </button>
+      <div className="gt-card overflow-hidden grid grid-cols-1 md:grid-cols-3 min-h-[600px]">
+        {/* Left pane: thread list with search */}
+        <div className="border-r border-[var(--border)] flex flex-col max-h-[660px]">
+          <div className="p-3 border-b border-[var(--border)]">
+            <div className="relative">
+              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)] pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t('inbox.search_placeholder')}
+                aria-label={t('inbox.search_placeholder')}
+                className="gt-input w-full pl-9 pr-3 py-1.5 text-xs"
+              />
             </div>
-          ) : (
-            chats.map((c) => {
-              const active = c.id === selectedId;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => { setSelectedId(c.id); setAiSuggestions(''); }}
-                  className={`w-full text-left px-4 py-3 border-b border-[var(--border)] transition-colors cursor-pointer ${
-                    active ? 'bg-[var(--accent-weak)]' : 'hover:bg-[var(--surface-subtle)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-sm text-[var(--text)] truncate">{c.ism}</span>
-                    <span className="font-mono-num text-[11px] font-semibold text-[var(--text-muted)] shrink-0">
-                      {CHANNEL_LABEL[c.kanal] || c.kanal.toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="mt-1 flex items-center justify-between gap-2">
-                    <span className="text-xs text-[var(--text-muted)] truncate">{c.oxirgi_matn}</span>
-                    {c.oqilmagan > 0 && (
-                      <span className="font-mono-num text-[11px] font-semibold text-[var(--accent)] shrink-0">
-                        {c.oqilmagan}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })
-          )}
+          </div>
+          <div className="flex-1 overflow-y-auto">
+            {loadingChats && chats.length === 0 ? (
+              <div className="p-6 text-xs text-[var(--text-muted)] text-center">{t('common.loading')}</div>
+            ) : filteredChats.length === 0 ? (
+              <div className="p-6 text-center space-y-3">
+                <div className="text-xs text-[var(--text-muted)]">{t('common.empty')}</div>
+                {chats.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => (onNavigate ? onNavigate('/ulanishlar') : window.location.assign('/ulanishlar'))}
+                    className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer"
+                  >
+                    <ExternalLink size={12} /> {t('inbox.open_integrations')}
+                  </button>
+                )}
+              </div>
+            ) : (
+              filteredChats.map((c) => {
+                const active = c.id === selectedId;
+                const initials = getAvatarInitials(c.ism);
+                const tone = getAvatarToneClass(c.tashqi_id || c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => { setSelectedId(c.id); setAiSuggestions(''); }}
+                    className={`w-full text-left px-3.5 py-3 border-b border-[var(--border)] transition-colors cursor-pointer flex items-center gap-3 ${
+                      active ? 'bg-[var(--accent-weak)]' : 'hover:bg-[var(--surface-subtle)]'
+                    }`}
+                  >
+                    <div className={`w-10 h-10 rounded-full border flex items-center justify-center text-xs font-bold shrink-0 ${tone}`}>
+                      {initials}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-sm text-[var(--text)] truncate">{c.ism}</span>
+                        <span className="font-mono-num text-[11px] text-[var(--text-muted)] shrink-0">
+                          {shortTime(c.oxirgi_vaqt) || CHANNEL_LABEL[c.kanal] || c.kanal.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between gap-2">
+                        <span className="text-xs text-[var(--text-muted)] truncate">{c.oxirgi_matn}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[10px] font-semibold uppercase text-[var(--text-muted)]">
+                            {CHANNEL_LABEL[c.kanal] || c.kanal}
+                          </span>
+                          {c.oqilmagan > 0 && (
+                            <span
+                              data-testid="unread-count"
+                              className="font-mono-num min-w-[20px] h-5 px-1.5 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] text-[11px] font-bold inline-flex items-center justify-center"
+                            >
+                              {c.oqilmagan}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
 
         {/* Right pane: messages */}
-        <div className="md:col-span-2 flex flex-col">
+        <div className="md:col-span-2 flex flex-col max-h-[660px]">
           {!activeChat ? (
             <div className="flex-1 flex items-center justify-center text-sm text-[var(--text-muted)] p-6">
               {t('inbox.select_chat')}
             </div>
           ) : (
             <>
-              <div className="px-5 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-sm font-semibold text-[var(--text)]">{activeChat.ism}</div>
-                  <div className="text-xs text-[var(--text-muted)]">
-                    {t(`inbox.channel_${activeChat.kanal}`)} · {activeChat.masul_nom || '—'}
+              <div className="px-5 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className={`w-9 h-9 rounded-full border flex items-center justify-center text-xs font-bold shrink-0 ${getAvatarToneClass(activeChat.tashqi_id || activeChat.id)}`}>
+                    {getAvatarInitials(activeChat.ism)}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[var(--text)] truncate">{activeChat.ism}</div>
+                    <div className="text-xs text-[var(--text-muted)] truncate">
+                      {activeChat.tg_username ? `@${activeChat.tg_username.replace(/^@+/, '')} · ` : ''}
+                      {activeChat.tg_peer_phone ? `${activeChat.tg_peer_phone} · ` : ''}
+                      {t(`inbox.channel_${activeChat.kanal}`)}
+                    </div>
                   </div>
                 </div>
-                {!activeChat.mijoz_id && (
-                  <button type="button" onClick={convertToClient} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer">
-                    <UserPlus size={14} /> {t('inbox.convert_client')}
-                  </button>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {activeDeepLink && (
+                    <a
+                      href={activeDeepLink.webUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
+                    >
+                      <ExternalLink size={13} />
+                      <span className="hidden sm:inline">{t('inbox.open_in_tg')}</span>
+                    </a>
+                  )}
+                  {!activeChat.mijoz_id && (
+                    <button type="button" onClick={convertToClient} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs cursor-pointer">
+                      <UserPlus size={14} /> <span className="hidden sm:inline">{t('inbox.convert_client')}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-5 space-y-3 max-h-[420px]">
+              <div className="flex-1 overflow-y-auto p-5 space-y-3 min-h-[380px]">
                 {msgError && (
                   <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--danger)]/30 bg-[var(--danger)]/10 text-xs text-[var(--danger)] flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5">
@@ -601,12 +878,19 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                   </div>
                 )}
                 {messages.map((m) => {
+                  if (m.media_type === 'call') {
+                    return renderCallEvent(m);
+                  }
                   const isOut = m.kim === 'xodim' || m.kim === 'bot';
                   const hasMedia = Boolean(m.fayl_yol);
                   const showCaption = !hasMedia || !isAutoMediaCaption(m.matn);
-                  const isFailed = isOut && Number(m.yuborilgan) < 0;
+                  const yub = Number(m.yuborilgan ?? 0);
+                  const isFailed = isOut && yub < 0;
+                  const isReadByPeer = isOut && yub >= 3;
+                  const isSentToTg = isOut && (yub === 1 || yub === 2);
+                  const isConfirmingDelete = confirmDeleteId === m.id;
                   return (
-                    <div key={m.id} className={`flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
+                    <div key={m.id} className={`group flex flex-col ${isOut ? 'items-end' : 'items-start'}`}>
                       <div
                         className={`max-w-[82%] px-3.5 py-2.5 rounded-[var(--radius-sm)] text-sm space-y-2 ${
                           isOut
@@ -616,6 +900,17 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                             : 'bg-[var(--surface-subtle)] text-[var(--text)] border border-[var(--border)]'
                         }`}
                       >
+                        {m.reply_preview && (
+                          <div
+                            className={`px-2.5 py-1.5 rounded border-l-2 text-xs truncate ${
+                              isOut && !isFailed
+                                ? 'border-white/70 bg-black/15 text-white/90'
+                                : 'border-[var(--accent)] bg-[var(--surface)] text-[var(--text-secondary)]'
+                            }`}
+                          >
+                            {m.reply_preview}
+                          </div>
+                        )}
                         {hasMedia && (
                           <ChatMediaBubble
                             filename={m.fayl_yol!}
@@ -627,14 +922,26 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                         )}
                         {showCaption && <div className="whitespace-pre-wrap break-words">{m.matn}</div>}
                       </div>
-                      <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                        {m.edited_at ? <span className="italic">{t('inbox.edited_tag')}</span> : null}
                         <span className="font-mono-num">{fmtDateTime(m.vaqt)}</span>
                         {isOut && (
                           <span
                             title={
                               isFailed
                                 ? t('inbox.msg_failed')
-                                : m.yuborilgan >= 2
+                                : isReadByPeer
+                                ? t('inbox.msg_read')
+                                : isSentToTg
+                                ? t('inbox.msg_sent')
+                                : t('inbox.msg_queued')
+                            }
+                            aria-label={
+                              isFailed
+                                ? t('inbox.msg_failed')
+                                : isReadByPeer
+                                ? t('inbox.msg_read')
+                                : isSentToTg
                                 ? t('inbox.msg_sent')
                                 : t('inbox.msg_queued')
                             }
@@ -642,12 +949,68 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                           >
                             {isFailed ? (
                               <AlertTriangle size={13} className="text-[var(--danger)]" />
-                            ) : m.yuborilgan >= 2 ? (
-                              <CheckCheck size={13} className="text-[var(--accent)]" />
+                            ) : isReadByPeer ? (
+                              <CheckCheck size={14} className="text-[var(--accent)]" />
+                            ) : isSentToTg ? (
+                              <Check size={13} className="text-[var(--text-muted)]" />
                             ) : (
-                              <Check size={13} className="opacity-70" />
+                              <Clock size={12} className="text-[var(--text-muted)] opacity-75" />
                             )}
                           </span>
+                        )}
+                        {!readOnly && (
+                          <div className="inline-flex items-center gap-1 opacity-70 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                            <button
+                              type="button"
+                              onClick={() => beginReply(m)}
+                              title={t('inbox.reply_btn')}
+                              aria-label={`${t('inbox.reply_btn')}: ${m.matn.slice(0, 24)}`}
+                              className="p-1 rounded hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] cursor-pointer"
+                            >
+                              <CornerUpLeft size={12} />
+                            </button>
+                            {isOut && !hasMedia && (
+                              <button
+                                type="button"
+                                onClick={() => beginEdit(m)}
+                                title={t('inbox.edit_btn')}
+                                aria-label={`${t('inbox.edit_btn')}: ${m.matn.slice(0, 24)}`}
+                                className="p-1 rounded hover:bg-[var(--surface-subtle)] hover:text-[var(--text)] cursor-pointer"
+                              >
+                                <Pencil size={12} />
+                              </button>
+                            )}
+                            {isConfirmingDelete ? (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => confirmDeleteMessage(m.id)}
+                                  aria-label={t('common.confirm')}
+                                  className="px-1.5 py-0.5 rounded bg-[var(--danger)] text-white text-[10px] font-semibold cursor-pointer"
+                                >
+                                  {t('inbox.delete_confirm')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  aria-label={t('common.cancel')}
+                                  className="p-1 rounded hover:bg-[var(--surface-subtle)] cursor-pointer"
+                                >
+                                  <X size={11} />
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(m.id)}
+                                title={t('inbox.delete_btn')}
+                                aria-label={`${t('inbox.delete_btn')}: ${m.matn.slice(0, 24)}`}
+                                className="p-1 rounded hover:bg-[var(--danger)]/15 hover:text-[var(--danger)] cursor-pointer"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
                         )}
                         {isOut && (
                           <button
@@ -677,10 +1040,38 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                 </div>
               )}
 
+              {(replyTo || editingMsg) && (
+                <div className="mx-4 mt-1 px-3 py-2 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--surface-subtle)] flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0 flex items-center gap-2">
+                    {editingMsg ? (
+                      <Pencil size={13} className="text-[var(--accent)] shrink-0" />
+                    ) : (
+                      <CornerUpLeft size={13} className="text-[var(--accent)] shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="font-semibold text-[var(--accent)]">
+                        {editingMsg ? t('inbox.editing_label') : t('inbox.replying_label')}
+                      </div>
+                      <div className="text-[var(--text-muted)] truncate">
+                        {editingMsg ? editingMsg.originalText : replyTo?.preview}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={cancelComposerMode}
+                    aria-label={t('common.cancel')}
+                    className="p-1 rounded hover:bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar"
+                accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,.zip,.rar"
                 onChange={handleFileChange}
                 className="hidden"
                 aria-hidden="true"
@@ -712,7 +1103,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                   </div>
                 </div>
               ) : (
-                <form onSubmit={sendReply} className="p-4 border-t border-[var(--border)] flex items-center gap-2">
+                <form onSubmit={submitComposer} className="p-4 border-t border-[var(--border)] flex items-center gap-2">
                   <button
                     type="button"
                     disabled={aiBusy}
@@ -725,7 +1116,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                   </button>
                   <button
                     type="button"
-                    disabled={readOnly || uploading}
+                    disabled={readOnly || uploading || Boolean(editingMsg)}
                     onClick={() => fileInputRef.current?.click()}
                     title={t('inbox.attach_file')}
                     aria-label={t('inbox.attach_file')}
@@ -734,19 +1125,21 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                     {uploading ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
                   </button>
                   <input
+                    ref={composerRef}
                     type="text"
                     value={reply}
                     onChange={(e) => setReply(e.target.value)}
                     placeholder={uploading ? t('inbox.uploading') : t('inbox.reply_placeholder')}
                     className="gt-input flex-1 px-3 py-2 text-sm min-w-0"
                   />
-                  {reply.trim() ? (
+                  {reply.trim() || editingMsg ? (
                     <button
                       type="submit"
-                      disabled={readOnly || uploading}
+                      disabled={readOnly || uploading || !reply.trim()}
                       className="gt-btn-primary inline-flex items-center gap-1.5 px-4 py-2 text-xs shrink-0 cursor-pointer disabled:opacity-50"
                     >
-                      <Send size={14} /> <span className="hidden sm:inline">{t('inbox.send')}</span>
+                      {editingMsg ? <Check size={14} /> : <Send size={14} />}
+                      <span className="hidden sm:inline">{editingMsg ? t('common.save') : t('inbox.send')}</span>
                     </button>
                   ) : (
                     <button

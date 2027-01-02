@@ -90,6 +90,30 @@ export function ChatMediaBubble({
     );
   }
 
+  if (mediaType === 'video') {
+    return (
+      <div className="space-y-1.5">
+        <video
+          controls
+          preload="metadata"
+          playsInline
+          src={blobUrl}
+          className="max-w-[280px] max-h-[280px] rounded-[var(--radius-sm)] bg-black/40"
+        />
+        <a
+          href={blobUrl}
+          download={mediaName || filename}
+          className={`inline-flex items-center gap-1.5 text-[11px] opacity-85 hover:opacity-100 ${
+            isOut ? 'text-white' : 'text-[var(--text-secondary)]'
+          }`}
+        >
+          <Download size={12} />
+          <span className="truncate max-w-[200px]">{mediaName || t('inbox.video_label')}</span>
+        </a>
+      </div>
+    );
+  }
+
   if (mediaType === 'voice') {
     return (
       <div className="flex items-center gap-2 min-w-[210px] max-w-[280px]">

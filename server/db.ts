@@ -245,6 +245,9 @@ export function initDb() {
       birinchi_javob_vaqt TEXT DEFAULT '',
       oqilmagan INTEGER DEFAULT 0,
       tg_phone TEXT DEFAULT '',
+      tg_username TEXT DEFAULT '',
+      tg_peer_phone TEXT DEFAULT '',
+      tg_last_synced_at TEXT DEFAULT '',
       yaratilgan TEXT DEFAULT ''
     );
 
@@ -261,7 +264,29 @@ export function initDb() {
       kanal TEXT DEFAULT 'tg',
       fayl_yol TEXT DEFAULT '',
       media_type TEXT DEFAULT '',
-      media_name TEXT DEFAULT ''
+      media_name TEXT DEFAULT '',
+      tg_msg_id INTEGER,
+      edited_at TEXT DEFAULT '',
+      reply_to_tg_id INTEGER,
+      reply_preview TEXT DEFAULT '',
+      call_duration INTEGER DEFAULT 0,
+      call_video INTEGER DEFAULT 0,
+      call_status TEXT DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS tg_actions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      firma_id INTEGER DEFAULT 0,
+      user_id INTEGER NOT NULL,
+      suhbat_id INTEGER,
+      tashqi_id TEXT DEFAULT '',
+      action TEXT NOT NULL,
+      tg_msg_id INTEGER,
+      xabar_id INTEGER,
+      payload TEXT DEFAULT '',
+      status TEXT DEFAULT 'pending',
+      error TEXT DEFAULT '',
+      created_at TEXT DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS fayllar (
@@ -572,11 +597,21 @@ function runMigrations() {
     `ALTER TABLE users ADD COLUMN rang2 TEXT DEFAULT ''`,
     `ALTER TABLE firmalar ADD COLUMN rang2 TEXT DEFAULT ''`,
     `ALTER TABLE xabarlar ADD COLUMN tg_msg_id INTEGER`,
+    `ALTER TABLE suhbatlar ADD COLUMN tg_username TEXT DEFAULT ''`,
+    `ALTER TABLE suhbatlar ADD COLUMN tg_peer_phone TEXT DEFAULT ''`,
+    `ALTER TABLE suhbatlar ADD COLUMN tg_last_synced_at TEXT DEFAULT ''`,
+    `ALTER TABLE xabarlar ADD COLUMN edited_at TEXT DEFAULT ''`,
+    `ALTER TABLE xabarlar ADD COLUMN reply_to_tg_id INTEGER`,
+    `ALTER TABLE xabarlar ADD COLUMN reply_preview TEXT DEFAULT ''`,
+    `ALTER TABLE xabarlar ADD COLUMN call_duration INTEGER DEFAULT 0`,
+    `ALTER TABLE xabarlar ADD COLUMN call_video INTEGER DEFAULT 0`,
+    `ALTER TABLE xabarlar ADD COLUMN call_status TEXT DEFAULT ''`,
     `CREATE INDEX IF NOT EXISTS idx_pochta_user ON pochta_xatlari(user_id, papka, vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_owner ON suhbatlar(masul_id, kanal, oxirgi_vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_firma_ext ON suhbatlar(firma_id, tashqi_id)`,
     `CREATE INDEX IF NOT EXISTS idx_xabarlar_suhbat_id ON xabarlar(suhbat_id, id)`,
     `CREATE INDEX IF NOT EXISTS idx_xabarlar_tg_msg ON xabarlar(suhbat_id, tg_msg_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_tg_actions_pending ON tg_actions(user_id, status, id)`,
   ];
   for (const sql of safeAlters) {
     try {

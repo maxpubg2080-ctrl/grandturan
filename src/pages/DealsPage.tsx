@@ -44,7 +44,9 @@ interface DealRow {
   foyda: number;
   bosqich: string;
   muddat: string;
+  masul_id?: number;
   masul_nom: string;
+  masul_rol?: string;
   portal_token: string;
 }
 
@@ -96,8 +98,16 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const [allOwnerDeals, setAllOwnerDeals] = useState<DealRow[]>([]);
   const [clients, setClients] = useState<ClientOpt[]>([]);
   const [firms, setFirms] = useState<FirmOpt[]>([]);
-  const [selectedFirmId, setSelectedFirmId] = useState<string>('all');
+  const [selectedFirmId, setSelectedFirmId] = useState<string>(() => (user?.rol === 'ega' ? 'mine' : 'all'));
+  const [ownerDefaultApplied, setOwnerDefaultApplied] = useState<boolean>(() => Boolean(user));
   const [fxRate, setFxRate] = useState<number>(0);
+
+  useEffect(() => {
+    if (!ownerDefaultApplied && user) {
+      setOwnerDefaultApplied(true);
+      if (user.rol === 'ega') setSelectedFirmId('mine');
+    }
+  }, [ownerDefaultApplied, user]);
   const [stage, setStage] = useState('all');
   const [fromDate, setFromDate] = useState(() => defaultMonthStart());
   const [toDate, setToDate] = useState(() => todayLocalIso());
@@ -180,18 +190,23 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
       qs.set('q', query);
       if (fromDate) qs.set('from', fromDate);
       if (toDate) qs.set('to', toDate);
-      if (isOwner && selectedFirmId !== 'all') {
+      if (isOwner) {
         qs.set('firma_id', selectedFirmId);
       }
-      const clientUrl = isOwner && selectedFirmId !== 'all' ? `/api/clients?firma_id=${selectedFirmId}` : '/api/clients';
-      const [d, c, fList] = await Promise.all([
+      const allQs = new URLSearchParams();
+      allQs.set('firma_id', 'all');
+      if (fromDate) allQs.set('from', fromDate);
+      if (toDate) allQs.set('to', toDate);
+      const clientUrl = isOwner ? `/api/clients?firma_id=${selectedFirmId}` : '/api/clients';
+      const [d, c, fList, allDeals] = await Promise.all([
         apiFetch<DealRow[]>(`/api/deals?${qs.toString()}`),
         apiFetch<ClientOpt[]>(clientUrl),
         isOwner ? apiFetch<FirmOpt[]>('/api/firms').catch(() => []) : Promise.resolve([]),
+        isOwner ? apiFetch<DealRow[]>(`/api/deals?${allQs.toString()}`).catch(() => []) : Promise.resolve([]),
       ]);
       setDeals(d);
-      if (isOwner && selectedFirmId === 'all') {
-        setAllOwnerDeals(d);
+      if (isOwner) {
+        setAllOwnerDeals(allDeals);
       }
       setClients(c);
       if (isOwner) setFirms(fList);
@@ -207,41 +222,55 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   }, [load]);
 
   const ownerFirmGroups = useMemo(() => {
-    if (!isOwner) return [] as Array<{ firmId: number; firmName: string; deals: DealRow[]; profitUsd: number; bruttoUsd: number }>;
-    const map = new Map<number, { firmId: number; firmName: string; deals: DealRow[]; profitUsd: number; bruttoUsd: number }>();
+    if (!isOwner) return [] as Array<{ firmId: string; firmName: string; deals: DealRow[]; profitUsd: number; bruttoUsd: number }>;
+    const map = new Map<string, { firmId: string; firmName: string; deals: DealRow[]; profitUsd: number; bruttoUsd: number; sortOrder: number }>();
     for (const d of deals) {
+      const isMine = Number(d.masul_id) === Number(user?.id) || d.masul_rol === 'ega' || Number(d.firma_id || 0) === 0;
+      const key = isMine ? 'mine' : String(Number(d.firma_id || 0));
       const fid = Number(d.firma_id || 0);
-      const existing = map.get(fid) || {
-        firmId: fid,
-        firmName: d.firma_nom || firms.find((f) => f.id === fid)?.nom || `Firma #${fid}`,
+      const existing = map.get(key) || {
+        firmId: key,
+        firmName: isMine
+          ? locale === 'ru'
+            ? 'Мои сделки (Владелец)'
+            : locale === 'en'
+            ? 'My deals (Owner)'
+            : "O'zimniki (Ega)"
+          : d.firma_nom || firms.find((f) => f.id === fid)?.nom || `Firma #${fid}`,
         deals: [],
         profitUsd: 0,
         bruttoUsd: 0,
+        sortOrder: isMine ? -1 : fid,
       };
       existing.deals.push(d);
       if ((d.valyuta || 'USD') === 'USD') {
         existing.profitUsd += Number(d.foyda || 0);
         existing.bruttoUsd += Number(d.summa || 0);
       }
-      map.set(fid, existing);
+      map.set(key, existing);
     }
-    return Array.from(map.values()).sort((a, b) => a.firmId - b.firmId);
-  }, [isOwner, deals, firms]);
+    return Array.from(map.values()).sort((a, b) => a.sortOrder - b.sortOrder);
+  }, [isOwner, deals, firms, user?.id, locale]);
 
   const ownerFirmChipStats = useMemo(() => {
     const map = new Map<number, number>();
-    const source = selectedFirmId === 'all' ? deals : allOwnerDeals;
-    for (const d of source) {
-      const fid = Number(d.firma_id || 0);
-      map.set(fid, (map.get(fid) || 0) + 1);
+    let mineCount = 0;
+    for (const d of allOwnerDeals) {
+      const isMine = Number(d.masul_id) === Number(user?.id) || d.masul_rol === 'ega' || Number(d.firma_id || 0) === 0;
+      if (isMine) {
+        mineCount += 1;
+      } else {
+        const fid = Number(d.firma_id || 0);
+        map.set(fid, (map.get(fid) || 0) + 1);
+      }
     }
-    return map;
-  }, [selectedFirmId, deals, allOwnerDeals]);
+    return { mineCount, byFirm: map, totalCount: allOwnerDeals.length };
+  }, [allOwnerDeals, user?.id]);
 
   const openCreate = () => {
     setEditing(null);
     setForm({
-      firma_id: isOwner ? (selectedFirmId !== 'all' ? selectedFirmId : String(firms[0]?.id || '')) : '',
+      firma_id: isOwner ? (selectedFirmId === 'mine' || selectedFirmId === 'all' ? '0' : selectedFirmId) : '',
       mijoz_id: '',
       mijoz_ism: '',
       mijoz_tel: '',
@@ -298,7 +327,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
     try {
       const payload = {
         ...form,
-        firma_id: isOwner && form.firma_id ? Number(form.firma_id) : undefined,
+        firma_id: isOwner ? (form.firma_id === '' ? 0 : Number(form.firma_id)) : undefined,
         mijoz_id: form.mijoz_id ? Number(form.mijoz_id) : null,
         odam: Math.max(1, Number(form.odam || 1)),
         xarajat: Math.max(0, Number(form.xarajat || 0)),
@@ -433,7 +462,10 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
             aria-label={t('common.search')}
             className="gt-input px-3 py-1.5 text-xs w-44 sm:w-52"
           />
-          <a href={`/api/export/deals.xlsx?til=${locale}`} className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap">
+          <a
+            href={`/api/export/deals.xlsx?til=${locale}${isOwner ? `&firma_id=${encodeURIComponent(selectedFirmId)}` : ''}`}
+            className="gt-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap"
+          >
             <FileSpreadsheet size={14} /> Excel
           </a>
           <button
@@ -447,26 +479,27 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
         </div>
       </div>
 
-      {/* Owner-only Company Isolation Filter Bar */}
-      {isOwner && firms.length > 0 && (
+      {/* Owner-only Company & Personal Isolation Filter Bar */}
+      {isOwner && (
         <div className="gt-card px-4 py-3 flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mr-1">
             <Building2 size={13} />
-            {locale === 'ru' ? 'Компании' : locale === 'en' ? 'Companies' : 'Kompaniyalar'}:
+            {locale === 'ru' ? 'Рабочая область' : locale === 'en' ? 'Workspace' : 'Bo‘limlar'}:
           </span>
           <button
             type="button"
-            onClick={() => setSelectedFirmId('all')}
-            className={`px-3 py-1 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer ${
-              selectedFirmId === 'all'
+            onClick={() => setSelectedFirmId('mine')}
+            className={`px-3 py-1 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              selectedFirmId === 'mine'
                 ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
                 : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
             }`}
           >
-            {locale === 'ru' ? 'Все компании' : locale === 'en' ? 'All companies' : 'Barcha firmalar'}
+            <span>{locale === 'ru' ? 'Мои' : locale === 'en' ? 'Mine' : "O'zimniki"}</span>
+            <span className="font-mono-num text-[10px] opacity-75">({ownerFirmChipStats.mineCount})</span>
           </button>
           {firms.map((f) => {
-            const cnt = ownerFirmChipStats.get(f.id) || 0;
+            const cnt = ownerFirmChipStats.byFirm.get(f.id) || 0;
             const active = selectedFirmId === String(f.id);
             return (
               <button
@@ -484,6 +517,18 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
               </button>
             );
           })}
+          <button
+            type="button"
+            onClick={() => setSelectedFirmId('all')}
+            className={`px-3 py-1 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
+              selectedFirmId === 'all'
+                ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
+                : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
+            }`}
+          >
+            <span>{locale === 'ru' ? 'Все компании' : locale === 'en' ? 'All companies' : 'Barcha firmalar'}</span>
+            <span className="font-mono-num text-[10px] opacity-75">({ownerFirmChipStats.totalCount})</span>
+          </button>
         </div>
       )}
 
@@ -738,8 +783,8 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
         </div>
       ) : (
         <div className="space-y-4">
-          {(isOwner && selectedFirmId === 'all' ? ownerFirmGroups : [{ firmId: 0, firmName: '', deals, profitUsd: 0, bruttoUsd: 0 }]).map((grp) => (
-            <div key={grp.firmId || 'single'} className="gt-card overflow-hidden">
+          {(isOwner && selectedFirmId === 'all' ? ownerFirmGroups : [{ firmId: 'single', firmName: '', deals, profitUsd: 0, bruttoUsd: 0 }]).map((grp) => (
+            <div key={grp.firmId} className="gt-card overflow-hidden">
               {isOwner && selectedFirmId === 'all' && (
                 <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-2">
                   <div className="inline-flex items-center gap-2 text-xs font-bold text-[var(--text)]">
@@ -998,7 +1043,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
       {/* Create / Edit Modal */}
       <Modal open={modalOpen} title={editing ? t('deals.edit') : t('deals.new')} onClose={() => setModalOpen(false)}>
         <form onSubmit={handleSave} className="space-y-3.5">
-          {isOwner && !editing && firms.length > 0 && (
+          {isOwner && !editing && (
             <div>
               <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
                 {locale === 'ru' ? 'Компания' : locale === 'en' ? 'Company' : 'Firma / Kompaniya'}
@@ -1009,6 +1054,9 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                 value={form.firma_id}
                 onChange={(e) => setForm({ ...form, firma_id: e.target.value })}
               >
+                <option value="0">
+                  {locale === 'ru' ? 'Мои сделки (Владелец)' : locale === 'en' ? 'My deals (Owner)' : "O'zimniki (Ega)"}
+                </option>
                 {firms.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.nom}

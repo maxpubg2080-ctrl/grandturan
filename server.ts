@@ -28,7 +28,7 @@ import { buildUserKpiSummary, handleBotCallback, handleBotTextMessage, verifyTel
 import { broadcastToSubscribers, resolveTgBotToken, restartBotPolling, startBotPolling, syncBotMenuAndCommands, tgRouter, tgSendPlain } from './server/tg';
 import { startWatchers } from './server/watch';
 import { analyzeFirmMailFlightChanges } from './server/mail-ai';
-import { canAccessRoute, isChatOwnedByUser, personalChatScope, Role, scopeSql } from './src/shared/scope';
+import { canAccessRoute, isChatOwnedByUser, ownerViewScope, personalChatScope, Role, scopeSql } from './src/shared/scope';
 import { Locale, normalizeLocale } from './src/shared/i18n-core';
 import { rankKpis } from './src/shared/kpi';
 import { isValidHex } from './src/shared/theme';
@@ -1092,12 +1092,28 @@ app.get('/api/dashboard', requireAuth, (req, res) => {
         m: number;
       }
     ).m;
+    const ownDealsCount = (
+      db.prepare(`SELECT COUNT(*) as c FROM savdolar WHERE masul_id = ?`).get(user.id) as { c: number }
+    ).c;
+    const ownProfit = (
+      db.prepare(`SELECT COALESCE(SUM(summa - xarajat),0) as p FROM savdolar WHERE masul_id = ? AND bosqich = 'yopildi'`).get(user.id) as { p: number }
+    ).p;
+    const firmStats = db
+      .prepare(
+        `SELECT f.id, f.nom,
+                (SELECT COUNT(*) FROM savdolar s WHERE s.firma_id = f.id AND COALESCE(s.masul_id, 0) NOT IN (SELECT id FROM users WHERE rol = 'ega')) as deals_count,
+                (SELECT COALESCE(SUM(s.summa - s.xarajat), 0) FROM savdolar s WHERE s.firma_id = f.id AND s.bosqich = 'yopildi' AND COALESCE(s.masul_id, 0) NOT IN (SELECT id FROM users WHERE rol = 'ega')) as profit
+         FROM firmalar f
+         ORDER BY f.id ASC`
+      )
+      .all();
     const recentDeals = db
       .prepare(
-        `SELECT s.*, f.nom as firma_nom, m.ism as mijoz_nom
+        `SELECT s.*, f.nom as firma_nom, m.ism as mijoz_nom, u.rol as masul_rol
          FROM savdolar s
          LEFT JOIN firmalar f ON f.id = s.firma_id
          LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+         LEFT JOIN users u ON u.id = s.masul_id
          ORDER BY s.id DESC LIMIT 5`
       )
       .all();
@@ -1124,7 +1140,8 @@ app.get('/api/dashboard', requireAuth, (req, res) => {
 
     return res.json({
       role: 'ega',
-      kpis: { firmCount, activeSubs, totalDeals, totalProfit, mrr },
+      kpis: { firmCount, activeSubs, totalDeals, totalProfit, mrr, ownDealsCount, ownProfit },
+      firmStats,
       expenseStats: {
         todayCount: te.count,
         todayUsd: te.usd,
@@ -1419,18 +1436,17 @@ app.get('/api/notifications', requireAuth, (req, res) => {
 
 app.get('/api/deals', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
-  const sc = scopeSql('s', user);
+  const sc = ownerViewScope('s', user, req.query.firma_id as string | undefined);
   const stage = String(req.query.stage || '').trim();
   const q = String(req.query.q || '').trim().toLowerCase();
   const fromDate = String(req.query.from || '').trim();
   const toDate = String(req.query.to || '').trim();
-  const reqFirmId = user.rol === 'ega' ? Number(req.query.firma_id || 0) : 0;
 
   let sql = `SELECT s.*, f.nom as firma_nom,
                     COALESCE(NULLIF(m.ism,''), s.mijoz_ism, '') as mijoz_nom,
                     COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
                     COALESCE(NULLIF(s.mijoz_viloyat,''), m.viloyat, '') as mijoz_viloyat,
-                    m.telegram as mijoz_telegram, u.ism as masul_nom,
+                    m.telegram as mijoz_telegram, u.ism as masul_nom, u.rol as masul_rol,
                     COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
              FROM savdolar s
              LEFT JOIN firmalar f ON f.id = s.firma_id
@@ -1438,10 +1454,6 @@ app.get('/api/deals', requireAuth, (req, res) => {
              LEFT JOIN users u ON u.id = s.masul_id
              WHERE ${sc.sql}`;
   const params: Array<string | number> = [...sc.params];
-  if (user.rol === 'ega' && Number.isFinite(reqFirmId) && reqFirmId > 0) {
-    sql += ` AND s.firma_id = ?`;
-    params.push(reqFirmId);
-  }
   if (stage && stage !== 'all') {
     sql += ` AND s.bosqich = ?`;
     params.push(stage);
@@ -1471,16 +1483,19 @@ app.get('/api/deals', requireAuth, (req, res) => {
         String(r.id).includes(q)
     );
   }
-  const enriched = rows.map((r) => ({
-    ...r,
-    firma_nom: String(r.firma_nom || `Firma #${r.firma_id}`),
-    mijoz_ism: String(r.mijoz_ism || r.mijoz_nom || ''),
-    mijoz_tel: String(r.mijoz_tel || ''),
-    mijoz_viloyat: String(r.mijoz_viloyat || ''),
-    mijoz_tg: String(r.mijoz_tg || r.mijoz_telegram || ''),
-    foyda: Number(r.summa || 0) - Number(r.xarajat || 0),
-    qarz: Math.max(0, Number(r.summa || 0) - Number(r.tolangan || 0)),
-  }));
+  const enriched = rows.map((r) => {
+    const isOwnerOwned = String(r.masul_rol || '') === 'ega' || Number(r.firma_id || 0) === 0;
+    return {
+      ...r,
+      firma_nom: isOwnerOwned ? "O'zimniki (Ega)" : String(r.firma_nom || `Firma #${r.firma_id}`),
+      mijoz_ism: String(r.mijoz_ism || r.mijoz_nom || ''),
+      mijoz_tel: String(r.mijoz_tel || ''),
+      mijoz_viloyat: String(r.mijoz_viloyat || ''),
+      mijoz_tg: String(r.mijoz_tg || r.mijoz_telegram || ''),
+      foyda: Number(r.summa || 0) - Number(r.xarajat || 0),
+      qarz: Math.max(0, Number(r.summa || 0) - Number(r.tolangan || 0)),
+    };
+  });
   res.json(enriched);
 });
 
@@ -1537,8 +1552,11 @@ app.get('/api/deals/:id', requireAuth, (req, res) => {
 
 app.post('/api/deals', requireAuth, requireWriteAllowed, (req, res) => {
   const { user, firm } = getReqUser(req);
-  const fid = effectiveFirmId(user, req.body?.firma_id);
-  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  const rawBodyFirm = String(req.body?.firma_id ?? '').trim().toLowerCase();
+  const isOwnerPersonal =
+    user.rol === 'ega' && (rawBodyFirm === '' || rawBodyFirm === '0' || rawBodyFirm === 'mine' || rawBodyFirm === 'self' || req.body?.firma_id === null);
+  const fid = isOwnerPersonal ? 0 : (effectiveFirmId(user, req.body?.firma_id) ?? 0);
+  if (!fid && user.rol !== 'ega') return res.status(400).json({ error: 'NO_FIRM' });
 
   const b = req.body || {};
   const summa = Number(b.summa || 0);
@@ -1548,12 +1566,14 @@ app.post('/api/deals', requireAuth, requireWriteAllowed, (req, res) => {
   }
   const now = nowIso();
   const portalToken = `gt_${randomToken(24)}`;
-  // Strict tenant isolation: verify mijoz_id and masul_id belong to target firm
+  // Strict tenant isolation: verify mijoz_id and masul_id belong to target firm (or owner's personal workspace)
   let validClientId: number | null = null;
   if (b.mijoz_id) {
     const cid = Number(b.mijoz_id);
     const clientRow =
-      user.rol === 'xodim'
+      fid === 0
+        ? (db.prepare('SELECT id FROM mijozlar WHERE id = ? AND masul_id = ?').get(cid, user.id) as { id: number } | undefined)
+        : user.rol === 'xodim'
         ? (db.prepare('SELECT id FROM mijozlar WHERE id = ? AND firma_id = ? AND masul_id = ?').get(cid, fid, user.id) as { id: number } | undefined)
         : (db.prepare('SELECT id FROM mijozlar WHERE id = ? AND firma_id = ?').get(cid, fid) as { id: number } | undefined);
     if (!clientRow) return res.status(403).json({ error: 'FORBIDDEN_CLIENT' });
@@ -1876,22 +1896,16 @@ app.post('/api/deals/:id/portal/send', requireAuth, requireWriteAllowed, (req, r
 
 app.get('/api/clients', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
-  const sc = scopeSql('m', user);
-  const reqFirmId = user.rol === 'ega' ? Number(req.query.firma_id || 0) : 0;
+  const sc = ownerViewScope('m', user, req.query.firma_id as string | undefined);
   const q = String(req.query.q || '').trim().toLowerCase();
-  let sql = `SELECT m.*, f.nom as firma_nom, u.ism as masul_nom,
+  const sql = `SELECT m.*, f.nom as firma_nom, u.ism as masul_nom, u.rol as masul_rol,
                     (SELECT COUNT(*) FROM savdolar s WHERE s.mijoz_id = m.id) as deals_count
              FROM mijozlar m
              LEFT JOIN firmalar f ON f.id = m.firma_id
              LEFT JOIN users u ON u.id = m.masul_id
-             WHERE ${sc.sql}`;
-  const params: Array<string | number> = [...sc.params];
-  if (user.rol === 'ega' && Number.isFinite(reqFirmId) && reqFirmId > 0) {
-    sql += ` AND m.firma_id = ?`;
-    params.push(reqFirmId);
-  }
-  sql += ` ORDER BY m.id DESC`;
-  let rows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+             WHERE ${sc.sql}
+             ORDER BY m.id DESC`;
+  let rows = db.prepare(sql).all(...sc.params) as Array<Record<string, unknown>>;
 
   if (q) {
     rows = rows.filter(
@@ -1904,11 +1918,14 @@ app.get('/api/clients', requireAuth, (req, res) => {
   }
   const todayMd = todayIso().slice(5);
   res.json(
-    rows.map((r) => ({
-      ...r,
-      firma_nom: String(r.firma_nom || `Firma #${r.firma_id}`),
-      isBirthdayToday: Boolean(r.tugilgan_kun && String(r.tugilgan_kun).slice(5) === todayMd),
-    }))
+    rows.map((r) => {
+      const isOwnerOwned = String(r.masul_rol || '') === 'ega' || Number(r.firma_id || 0) === 0;
+      return {
+        ...r,
+        firma_nom: isOwnerOwned ? "O'zimniki (Ega)" : String(r.firma_nom || `Firma #${r.firma_id}`),
+        isBirthdayToday: Boolean(r.tugilgan_kun && String(r.tugilgan_kun).slice(5) === todayMd),
+      };
+    })
   );
 });
 
@@ -2298,19 +2315,180 @@ app.put('/api/tasks/:id/toggle', requireAuth, requireWriteAllowed, (req, res) =>
 });
 
 // ---------------------------------------------------------------------------
-// 7. UNIFIED INBOX + AI (baho / javob / xulosa / tekshir)
+// 7. UNIFIED INBOX + AI (baho / javob / xulosa / tekshir) — 1:1 Telegram sync
 // ---------------------------------------------------------------------------
+
+const CHAT_SSE_CLIENTS = new Map<number, Set<Response>>();
+
+function emitChatUpdate(userId: number, payload?: { chatId?: number; kind?: string }) {
+  const listeners = CHAT_SSE_CLIENTS.get(userId);
+  if (!listeners || listeners.size === 0) return;
+  const msg = `event: update\ndata: ${JSON.stringify({ ts: Date.now(), ...(payload || {}) })}\n\n`;
+  for (const clientRes of listeners) {
+    try {
+      clientRes.write(msg);
+    } catch {
+      listeners.delete(clientRes);
+    }
+  }
+}
+
+function enqueueTgAction(params: {
+  firma_id: number;
+  user_id: number;
+  suhbat_id?: number | null;
+  tashqi_id?: string;
+  action: 'read_ack' | 'edit_msg' | 'delete_msg' | 'sync_dialogs';
+  tg_msg_id?: number | null;
+  xabar_id?: number | null;
+  payload?: string;
+}) {
+  try {
+    // Avoid queueing duplicate pending read_ack / sync_dialogs for the same peer
+    if (params.action === 'sync_dialogs') {
+      const existing = db
+        .prepare(`SELECT id FROM tg_actions WHERE user_id = ? AND action = 'sync_dialogs' AND status IN ('pending','running') LIMIT 1`)
+        .get(params.user_id) as { id: number } | undefined;
+      if (existing) return existing.id;
+    }
+    if (params.action === 'read_ack' && params.suhbat_id) {
+      db.prepare(`UPDATE tg_actions SET status = 'superseded' WHERE user_id = ? AND suhbat_id = ? AND action = 'read_ack' AND status = 'pending'`).run(
+        params.user_id,
+        params.suhbat_id
+      );
+    }
+    const r = db
+      .prepare(
+        `INSERT INTO tg_actions (firma_id, user_id, suhbat_id, tashqi_id, action, tg_msg_id, xabar_id, payload, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`
+      )
+      .run(
+        params.firma_id || 0,
+        params.user_id,
+        params.suhbat_id ?? null,
+        String(params.tashqi_id || ''),
+        params.action,
+        params.tg_msg_id ?? null,
+        params.xabar_id ?? null,
+        String(params.payload || '').slice(0, 2000),
+        nowIso()
+      );
+    return Number(r.lastInsertRowid);
+  } catch (err) {
+    console.error('[tg_actions]', err);
+    return 0;
+  }
+}
+
+function getChatDigest(user: AuthUser): string {
+  const sc = personalChatScope('c', user);
+  const cRow = db
+    .prepare(
+      `SELECT COUNT(*) as cnt, COALESCE(SUM(c.oqilmagan),0) as unread, COALESCE(MAX(c.oxirgi_vaqt),'') as max_t,
+              COALESCE(MAX(c.tg_last_synced_at),'') as max_sync
+       FROM suhbatlar c WHERE ${sc.sql}`
+    )
+    .get(...sc.params) as { cnt: number; unread: number; max_t: string; max_sync: string };
+  const mRow = db
+    .prepare(
+      `SELECT COUNT(*) as mcnt, COALESCE(MAX(x.id),0) as mid, COALESCE(MAX(x.yuborilgan),0) as myub,
+              COALESCE(SUM(CASE WHEN x.yuborilgan = 3 THEN 1 ELSE 0 END),0) as read_cnt,
+              COALESCE(MAX(x.edited_at),'') as max_edit
+       FROM xabarlar x JOIN suhbatlar c ON c.id = x.suhbat_id WHERE ${sc.sql}`
+    )
+    .get(...sc.params) as { mcnt: number; mid: number; myub: number; read_cnt: number; max_edit: string };
+  return `${cRow.cnt}|${cRow.unread}|${cRow.max_t}|${cRow.max_sync}|${mRow.mcnt}|${mRow.mid}|${mRow.myub}|${mRow.read_cnt}|${mRow.max_edit}`;
+}
+
+function recomputeChatLastMessage(suhbatId: number) {
+  const last = db
+    .prepare(`SELECT matn, vaqt FROM xabarlar WHERE suhbat_id = ? ORDER BY vaqt DESC, id DESC LIMIT 1`)
+    .get(suhbatId) as { matn: string; vaqt: string } | undefined;
+  if (last) {
+    db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ? WHERE id = ?`).run(
+      String(last.matn || '').slice(0, 300),
+      String(last.vaqt || nowIso()),
+      suhbatId
+    );
+  } else {
+    db.prepare(`UPDATE suhbatlar SET oxirgi_matn = '' WHERE id = ?`).run(suhbatId);
+  }
+}
+
+app.get('/api/chats/stream', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders?.();
+
+  let listeners = CHAT_SSE_CLIENTS.get(user.id);
+  if (!listeners) {
+    listeners = new Set<Response>();
+    CHAT_SSE_CLIENTS.set(user.id, listeners);
+  }
+  listeners.add(res);
+
+  let lastDigest = '';
+  try {
+    lastDigest = getChatDigest(user);
+  } catch {
+    // ignore
+  }
+  res.write(`event: ready\ndata: ${JSON.stringify({ ok: true, ts: Date.now() })}\n\n`);
+
+  // Watch SQLite changes written externally by bridge.py so Telegram events appear near-instantly
+  const watchTimer = setInterval(() => {
+    try {
+      const next = getChatDigest(user);
+      if (next !== lastDigest) {
+        lastDigest = next;
+        res.write(`event: update\ndata: ${JSON.stringify({ ts: Date.now(), kind: 'db' })}\n\n`);
+      } else {
+        res.write(`: ping\n\n`);
+      }
+    } catch {
+      // ignore transient sqlite busy
+    }
+  }, 1500);
+
+  req.on('close', () => {
+    clearInterval(watchTimer);
+    listeners?.delete(res);
+    if (listeners && listeners.size === 0) {
+      CHAT_SSE_CLIENTS.delete(user.id);
+    }
+  });
+});
+
+app.post('/api/chats/sync', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const actionId = enqueueTgAction({
+    firma_id: Number(user.firma_id || 0),
+    user_id: user.id,
+    action: 'sync_dialogs',
+  });
+  emitChatUpdate(user.id, { kind: 'sync' });
+  res.json({ ok: true, actionId });
+});
 
 app.get('/api/chats', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
   const sc = personalChatScope('c', user);
   const channel = String(req.query.kanal || 'all');
+  const q = String(req.query.q || '').trim();
   const limit = Math.min(200, Math.max(20, Number(req.query.limit) || 120));
   let sql = `SELECT c.*, u.ism as masul_nom FROM suhbatlar c LEFT JOIN users u ON u.id = c.masul_id WHERE ${sc.sql} AND COALESCE(c.tashqi_id,'') NOT IN ('777000','42777')`;
   const params: Array<string | number> = [...sc.params];
   if (channel !== 'all' && ['tg', 'ig', 'wa'].includes(channel)) {
     sql += ` AND c.kanal = ?`;
     params.push(channel);
+  }
+  if (q) {
+    const like = `%${q}%`;
+    sql += ` AND (c.ism LIKE ? OR c.oxirgi_matn LIKE ? OR COALESCE(c.tg_username,'') LIKE ? OR COALESCE(c.tg_peer_phone,'') LIKE ?)`;
+    params.push(like, like, like, like);
   }
   sql += ` ORDER BY c.oxirgi_vaqt DESC, c.id DESC LIMIT ?`;
   params.push(limit);
@@ -2379,7 +2557,11 @@ app.get('/api/chats/media/:filename', requireAuth, (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cache-Control', 'private, max-age=3600');
   const ext = path.extname(filename).toLowerCase();
-  if (row.media_type === 'file' && row.media_name && !['.jpg', '.jpeg', '.png', '.webp', '.gif', '.ogg', '.opus', '.mp3', '.m4a', '.wav', '.webm', '.pdf'].includes(ext)) {
+  if (
+    row.media_type === 'file' &&
+    row.media_name &&
+    !['.jpg', '.jpeg', '.png', '.webp', '.gif', '.ogg', '.opus', '.mp3', '.m4a', '.wav', '.webm', '.mp4', '.mov', '.m4v', '.pdf'].includes(ext)
+  ) {
     const safeName = String(row.media_name).replace(/[\r\n"]/g, '_');
     res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
   }
@@ -2407,8 +2589,22 @@ app.get('/api/chats/:id/messages', requireAuth, (req, res) => {
   }
   if (Number(chat.oqilmagan || 0) > 0) {
     db.prepare(`UPDATE suhbatlar SET oqilmagan = 0 WHERE id = ? AND masul_id = ?`).run(id, user.id);
+    if (String(chat.kanal || '') === 'tg' && /^\d+$/.test(String(chat.tashqi_id || '').trim())) {
+      const maxRow = db
+        .prepare(`SELECT COALESCE(MAX(tg_msg_id), 0) as max_id FROM xabarlar WHERE suhbat_id = ? AND kim = 'mijoz'`)
+        .get(id) as { max_id: number };
+      enqueueTgAction({
+        firma_id: Number(chat.firma_id || 0),
+        user_id: user.id,
+        suhbat_id: id,
+        tashqi_id: String(chat.tashqi_id),
+        action: 'read_ack',
+        tg_msg_id: Number(maxRow?.max_id || 0) || null,
+      });
+    }
+    emitChatUpdate(user.id, { chatId: id, kind: 'read' });
   }
-  const messages = db.prepare(`SELECT * FROM xabarlar WHERE suhbat_id = ? ORDER BY id ASC`).all(id);
+  const messages = db.prepare(`SELECT * FROM xabarlar WHERE suhbat_id = ? ORDER BY vaqt ASC, id ASC`).all(id);
   res.json({ chat: { ...chat, oqilmagan: 0 }, messages });
 });
 
@@ -2434,19 +2630,121 @@ app.post('/api/chats/:id/reply', requireAuth, requireWriteAllowed, (req, res) =>
   const text = String(req.body?.matn || '').trim();
   if (!text) return res.status(400).json({ error: 'EMPTY_MESSAGE' });
 
+  const rawReplyTgId = Number(req.body?.reply_to_tg_id || 0);
+  const replyToTgId = Number.isInteger(rawReplyTgId) && rawReplyTgId > 0 ? rawReplyTgId : null;
+  let replyPreview = String(req.body?.reply_preview || '').trim().slice(0, 120);
+  if (replyToTgId && !replyPreview) {
+    const refMsg = db
+      .prepare(`SELECT matn FROM xabarlar WHERE suhbat_id = ? AND tg_msg_id = ? LIMIT 1`)
+      .get(id, replyToTgId) as { matn: string } | undefined;
+    if (refMsg) replyPreview = String(refMsg.matn || '').trim().slice(0, 120);
+  }
+
   const now = nowIso();
   const r = db
-    .prepare(`INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal) VALUES (?, ?, 'xodim', ?, 0, ?, ?)`)
-    .run(Number(chat.firma_id), id, text, now, String(chat.kanal || 'tg'));
+    .prepare(
+      `INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal, reply_to_tg_id, reply_preview)
+       VALUES (?, ?, 'xodim', ?, 0, ?, ?, ?, ?)`
+    )
+    .run(Number(chat.firma_id), id, text, now, String(chat.kanal || 'tg'), replyToTgId, replyPreview);
   const firstReply = chat.birinchi_javob_vaqt ? String(chat.birinchi_javob_vaqt) : now;
   db.prepare(`UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, birinchi_javob_vaqt = ?, oqilmagan = 0 WHERE id = ? AND masul_id = ?`).run(
-    text.slice(0, 120),
+    text.slice(0, 300),
     now,
     firstReply,
     id,
     user.id
   );
+  emitChatUpdate(user.id, { chatId: id, kind: 'reply' });
   res.status(201).json({ id: Number(r.lastInsertRowid) });
+});
+
+app.patch('/api/chats/:id/messages/:msgId', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const msgId = Number(req.params.msgId);
+  const sc = personalChatScope('', user);
+  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (
+    !chat ||
+    !isChatOwnedByUser(
+      {
+        firma_id: chat.firma_id as number | null,
+        masul_id: chat.masul_id as number | null,
+        kanal: chat.kanal as string | null,
+        tg_phone: chat.tg_phone as string | null,
+      },
+      user
+    )
+  ) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+  const msg = db.prepare(`SELECT * FROM xabarlar WHERE id = ? AND suhbat_id = ?`).get(msgId, id) as Record<string, unknown> | undefined;
+  if (!msg) return res.status(404).json({ error: 'NOT_FOUND' });
+  if (msg.kim !== 'xodim') return res.status(403).json({ error: 'FORBIDDEN' });
+  if (msg.media_type === 'call') return res.status(400).json({ error: 'CANNOT_EDIT_CALL' });
+
+  const newText = String(req.body?.matn || '').trim().slice(0, 2000);
+  if (!newText) return res.status(400).json({ error: 'EMPTY_MESSAGE' });
+  const editAt = nowIso();
+  db.prepare(`UPDATE xabarlar SET matn = ?, edited_at = ? WHERE id = ? AND suhbat_id = ?`).run(newText, editAt, msgId, id);
+  recomputeChatLastMessage(id);
+
+  if (String(chat.kanal || '') === 'tg' && Number(msg.tg_msg_id || 0) > 0 && /^\d+$/.test(String(chat.tashqi_id || '').trim())) {
+    enqueueTgAction({
+      firma_id: Number(chat.firma_id || 0),
+      user_id: user.id,
+      suhbat_id: id,
+      tashqi_id: String(chat.tashqi_id),
+      action: 'edit_msg',
+      tg_msg_id: Number(msg.tg_msg_id),
+      xabar_id: msgId,
+      payload: newText,
+    });
+  }
+  emitChatUpdate(user.id, { chatId: id, kind: 'edit' });
+  res.json({ ok: true, edited_at: editAt, matn: newText });
+});
+
+app.delete('/api/chats/:id/messages/:msgId', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const msgId = Number(req.params.msgId);
+  const sc = personalChatScope('', user);
+  const chat = db.prepare(`SELECT * FROM suhbatlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as Record<string, unknown> | undefined;
+  if (
+    !chat ||
+    !isChatOwnedByUser(
+      {
+        firma_id: chat.firma_id as number | null,
+        masul_id: chat.masul_id as number | null,
+        kanal: chat.kanal as string | null,
+        tg_phone: chat.tg_phone as string | null,
+      },
+      user
+    )
+  ) {
+    return res.status(404).json({ error: 'NOT_FOUND' });
+  }
+  const msg = db.prepare(`SELECT * FROM xabarlar WHERE id = ? AND suhbat_id = ?`).get(msgId, id) as Record<string, unknown> | undefined;
+  if (!msg) return res.status(404).json({ error: 'NOT_FOUND' });
+
+  db.prepare(`DELETE FROM xabarlar WHERE id = ? AND suhbat_id = ?`).run(msgId, id);
+  recomputeChatLastMessage(id);
+
+  if (String(chat.kanal || '') === 'tg' && Number(msg.tg_msg_id || 0) > 0 && /^\d+$/.test(String(chat.tashqi_id || '').trim())) {
+    enqueueTgAction({
+      firma_id: Number(chat.firma_id || 0),
+      user_id: user.id,
+      suhbat_id: id,
+      tashqi_id: String(chat.tashqi_id),
+      action: 'delete_msg',
+      tg_msg_id: Number(msg.tg_msg_id),
+      xabar_id: msgId,
+    });
+  }
+  emitChatUpdate(user.id, { chatId: id, kind: 'delete' });
+  res.json({ ok: true });
 });
 
 app.post('/api/chats/:id/media', requireAuth, requireWriteAllowed, chatUpload.single('file'), (req, res) => {
@@ -2488,11 +2786,14 @@ app.post('/api/chats/:id/media', requireAuth, requireWriteAllowed, chatUpload.si
   const caption = String(req.body?.matn || '').trim().slice(0, 2000);
   const mediaName = String(file.originalname || storedName).replace(/[\r\n\\\/]/g, '_').slice(0, 120);
   const textToStore = chatMediaPreview(classified.mediaType, caption, mediaName);
+  const rawReplyTgId = Number(req.body?.reply_to_tg_id || 0);
+  const replyToTgId = Number.isInteger(rawReplyTgId) && rawReplyTgId > 0 ? rawReplyTgId : null;
+  const replyPreview = String(req.body?.reply_preview || '').trim().slice(0, 120);
   const now = nowIso();
   const r = db
     .prepare(
-      `INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal, fayl_yol, media_type, media_name)
-       VALUES (?, ?, 'xodim', ?, 0, ?, ?, ?, ?, ?)`
+      `INSERT INTO xabarlar (firma_id, suhbat_id, kim, matn, yuborilgan, vaqt, kanal, fayl_yol, media_type, media_name, reply_to_tg_id, reply_preview)
+       VALUES (?, ?, 'xodim', ?, 0, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       Number(chat.firma_id),
@@ -2502,13 +2803,16 @@ app.post('/api/chats/:id/media', requireAuth, requireWriteAllowed, chatUpload.si
       String(chat.kanal || 'tg'),
       storedName,
       classified.mediaType,
-      mediaName
+      mediaName,
+      replyToTgId,
+      replyPreview
     );
   const firstReply = chat.birinchi_javob_vaqt ? String(chat.birinchi_javob_vaqt) : now;
   db.prepare(
     `UPDATE suhbatlar SET oxirgi_matn = ?, oxirgi_vaqt = ?, birinchi_javob_vaqt = ?, oqilmagan = 0 WHERE id = ? AND masul_id = ?`
-  ).run(textToStore.slice(0, 120), now, firstReply, id, user.id);
+  ).run(textToStore.slice(0, 300), now, firstReply, id, user.id);
 
+  emitChatUpdate(user.id, { chatId: id, kind: 'media' });
   res.status(201).json({
     id: Number(r.lastInsertRowid),
     fayl_yol: storedName,
@@ -2932,30 +3236,21 @@ app.get('/api/kpi', requireAuth, (req, res) => {
 app.get('/api/reports', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
   if (user.rol === 'xodim') return res.status(403).json({ error: 'FORBIDDEN' });
-  const fid = effectiveFirmId(user, req.query.firma_id);
+  const sc = ownerViewScope('s', user, req.query.firma_id as string | undefined);
   const period = String(req.query.period || 'month');
   let start = `${todayIso().slice(0, 7)}-01`;
   if (period === 'today') start = todayIso();
   else if (period === 'last7') start = addDaysIso(-7);
   else if (period === 'all') start = '2000-01-01';
 
-  const deals = (fid
-    ? db
-        .prepare(
-          `SELECT s.*, u.ism as masul_nom,
-                  COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
-           FROM savdolar s LEFT JOIN users u ON u.id = s.masul_id
-           WHERE s.firma_id = ? AND substr(s.yaratilgan, 1, 10) >= ?`
-        )
-        .all(fid, start)
-    : db
-        .prepare(
-          `SELECT s.*, u.ism as masul_nom,
-                  COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
-           FROM savdolar s LEFT JOIN users u ON u.id = s.masul_id
-           WHERE substr(s.yaratilgan, 1, 10) >= ?`
-        )
-        .all(start)) as Array<Record<string, unknown>>;
+  const deals = db
+    .prepare(
+      `SELECT s.*, u.ism as masul_nom,
+              COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
+       FROM savdolar s LEFT JOIN users u ON u.id = s.masul_id
+       WHERE ${sc.sql} AND substr(s.yaratilgan, 1, 10) >= ?`
+    )
+    .all(...sc.params, start) as Array<Record<string, unknown>>;
 
   const revenue = deals.reduce((s, d) => s + Number(d.summa || 0), 0);
   const cost = deals.reduce((s, d) => s + Number(d.xarajat || 0), 0);
@@ -3899,7 +4194,7 @@ app.get('/api/export/deals.xlsx', requireAuth, async (req, res) => {
   const { user, firm } = getReqUser(req);
   const loc = getExcelLocale(req, user);
   const L = EXCEL_LABELS[loc];
-  const sc = scopeSql('s', user);
+  const sc = ownerViewScope('s', user, req.query.firma_id as string | undefined);
   const rows = db
     .prepare(
       `SELECT s.id, s.muddat, m.ism as mijoz, s.tur, s.yonalish, s.odam, s.xarajat, s.summa, s.valyuta,
@@ -3912,7 +4207,7 @@ app.get('/api/export/deals.xlsx', requireAuth, async (req, res) => {
     )
     .all(...sc.params) as Array<Record<string, unknown>>;
 
-  const expSc = scopeSql('r', user);
+  const expSc = ownerViewScope('r', user, req.query.firma_id as string | undefined);
   const expRows = db
     .prepare(`SELECT r.valyuta, COALESCE(SUM(r.summa), 0) as total FROM rasxodlar r WHERE ${expSc.sql} GROUP BY r.valyuta`)
     .all(...expSc.params) as Array<{ valyuta: string; total: number }>;

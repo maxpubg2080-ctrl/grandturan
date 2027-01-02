@@ -49,14 +49,19 @@ export async function syncBotMenuAndCommands(tokenOverride?: string): Promise<{ 
     }),
     tgApi(token, 'setMyCommands', {
       commands: [
-        { command: 'start', description: 'Boshlash / Obuna' },
-        { command: 'hisobot', description: 'Bugungi hisobot va varonka' },
+        { command: 'menu', description: 'Tezkor tugmalar menyusi' },
+        { command: 'bugun', description: 'Bugungi savdo, foyda, qarz va vazifalar' },
         { command: 'savdo', description: "Oxirgi 5 ta savdo ro'yxati" },
         { command: 'varonka', description: 'Varonka bosqichlari statistikasi' },
-        { command: 'tahlil', description: 'Gmail Viza/Tur/Bilet tahlili' },
-        { command: 'tasdiq', description: 'Kunlik savdolarni tasdiqlash' },
+        { command: 'qarzlar', description: "To'lanmagan qarzlar ro'yxati" },
+        { command: 'qidir', description: "Savdo va mijoz qidirish" },
+        { command: 'vazifa', description: "Yangi vazifa qo'shish" },
+        { command: 'vazifalar', description: "Ochiq vazifalar ro'yxati" },
+        { command: 'hisobot', description: 'Bugungi hisobot va varonka' },
         { command: 'reyting', description: 'KPI va reyting' },
         { command: 'rasxod', description: 'Rasxod kiritish (#rasxod)' },
+        { command: 'tasdiq', description: 'Kunlik savdolarni tasdiqlash' },
+        { command: 'tahlil', description: 'Gmail Viza/Tur/Bilet tahlili' },
         { command: 'stop', description: "Obuna yoki AI ni to'xtatish" },
       ],
     }),
@@ -219,6 +224,25 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
       await tgSend(token, chatId, outMsg);
       return;
     }
+    if (cbData.startsWith('cmd:')) {
+      const cmdKey = cbData.slice(4).trim().toLowerCase();
+      const allowedCmds = new Set(['bugun', 'varonka', 'savdo', 'qarzlar', 'vazifalar', 'reyting', 'hisobot', 'menu']);
+      await tgApi(token, 'answerCallbackQuery', { callback_query_id: cb.id });
+      if (!allowedCmds.has(cmdKey)) return;
+      const scopeFirmId = u.firma_id ?? firmaId;
+      const res = await handleBotTextMessage({
+        firmaId: scopeFirmId,
+        userId: u.id,
+        userName: u.ism,
+        userRole: u.rol as any,
+        locale: (u.til || 'uz') as any,
+        text: `/${cmdKey}`,
+        ip: 'telegram',
+      });
+      const extra = res.inlineButtons ? { reply_markup: { inline_keyboard: res.inlineButtons } } : {};
+      await tgSend(token, chatId, String(res.reply || '✅'), extra);
+      return;
+    }
     const parts = cbData.split(':');
     const res = handleBotCallback({
       firmaId: u.firma_id ?? firmaId,
@@ -285,7 +309,7 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
     await tgSend(
       token,
       chatId,
-      `✅ <b>${target.ism}</b> xavfsiz ulandi!\n\n/tahlil — Gmail Viza / Tur / Bilet tahlili (Gmail ulangan bo‘lsa)\n/hisobot — bugungi hisobot\n/stop — AI to‘xtatish`
+      `✅ <b>${target.ism}</b> xavfsiz ulandi!\n\n/menu — tezkor tugmalar menyusi\n/bugun — bugungi savdo, foyda, qarz va vazifalar\n/qidir — savdo va mijoz qidirish\n/vazifa — yangi vazifa qo‘shish\n/tahlil — Gmail Viza / Tur / Bilet tahlili\n/stop — AI to‘xtatish`
     );
     return;
   }
@@ -298,7 +322,7 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
       await tgSendPlain(token, chatId, "Obuna to'xtatildi. Qayta obuna bo'lish uchun /start yuboring.");
       return;
     }
-    if (/^\/(hisobot|total|tasdiq|reyting|rasxod|savdo|varonka|tahlil|ai|kim|xa|ha|yes|yoq|yo'q|no|ochir|bekor)\b/i.test(text)) {
+    if (/^\/(menu|bugun|qidir|qarzlar|vazifa|vazifalar|hisobot|total|tasdiq|reyting|rasxod|savdo|varonka|tahlil|ai|kim|xa|ha|yes|yoq|yo'q|no|ochir|bekor)\b/i.test(text)) {
       await tgSend(
         token,
         chatId,
@@ -450,6 +474,12 @@ export async function tgHandleUpdate(firmaId: number, update: Record<string, any
             { text: '✅ Tasdiq', callback_data: `ok:${card.dealId}` },
             { text: "🗑 O'chirish", callback_data: `del:${card.dealId}` },
           ]],
+        },
+      });
+    } else if (res.inlineButtons?.length) {
+      await tgSend(token, chatId, reply, {
+        reply_markup: {
+          inline_keyboard: res.inlineButtons,
         },
       });
     } else {

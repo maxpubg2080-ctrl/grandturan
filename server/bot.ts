@@ -5,6 +5,11 @@ import { fmtMoney, Locale } from '../src/shared/i18n-core';
 import { computeKpiMetrics, rankKpis } from '../src/shared/kpi';
 import { runAiTask } from './ai';
 
+export interface BotInlineButton {
+  text: string;
+  callback_data: string;
+}
+
 export interface BotActionResponse {
   reply: string;
   dealId?: number;
@@ -15,8 +20,48 @@ export interface BotActionResponse {
     canUndo: boolean;
     createdAt: string;
   };
+  inlineButtons?: BotInlineButton[][];
   routedToInbox?: boolean;
   usedAi?: boolean;
+}
+
+export const QUICK_MENU_BUTTONS: BotInlineButton[][] = [
+  [
+    { text: '📊 Bugun', callback_data: 'cmd:bugun' },
+    { text: '🧭 Varonka', callback_data: 'cmd:varonka' },
+  ],
+  [
+    { text: '🧾 Savdolar', callback_data: 'cmd:savdo' },
+    { text: '💸 Qarzlar', callback_data: 'cmd:qarzlar' },
+  ],
+  [
+    { text: '📋 Vazifalar', callback_data: 'cmd:vazifalar' },
+    { text: '🏆 Reyting', callback_data: 'cmd:reyting' },
+  ],
+];
+
+function botDealScope(
+  userRole: string,
+  firmaId: number,
+  userId: number,
+  alias: string = '',
+  scopeArg: 'own' | 'all' = 'own'
+): { sql: string; params: Array<string | number> } {
+  const p = alias ? `${alias}.` : '';
+  if (userRole === 'ega') {
+    if (scopeArg === 'all') return { sql: '1=1', params: [] };
+    return { sql: `${p}masul_id = ?`, params: [userId] };
+  }
+  if (userRole === 'boshliq') {
+    return {
+      sql: `${p}firma_id = ? AND COALESCE(${p}masul_id, 0) NOT IN (SELECT id FROM users WHERE rol = 'ega')`,
+      params: [firmaId],
+    };
+  }
+  return {
+    sql: `${p}firma_id = ? AND ${p}masul_id = ?`,
+    params: [firmaId, userId],
+  };
 }
 
 function getPendingEdit(firmaId: number, userId: number): number | null {
@@ -112,8 +157,8 @@ export function saveOrUpdateDealFromNote(params: {
 
   if (editDealId) {
     const existing = db
-      .prepare(`SELECT * FROM savdolar WHERE id = ? AND firma_id = ?`)
-      .get(editDealId, firmaId) as Record<string, unknown> | undefined;
+      .prepare(`SELECT * FROM savdolar WHERE id = ? AND firma_id = ? AND masul_id = ?`)
+      .get(editDealId, firmaId, userId) as Record<string, unknown> | undefined;
     setPendingEdit(firmaId, userId, null);
 
     if (existing) {
@@ -166,7 +211,7 @@ export function saveOrUpdateDealFromNote(params: {
       });
 
       const todayCount = (
-        db.prepare(`SELECT COUNT(*) as c FROM savdolar WHERE firma_id = ? AND yaratilgan LIKE ?`).get(firmaId, `${today}%`) as { c: number }
+        db.prepare(`SELECT COUNT(*) as c FROM savdolar WHERE masul_id = ? AND yaratilgan LIKE ?`).get(userId, `${today}%`) as { c: number }
       ).c;
 
       const reply = formatDealCard(locale, {
@@ -249,7 +294,7 @@ export function saveOrUpdateDealFromNote(params: {
   });
 
   const todayCount = (
-    db.prepare(`SELECT COUNT(*) as c FROM savdolar WHERE firma_id = ? AND yaratilgan LIKE ?`).get(firmaId, `${today}%`) as { c: number }
+    db.prepare(`SELECT COUNT(*) as c FROM savdolar WHERE masul_id = ? AND yaratilgan LIKE ?`).get(userId, `${today}%`) as { c: number }
   ).c;
 
   const reply = formatDealCard(locale, {
@@ -294,17 +339,19 @@ export function handleBotCallback(params: {
   ip?: string;
 }): BotActionResponse {
   const { firmaId, userId, userRole, locale, dealId, action, ip } = params;
-  const deal = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND firma_id = ?`).get(dealId, firmaId) as
+  const sc = botDealScope(userRole, firmaId, userId, '', userRole === 'ega' ? 'all' : 'own');
+  const deal = db.prepare(`SELECT * FROM savdolar WHERE id = ? AND ${sc.sql}`).get(dealId, ...sc.params) as
     | Record<string, unknown>
     | undefined;
 
   if (!deal) {
     return { reply: locale === 'ru' ? 'Сделка не найдена.' : locale === 'en' ? 'Deal not found.' : 'Savdo topilmadi.' };
   }
+  const targetFirmId = Number(deal.firma_id ?? firmaId);
 
   if (action === 'ok') {
-    db.prepare(`UPDATE savdolar SET tasdiq = 1 WHERE id = ? AND firma_id = ?`).run(dealId, firmaId);
-    logAudit({ firma_id: firmaId, kim_id: userId, amal: 'update', jadval: 'savdolar', jadval_id: dealId, eski: { tasdiq: 0 }, yangi: { tasdiq: 1 }, ip });
+    db.prepare(`UPDATE savdolar SET tasdiq = 1 WHERE id = ?`).run(dealId);
+    logAudit({ firma_id: targetFirmId, kim_id: userId, amal: 'update', jadval: 'savdolar', jadval_id: dealId, eski: { tasdiq: 0 }, yangi: { tasdiq: 1 }, ip });
     return {
       reply: locale === 'ru' ? `✅ #${dealId} подтверждено.` : locale === 'en' ? `✅ #${dealId} confirmed.` : `✅ #${dealId} tasdiqlandi.`,
       dealId,
@@ -325,10 +372,10 @@ export function handleBotCallback(params: {
     };
   }
 
-  // Delete (10-minute window unless boss)
+  // Delete (10-minute window unless boss or owner)
   const createdMs = new Date(String(deal.yaratilgan).replace(' ', 'T') + 'Z').getTime();
   const ageMin = (Date.now() - createdMs) / 60000;
-  if (userRole !== 'boshliq' && ageMin > 10) {
+  if (userRole !== 'boshliq' && userRole !== 'ega' && ageMin > 10) {
     return {
       reply:
         locale === 'ru'
@@ -341,11 +388,11 @@ export function handleBotCallback(params: {
     };
   }
 
-  db.prepare(`DELETE FROM tolovlar WHERE savdo_id = ? AND firma_id = ?`).run(dealId, firmaId);
-  db.prepare(`DELETE FROM kassa WHERE savdo_id = ? AND firma_id = ?`).run(dealId, firmaId);
-  db.prepare(`DELETE FROM eslatmalar WHERE savdo_id = ? AND firma_id = ? AND holat = 'kutilmoqda'`).run(dealId, firmaId);
-  db.prepare(`DELETE FROM savdolar WHERE id = ? AND firma_id = ?`).run(dealId, firmaId);
-  logAudit({ firma_id: firmaId, kim_id: userId, amal: 'undo', jadval: 'savdolar', jadval_id: dealId, eski: deal, ip });
+  db.prepare(`DELETE FROM tolovlar WHERE savdo_id = ?`).run(dealId);
+  db.prepare(`DELETE FROM kassa WHERE savdo_id = ?`).run(dealId);
+  db.prepare(`DELETE FROM eslatmalar WHERE savdo_id = ? AND holat = 'kutilmoqda'`).run(dealId);
+  db.prepare(`DELETE FROM savdolar WHERE id = ?`).run(dealId);
+  logAudit({ firma_id: targetFirmId, kim_id: userId, amal: 'undo', jadval: 'savdolar', jadval_id: dealId, eski: deal, ip });
 
   return {
     reply: locale === 'ru' ? `🗑 #${dealId} удалено.` : locale === 'en' ? `🗑 #${dealId} deleted.` : `🗑 #${dealId} o'chirildi.`,
@@ -500,39 +547,206 @@ export async function handleBotTextMessage(params: {
     return { reply: locale === 'ru' ? 'Редактирование отменено.' : locale === 'en' ? 'Edit cancelled.' : 'Tahrirlash bekor qilindi.' };
   }
 
-  if (trimmed.startsWith('/start')) {
+  if (trimmed.startsWith('/start') || trimmed.startsWith('/menu')) {
     return {
       reply:
         locale === 'ru'
-          ? `GrandTuran CRM бот готов, ${userName}.\n\nПримеры ввода сделки:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nРасход: #rasxod 414000 комментарий\nКоманды: /hisobot · /savdo · /varonka · /tahlil · /tasdiq · /reyting`
+          ? `GrandTuran CRM бот готов, ${userName}.\n\nПримеры ввода сделки:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nРасход: #rasxod 414000 комментарий\nЗадача: /vazifa позвонить клиенту\nПоиск: /qidir Ali\n\nБыстрые кнопки ниже 👇`
           : locale === 'en'
-          ? `GrandTuran CRM bot ready, ${userName}.\n\nDeal examples:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nExpense: #rasxod 414000 note\nCommands: /hisobot · /savdo · /varonka · /tahlil · /tasdiq · /reyting`
-          : `GrandTuran CRM bot tayyor, ${userName}.\n\nSavdo yozish usullari:\n1) Qisqa: TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) Foyda bilan:\n13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) Brutto/Netto:\n1ta saudia visa\nbrutto 115$\nnetto 108$\n@Biletchi_Amaki\n+998507000500\n\nRasxod: #rasxod 414000 izoh\nBuyruqlar: /hisobot · /savdo · /varonka · /tahlil · /tasdiq · /reyting`,
+          ? `GrandTuran CRM bot ready, ${userName}.\n\nDeal examples:\n1) TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) 13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) 1ta saudia visa\nbrutto 115$\nnetto 108$\n@username\n+998507000500\n\nExpense: #rasxod 414000 note\nTask: /vazifa call client\nSearch: /qidir Ali\n\nQuick buttons below 👇`
+          : `GrandTuran CRM bot tayyor, ${userName}.\n\nSavdo yozish usullari:\n1) Qisqa: TAS-DXB 26.10 2 300 320 Ali 998901234567\n2) Foyda bilan:\n13.10\n3ta medical india visa\n100$ dan sotildi\nfoyda:38,60$\n@username\n3) Brutto/Netto:\n1ta saudia visa\nbrutto 115$\nnetto 108$\n@Biletchi_Amaki\n+998507000500\n\nRasxod: #rasxod 414000 izoh\nVazifa: /vazifa Mijozga qo'ng'iroq qilish\nQidirish: /qidir Ali\n\nTezkor tugmalar pastda 👇`,
+      inlineButtons: QUICK_MENU_BUTTONS,
     };
   }
 
   if (trimmed.startsWith('/kim')) {
-    return { reply: `${userName} · ${userRole} · firma #${firmaId}` };
+    return { reply: `${userName} · ${userRole} · ${userRole === 'ega' ? "O'zimniki (Ega)" : `firma #${firmaId}`}` };
   }
 
   if (trimmed.startsWith('/reyting')) {
     return { reply: buildUserKpiSummary(firmaId, userId, locale) };
   }
 
+  if (trimmed.startsWith('/bugun')) {
+    const scopeArg: 'own' | 'all' = userRole === 'ega' && /\ball\b/i.test(trimmed) ? 'all' : 'own';
+    const dSc = botDealScope(userRole, firmaId, userId, 's', scopeArg);
+    const dealRow = db
+      .prepare(
+        `SELECT COUNT(*) as cnt,
+                COALESCE(SUM(s.summa), 0) as brutto,
+                COALESCE(SUM(s.summa - s.xarajat), 0) as profit
+         FROM savdolar s WHERE ${dSc.sql} AND substr(s.yaratilgan, 1, 10) = ?`
+      )
+      .get(...dSc.params, today) as { cnt: number; brutto: number; profit: number };
+    const debtRows = db
+      .prepare(
+        `SELECT s.summa, COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid
+         FROM savdolar s WHERE ${dSc.sql}`
+      )
+      .all(...dSc.params) as Array<{ summa: number; paid: number }>;
+    const debtCount = debtRows.filter((r) => Number(r.summa || 0) - Number(r.paid || 0) > 0).length;
+    const debtSum = debtRows.reduce((acc, r) => acc + Math.max(0, Number(r.summa || 0) - Number(r.paid || 0)), 0);
+
+    const eSc = botDealScope(userRole, firmaId, userId, '', scopeArg);
+    const expRows = db
+      .prepare(`SELECT valyuta, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM rasxodlar WHERE ${eSc.sql} AND sana = ? GROUP BY valyuta`)
+      .all(...eSc.params, today) as Array<{ valyuta: string; cnt: number; total: number }>;
+    const expCount = expRows.reduce((s, r) => s + Number(r.cnt || 0), 0);
+    const expParts = expRows.map((r) => fmtMoney(Number(r.total || 0), r.valyuta === 'USD' ? 'USD' : 'UZS'));
+    const expLine = expCount > 0 ? `${expCount} ta (${expParts.join(' + ')})` : '0 ta';
+
+    const openTasks = (
+      db
+        .prepare(`SELECT COUNT(*) as c FROM vazifalar WHERE masul_id = ? AND bajarildi = 0`)
+        .get(userId) as { c: number }
+    ).c;
+
+    const scopeLabel =
+      userRole === 'ega'
+        ? scopeArg === 'all'
+          ? ' (Barcha firmalar)'
+          : " (O'zimniki)"
+        : '';
+
+    return {
+      reply:
+        locale === 'ru'
+          ? `📊 Сводка за ${today}${scopeLabel}\n\n• Сделки: ${dealRow.cnt}\n• Брутто: ${fmtMoney(dealRow.brutto, 'USD')}\n• Прибыль: ${fmtMoney(dealRow.profit, 'USD')}\n• Расходы: ${expLine}\n• Активные долги: ${debtCount} (${fmtMoney(debtSum, 'USD')})\n• Открытые задачи: ${openTasks}`
+          : locale === 'en'
+          ? `📊 Summary for ${today}${scopeLabel}\n\n• Deals: ${dealRow.cnt}\n• Gross: ${fmtMoney(dealRow.brutto, 'USD')}\n• Profit: ${fmtMoney(dealRow.profit, 'USD')}\n• Expenses: ${expLine}\n• Active debts: ${debtCount} (${fmtMoney(debtSum, 'USD')})\n• Open tasks: ${openTasks}`
+          : `📊 Bugungi holat — ${today}${scopeLabel}\n\n• Savdolar: ${dealRow.cnt} ta\n• Brutto: ${fmtMoney(dealRow.brutto, 'USD')}\n• Foyda: ${fmtMoney(dealRow.profit, 'USD')}\n• Rasxod: ${expLine}\n• Qarzlar: ${debtCount} ta (${fmtMoney(debtSum, 'USD')})\n• Ochiq vazifalar: ${openTasks} ta`,
+      inlineButtons: QUICK_MENU_BUTTONS,
+    };
+  }
+
+  if (trimmed.startsWith('/qidir')) {
+    const q = trimmed.replace(/^\/qidir\s*/i, '').trim().toLowerCase();
+    if (!q) {
+      return {
+        reply:
+          locale === 'ru'
+            ? 'Использование: /qidir Ali или /qidir 99890 или /qidir DXB'
+            : locale === 'en'
+            ? 'Usage: /qidir Ali or /qidir 99890 or /qidir DXB'
+            : "Qidirish uchun so'z yozing.\nMasalan: /qidir Ali yoki /qidir 99890 yoki /qidir DXB",
+      };
+    }
+    const dSc = botDealScope(userRole, firmaId, userId, 's', userRole === 'ega' ? 'all' : 'own');
+    const allRows = db
+      .prepare(
+        `SELECT s.id, s.yonalish, s.summa, s.xarajat, s.valyuta, s.bosqich, s.muddat,
+                COALESCE(NULLIF(m.ism,''), s.mijoz_ism, s.mijoz_tg, '') as mijoz_nom,
+                COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
+                COALESCE(m.telegram, s.mijoz_tg, '') as mijoz_tg
+         FROM savdolar s LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+         WHERE ${dSc.sql}
+         ORDER BY s.id DESC LIMIT 200`
+      )
+      .all(...dSc.params) as Array<{
+      id: number;
+      yonalish: string;
+      summa: number;
+      xarajat: number;
+      valyuta: string;
+      bosqich: string;
+      muddat: string;
+      mijoz_nom: string;
+      mijoz_tel: string;
+      mijoz_tg: string;
+    }>;
+    const matches = allRows
+      .filter((r) =>
+        [String(r.id), r.yonalish, r.mijoz_nom, r.mijoz_tel, r.mijoz_tg, r.muddat]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 8);
+    if (matches.length === 0) {
+      return { reply: `🔍 «${q}» bo'yicha hech narsa topilmadi.` };
+    }
+    const lines = matches.map((r) => {
+      const foyda = Number(r.summa || 0) - Number(r.xarajat || 0);
+      const client = [r.mijoz_nom, r.mijoz_tel].filter(Boolean).join(' · ') || '—';
+      return `#${r.id} · ${r.yonalish || 'Savdo'} (${r.bosqich})\n   ${fmtMoney(r.summa, r.valyuta || 'USD')} (foyda ${fmtMoney(foyda, r.valyuta || 'USD')}) · ${client}`;
+    });
+    return { reply: `🔍 «${q}» bo'yicha topildi (${matches.length}):\n\n${lines.join('\n\n')}` };
+  }
+
+  if (trimmed.startsWith('/qarzlar')) {
+    const scopeArg: 'own' | 'all' = userRole === 'ega' && /\ball\b/i.test(trimmed) ? 'all' : 'own';
+    const dSc = botDealScope(userRole, firmaId, userId, 's', scopeArg);
+    const rows = db
+      .prepare(
+        `SELECT s.id, s.yonalish, s.summa, s.valyuta, s.qarz_muddat,
+                COALESCE(NULLIF(m.ism,''), s.mijoz_ism, s.mijoz_tg, '') as mijoz_nom,
+                COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
+                COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as paid
+         FROM savdolar s LEFT JOIN mijozlar m ON m.id = s.mijoz_id
+         WHERE ${dSc.sql}
+         ORDER BY s.id DESC LIMIT 200`
+      )
+      .all(...dSc.params) as Array<{
+      id: number;
+      yonalish: string;
+      summa: number;
+      valyuta: string;
+      qarz_muddat: string;
+      mijoz_nom: string;
+      mijoz_tel: string;
+      paid: number;
+    }>;
+    const unpaid = rows
+      .map((r) => ({ ...r, debt: Math.max(0, Number(r.summa || 0) - Number(r.paid || 0)) }))
+      .filter((r) => r.debt > 0)
+      .slice(0, 10);
+    if (unpaid.length === 0) {
+      return { reply: "✅ Hozircha to'lanmagan qarzlar yo'q." };
+    }
+    const lines = unpaid.map((r, i) => {
+      const contact = [r.mijoz_nom, r.mijoz_tel].filter(Boolean).join(' · ') || '—';
+      const due = r.qarz_muddat ? ` · muddat: ${r.qarz_muddat}` : '';
+      return `${i + 1}. #${r.id} · ${contact}\n   ${r.yonalish || 'Savdo'} — qarz: ${fmtMoney(r.debt, r.valyuta || 'USD')}${due}`;
+    });
+    return { reply: `💸 To'lanmagan qarzlar (${unpaid.length}):\n\n${lines.join('\n\n')}` };
+  }
+
+  if (trimmed === '/vazifalar' || trimmed.startsWith('/vazifalar ')) {
+    const tasks = db
+      .prepare(`SELECT id, matn, muddat FROM vazifalar WHERE masul_id = ? AND bajarildi = 0 ORDER BY id DESC LIMIT 12`)
+      .all(userId) as Array<{ id: number; matn: string; muddat: string }>;
+    if (tasks.length === 0) {
+      return { reply: "📋 Ochiq vazifalar yo'q.\nYangi qo'shish: /vazifa Mijozga qo'ng'iroq qilish" };
+    }
+    const lines = tasks.map((t, i) => `${i + 1}. #${t.id} ${t.matn}${t.muddat ? ` (${t.muddat})` : ''}`);
+    return { reply: `📋 Ochiq vazifalar (${tasks.length}):\n\n${lines.join('\n')}\n\nYangi qo'shish: /vazifa <matn>` };
+  }
+
+  if (trimmed === '/vazifa' || trimmed.startsWith('/vazifa ')) {
+    const taskText = trimmed.replace(/^\/vazifa\s*/i, '').trim();
+    if (!taskText) {
+      return { reply: "Yangi vazifa qo'shish:\n/vazifa Ertaga Ali ga qo'ng'iroq qilish" };
+    }
+    const now = nowIso();
+    const res = db
+      .prepare(`INSERT INTO vazifalar (firma_id, masul_id, mijoz_id, matn, muddat, bajarildi, yaratilgan) VALUES (?, ?, NULL, ?, ?, 0, ?)`)
+      .run(firmaId, userId, taskText.slice(0, 300), today, now);
+    const tid = Number(res.lastInsertRowid);
+    return { reply: `✅ Vazifa #${tid} qo'shildi (${today}):\n${taskText.slice(0, 300)}` };
+  }
+
   if (trimmed.startsWith('/savdo')) {
-    const isBoss = userRole === 'boshliq' || userRole === 'ega';
-    const sql = isBoss
-      ? `SELECT s.id, s.yonalish, s.summa, s.xarajat, s.valyuta, s.bosqich, s.muddat,
+    const scopeArg: 'own' | 'all' = userRole === 'ega' && /\ball\b/i.test(trimmed) ? 'all' : 'own';
+    const dSc = botDealScope(userRole, firmaId, userId, 's', scopeArg);
+    const rows = db
+      .prepare(
+        `SELECT s.id, s.yonalish, s.summa, s.xarajat, s.valyuta, s.bosqich, s.muddat,
                 COALESCE(NULLIF(m.ism,''), s.mijoz_ism, s.mijoz_tg, '') as mijoz_nom,
                 COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel
          FROM savdolar s LEFT JOIN mijozlar m ON m.id = s.mijoz_id
-         WHERE s.firma_id = ? ORDER BY s.id DESC LIMIT 5`
-      : `SELECT s.id, s.yonalish, s.summa, s.xarajat, s.valyuta, s.bosqich, s.muddat,
-                COALESCE(NULLIF(m.ism,''), s.mijoz_ism, s.mijoz_tg, '') as mijoz_nom,
-                COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel
-         FROM savdolar s LEFT JOIN mijozlar m ON m.id = s.mijoz_id
-         WHERE s.firma_id = ? AND s.masul_id = ? ORDER BY s.id DESC LIMIT 5`;
-    const rows = (isBoss ? db.prepare(sql).all(firmaId) : db.prepare(sql).all(firmaId, userId)) as Array<{
+         WHERE ${dSc.sql} ORDER BY s.id DESC LIMIT 5`
+      )
+      .all(...dSc.params) as Array<{
       id: number;
       yonalish: string;
       summa: number;
@@ -551,15 +765,16 @@ export async function handleBotTextMessage(params: {
       const client = [r.mijoz_nom, r.mijoz_tel].filter(Boolean).join(' · ') || '—';
       return `#${r.id} · ${r.yonalish || 'Savdo'} (${r.bosqich})\n   ${fmtMoney(r.summa, r.valyuta || 'USD')} (foyda ${fmtMoney(foyda, r.valyuta || 'USD')}) · ${client}`;
     });
-    return { reply: `🧾 Oxirgi ${rows.length} ta savdo:\n\n${lines.join('\n\n')}` };
+    const scopeLabel = userRole === 'ega' ? (scopeArg === 'all' ? ' (Barcha firmalar)' : " (O'zimniki)") : '';
+    return { reply: `🧾 Oxirgi ${rows.length} ta savdo${scopeLabel}:\n\n${lines.join('\n\n')}` };
   }
 
   if (trimmed.startsWith('/varonka')) {
-    const isBoss = userRole === 'boshliq' || userRole === 'ega';
-    const sql = isBoss
-      ? `SELECT bosqich, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM savdolar WHERE firma_id = ? GROUP BY bosqich`
-      : `SELECT bosqich, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM savdolar WHERE firma_id = ? AND masul_id = ? GROUP BY bosqich`;
-    const rows = (isBoss ? db.prepare(sql).all(firmaId) : db.prepare(sql).all(firmaId, userId)) as Array<{
+    const scopeArg: 'own' | 'all' = userRole === 'ega' && /\ball\b/i.test(trimmed) ? 'all' : 'own';
+    const dSc = botDealScope(userRole, firmaId, userId, '', scopeArg);
+    const rows = db
+      .prepare(`SELECT bosqich, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM savdolar WHERE ${dSc.sql} GROUP BY bosqich`)
+      .all(...dSc.params) as Array<{
       bosqich: string;
       cnt: number;
       total: number;
@@ -576,7 +791,8 @@ export async function handleBotTextMessage(params: {
       const r = map.get(k);
       return `${label}: ${r?.cnt || 0} ta · ${fmtMoney(Number(r?.total || 0), 'USD')}`;
     });
-    return { reply: `📊 Varonka holati:\n\n${lines.join('\n')}` };
+    const scopeLabel = userRole === 'ega' ? (scopeArg === 'all' ? ' (Barcha firmalar)' : " (O'zimniki)") : '';
+    return { reply: `📊 Varonka holati${scopeLabel}:\n\n${lines.join('\n')}` };
   }
 
   if (trimmed === '/rasxod' || trimmed === '#rasxod') {
@@ -630,52 +846,44 @@ export async function handleBotTextMessage(params: {
   }
 
   if (trimmed.startsWith('/total') || trimmed.startsWith('/hisobot')) {
-    const isBoss = userRole === 'boshliq' || userRole === 'ega';
-    const dealScopeSql = isBoss
-      ? `firma_id = ? AND yaratilgan LIKE ?`
-      : `firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?`;
-    const dealScopeParams = isBoss ? [firmaId, `${today}%`] : [firmaId, userId, `${today}%`];
+    const scopeArg: 'own' | 'all' = userRole === 'ega' && /\ball\b/i.test(trimmed) ? 'all' : 'own';
+    const dSc = botDealScope(userRole, firmaId, userId, '', scopeArg);
     const row = db
-      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit, COALESCE(SUM(summa), 0) as brutto FROM savdolar WHERE ${dealScopeSql}`)
-      .get(...dealScopeParams) as { cnt: number; profit: number; brutto: number };
-    const expScopeSql = isBoss
-      ? `firma_id = ? AND sana = ?`
-      : `firma_id = ? AND masul_id = ? AND sana = ?`;
-    const expScopeParams = isBoss ? [firmaId, today] : [firmaId, userId, today];
+      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit, COALESCE(SUM(summa), 0) as brutto FROM savdolar WHERE ${dSc.sql} AND yaratilgan LIKE ?`)
+      .get(...dSc.params, `${today}%`) as { cnt: number; profit: number; brutto: number };
     const expRows = db
-      .prepare(`SELECT valyuta, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM rasxodlar WHERE ${expScopeSql} GROUP BY valyuta`)
-      .all(...expScopeParams) as Array<{ valyuta: string; cnt: number; total: number }>;
+      .prepare(`SELECT valyuta, COUNT(*) as cnt, COALESCE(SUM(summa), 0) as total FROM rasxodlar WHERE ${dSc.sql} AND sana = ? GROUP BY valyuta`)
+      .all(...dSc.params, today) as Array<{ valyuta: string; cnt: number; total: number }>;
     const expCount = expRows.reduce((s, r) => s + Number(r.cnt || 0), 0);
     const expParts = expRows.map((r) => fmtMoney(Number(r.total || 0), r.valyuta === 'USD' ? 'USD' : 'UZS'));
     const expLine = expCount > 0 ? `\n💸 Rasxod: ${expCount} ta (${expParts.join(' + ')})` : '';
 
-    const stageRows = (isBoss
-      ? db.prepare(`SELECT bosqich, COUNT(*) as cnt FROM savdolar WHERE firma_id = ? GROUP BY bosqich`).all(firmaId)
-      : db.prepare(`SELECT bosqich, COUNT(*) as cnt FROM savdolar WHERE firma_id = ? AND masul_id = ? GROUP BY bosqich`).all(firmaId, userId)) as Array<{
+    const stageRows = db
+      .prepare(`SELECT bosqich, COUNT(*) as cnt FROM savdolar WHERE ${dSc.sql} GROUP BY bosqich`)
+      .all(...dSc.params) as Array<{
       bosqich: string;
       cnt: number;
     }>;
     const sm = new Map(stageRows.map((r) => [r.bosqich, r.cnt]));
     const funnelLine = `\n🧭 Varonka: yangi ${sm.get('yangi') || 0} · jarayonda ${sm.get('jarayonda') || 0} · taklif ${sm.get('taklif') || 0} · yopildi ${sm.get('yopildi') || 0}`;
+    const scopeLabel = userRole === 'ega' ? (scopeArg === 'all' ? ' (Barcha firmalar)' : " (O'zimniki)") : '';
 
     return {
       reply:
         locale === 'ru'
-          ? `📊 ${today}: ${row.cnt} сделок · Брутто ${fmtMoney(row.brutto, 'USD')} · Прибыль ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`
+          ? `📊 ${today}${scopeLabel}: ${row.cnt} сделок · Брутто ${fmtMoney(row.brutto, 'USD')} · Прибыль ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`
           : locale === 'en'
-          ? `📊 ${today}: ${row.cnt} deals · Gross ${fmtMoney(row.brutto, 'USD')} · Profit ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`
-          : `📊 ${today}: ${row.cnt} ta savdo · Brutto ${fmtMoney(row.brutto, 'USD')} · Foyda ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`,
+          ? `📊 ${today}${scopeLabel}: ${row.cnt} deals · Gross ${fmtMoney(row.brutto, 'USD')} · Profit ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`
+          : `📊 ${today}${scopeLabel}: ${row.cnt} ta savdo · Brutto ${fmtMoney(row.brutto, 'USD')} · Foyda ${fmtMoney(row.profit, 'USD')}${expLine}${funnelLine}`,
     };
   }
 
   if (trimmed.startsWith('/tasdiq')) {
-    const scope = userRole === 'boshliq' || userRole === 'ega'
-      ? { sql: `firma_id = ? AND yaratilgan LIKE ?`, params: [firmaId, `${today}%`] }
-      : { sql: `firma_id = ? AND masul_id = ? AND yaratilgan LIKE ?`, params: [firmaId, userId, `${today}%`] };
+    const scope = botDealScope(userRole, firmaId, userId, '', 'own');
     const row = db
-      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit FROM savdolar WHERE ${scope.sql}`)
-      .get(...scope.params) as { cnt: number; profit: number };
-    db.prepare(`UPDATE savdolar SET tasdiq = 1 WHERE ${scope.sql}`).run(...scope.params);
+      .prepare(`SELECT COUNT(*) as cnt, COALESCE(SUM(summa - xarajat), 0) as profit FROM savdolar WHERE ${scope.sql} AND yaratilgan LIKE ?`)
+      .get(...scope.params, `${today}%`) as { cnt: number; profit: number };
+    db.prepare(`UPDATE savdolar SET tasdiq = 1 WHERE ${scope.sql} AND yaratilgan LIKE ?`).run(...scope.params, `${today}%`);
     return {
       reply:
         locale === 'ru'

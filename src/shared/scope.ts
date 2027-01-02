@@ -13,7 +13,10 @@ export interface ScopeClause {
 
 /**
  * Multi-tenant row isolation helper (§5).
- * Always used in every list, detail, export, PDF, and API route.
+ * Strict hierarchy:
+ *  - xodim:   ONLY own records (firma_id = user.firma_id AND masul_id = user.id)
+ *  - boshliq: own + own company's employees ONLY (firma_id = user.firma_id AND NEVER any ega-owned record)
+ *  - ega:     sees all (use ownerViewScope below when separating 'mine' vs specific company vs 'all')
  */
 export function scopeSql(alias: string, user: ScopedUser, ownerCol: string = 'masul_id'): ScopeClause {
   const prefix = alias ? `${alias}.` : '';
@@ -21,12 +24,49 @@ export function scopeSql(alias: string, user: ScopedUser, ownerCol: string = 'ma
     return { sql: '1=1', params: [] };
   }
   if (user.rol === 'boshliq') {
-    return { sql: `${prefix}firma_id = ?`, params: [user.firma_id ?? -1] };
+    return {
+      sql: `${prefix}firma_id = ? AND COALESCE(${prefix}${ownerCol}, 0) NOT IN (SELECT id FROM users WHERE rol = 'ega')`,
+      params: [user.firma_id ?? -1],
+    };
   }
   return {
     sql: `${prefix}firma_id = ? AND ${prefix}${ownerCol} = ?`,
     params: [user.firma_id ?? -1, user.id],
   };
+}
+
+/**
+ * Separates Platform Owner (ega) personal workspace from tenant companies.
+ * firmParam:
+ *  - 'mine' or '0' -> ONLY ega's own records (masul_id = user.id)
+ *  - positive int  -> ONLY that company's records (excluding ega-owned records)
+ *  - 'all' / empty -> all records across platform
+ */
+export function ownerViewScope(
+  alias: string,
+  user: ScopedUser,
+  firmParam: string | number | null | undefined,
+  ownerCol: string = 'masul_id'
+): ScopeClause {
+  if (user.rol !== 'ega') {
+    return scopeSql(alias, user, ownerCol);
+  }
+  const prefix = alias ? `${alias}.` : '';
+  const raw = String(firmParam ?? '').trim().toLowerCase();
+  if (raw === 'mine' || raw === '0' || raw === 'self') {
+    return {
+      sql: `${prefix}${ownerCol} = ?`,
+      params: [user.id],
+    };
+  }
+  const num = Number(raw);
+  if (raw !== '' && raw !== 'all' && Number.isInteger(num) && num > 0) {
+    return {
+      sql: `${prefix}firma_id = ? AND COALESCE(${prefix}${ownerCol}, 0) NOT IN (SELECT id FROM users WHERE rol = 'ega')`,
+      params: [num],
+    };
+  }
+  return { sql: '1=1', params: [] };
 }
 
 /**

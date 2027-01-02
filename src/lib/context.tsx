@@ -571,40 +571,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }}
     >
       <div className="relative min-h-screen w-full overflow-x-hidden">
-        {!isCustomMediaBg && activeBgLayers.length > 0 && (
+        {!isCustomMediaBg && (activeBgLayers.length > 0 || resolvedTheme === 'fazo') && (
           <div
             ref={bgParallaxRef}
             aria-hidden="true"
-            data-bg-active={activeBgLayers.join('+')}
+            data-bg-active={activeBgLayers.length > 0 ? activeBgLayers.join('+') : 'fazo_default_stars'}
             className="pointer-events-none fixed inset-0 z-0 overflow-hidden will-change-transform"
-            style={{ opacity: layerOpacity }}
+            style={{ opacity: activeBgLayers.length > 0 ? layerOpacity : 0.72 }}
           >
-            {activeBgLayers.map((layerId, idx) => {
-              if (getRealScenePhoto(layerId)) {
-                return <RealScenePhotoLayer key={layerId} id={layerId} blur={design.blur} blend={idx > 0} />;
-              }
-              if (layerId === 'cosmos') return <StarfieldLayer key={layerId} theme={resolvedTheme} />;
-              if (layerId === 'horizon') return <AuroraLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
-              if (layerId === 'routes') return <FlightRoutesLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
-              if (layerId === 'storm' || layerId === 'summer' || layerId === 'frost') {
-                return (
-                  <React.Fragment key={layerId}>
-                    <AmbientCssLayer id={layerId} accent={design.accent} theme={resolvedTheme} blur={design.blur} />
-                    <AmbientCanvasLayer mode={layerId} theme={resolvedTheme} />
-                  </React.Fragment>
-                );
-              }
-              if (CANVAS_LAYER_IDS.has(layerId)) {
-                return (
-                  <AmbientCanvasLayer
-                    key={layerId}
-                    mode={layerId as Parameters<typeof AmbientCanvasLayer>[0]['mode']}
-                    theme={resolvedTheme}
-                  />
-                );
-              }
-              return <AmbientCssLayer key={layerId} id={layerId} accent={design.accent} theme={resolvedTheme} blur={design.blur} />;
-            })}
+            {activeBgLayers.length === 0 ? (
+              <>
+                <AuroraLayer accent={design.accent} theme={resolvedTheme} />
+                <StarfieldLayer theme={resolvedTheme} />
+              </>
+            ) : (
+              activeBgLayers.map((layerId, idx) => {
+                if (getRealScenePhoto(layerId)) {
+                  return <RealScenePhotoLayer key={layerId} id={layerId} blur={design.blur} blend={idx > 0} />;
+                }
+                if (layerId === 'cosmos') return <StarfieldLayer key={layerId} theme={resolvedTheme} />;
+                if (layerId === 'horizon') return <AuroraLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
+                if (layerId === 'routes') return <FlightRoutesLayer key={layerId} accent={design.accent} theme={resolvedTheme} />;
+                if (layerId === 'storm' || layerId === 'summer' || layerId === 'frost') {
+                  return (
+                    <React.Fragment key={layerId}>
+                      <AmbientCssLayer id={layerId} accent={design.accent} theme={resolvedTheme} blur={design.blur} />
+                      <AmbientCanvasLayer mode={layerId} theme={resolvedTheme} />
+                    </React.Fragment>
+                  );
+                }
+                if (CANVAS_LAYER_IDS.has(layerId)) {
+                  return (
+                    <AmbientCanvasLayer
+                      key={layerId}
+                      mode={layerId as Parameters<typeof AmbientCanvasLayer>[0]['mode']}
+                      theme={resolvedTheme}
+                    />
+                  );
+                }
+                return <AmbientCssLayer key={layerId} id={layerId} accent={design.accent} theme={resolvedTheme} blur={design.blur} />;
+              })
+            )}
           </div>
         )}
         {isCustomMediaBg && (

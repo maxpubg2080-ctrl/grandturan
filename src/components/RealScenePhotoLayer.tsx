@@ -19,6 +19,11 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
   const photo = getRealScenePhoto(id);
   const photoRef = useRef<HTMLImageElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const [photoFailed, setPhotoFailed] = React.useState(false);
+
+  useEffect(() => {
+    setPhotoFailed(false);
+  }, [photo]);
 
   useEffect(() => {
     const prefersReduced =
@@ -464,24 +469,33 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
   return (
     <div
       data-testid={`ambient-photo-${id}`}
+      data-photo-fallback={photoFailed ? 'true' : 'false'}
       aria-hidden="true"
-      className={`pointer-events-none fixed inset-0 z-0 overflow-hidden bg-slate-950 ${blend ? 'mix-blend-screen' : ''}`}
+      className={`pointer-events-none fixed inset-0 z-0 overflow-hidden ${blend ? 'mix-blend-screen' : ''}`}
+      style={{
+        background: photoFailed
+          ? 'radial-gradient(1100px 680px at 18% 12%, rgba(99,102,241,0.34), transparent 62%), radial-gradient(900px 620px at 82% 84%, rgba(56,189,248,0.28), transparent 64%), linear-gradient(180deg, #070518 0%, #0d0a24 52%, #050816 100%)'
+          : '#020617',
+      }}
     >
-      <div className="h-full w-full gt-kenburns-slow">
-        <img
-          ref={photoRef}
-          src={photo}
-          alt=""
-          decoding="async"
-          referrerPolicy="no-referrer"
-          draggable={false}
-          className="h-full w-full object-cover select-none will-change-transform"
-          style={{
-            filter: blur > 0 ? `blur(${blur}px)` : undefined,
-            transform: 'scale(1.08)',
-          }}
-        />
-      </div>
+      {!photoFailed && (
+        <div className="h-full w-full gt-kenburns-slow">
+          <img
+            ref={photoRef}
+            src={photo}
+            alt=""
+            decoding="async"
+            referrerPolicy="no-referrer"
+            draggable={false}
+            onError={() => setPhotoFailed(true)}
+            className="h-full w-full object-cover select-none will-change-transform"
+            style={{
+              filter: blur > 0 ? `blur(${blur}px)` : undefined,
+              transform: 'scale(1.08)',
+            }}
+          />
+        </div>
+      )}
       <canvas
         ref={overlayRef}
         className="pointer-events-none absolute inset-0 h-full w-full"
