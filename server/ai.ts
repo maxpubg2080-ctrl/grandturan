@@ -7,8 +7,8 @@ import { db, nowIso, todayIso } from './db';
 export type AiTask = 'baho' | 'javob' | 'xulosa' | 'hisob' | 'tekshir' | 'ovoz' | 'test';
 type Provider = 'openrouter' | 'claude' | 'gemini';
 
-const OR_MODEL = process.env.OR_MODEL_ANALIZ || process.env.OR_MODEL || 'google/gemini-2.5-flash';
-const OR_MODEL_FALLBACK = process.env.OR_MODEL_FALLBACK || 'google/gemini-2.5-flash-lite';
+const OR_MODEL = process.env.OR_MODEL_ANALIZ || process.env.OR_MODEL || 'google/gemini-2.5-flash-lite';
+const OR_MODEL_FALLBACK = process.env.OR_MODEL_FALLBACK || 'google/gemini-2.5-flash';
 const CLAUDE_MODEL = process.env.CLAUDE_MODEL || 'claude-3-5-haiku-latest';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-helium';
 const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
@@ -72,7 +72,8 @@ function estimateUsd(provider: Provider, tokIn: number, tokOut: number, model: s
 export function getMonthlyUsage(firmaId: number) {
   const oy = todayIso().slice(0, 7);
   const firm = db.prepare('SELECT ai_limit FROM firmalar WHERE id = ?').get(firmaId) as { ai_limit: number } | undefined;
-  const limit = Number(firm?.ai_limit ?? process.env.AI_OYLIK_LIMIT ?? 10);
+  const rawLimit = Number(firm?.ai_limit ?? process.env.AI_OYLIK_LIMIT ?? 10);
+  const limit = Number.isFinite(rawLimit) && rawLimit >= 10 ? rawLimit : 10;
   const row = db
     .prepare(`SELECT COALESCE(SUM(usd), 0) as total, COUNT(*) as calls FROM ai_sarf WHERE firma_id = ? AND oy = ?`)
     .get(firmaId, oy) as { total: number; calls: number };
@@ -84,12 +85,21 @@ export function getMonthlyUsage(firmaId: number) {
     )
     .all(firmaId, oy) as Array<{ provayder: string; calls: number; tok_in: number; tok_out: number; usd: number }>;
 
+  const usedUsd = Number(row.total.toFixed(4));
+  const remainingUsd = Number(Math.max(0, limit - usedUsd).toFixed(4));
+  const pct = limit > 0 ? Math.min(100, Math.round((row.total / limit) * 100)) : 0;
+  // Average cost per concise CRM request with flash-lite (~$0.00035)
+  const estRequestsLeft = Math.floor(remainingUsd / 0.00035);
+
   return {
     oy,
     limit,
-    usedUsd: Number(row.total.toFixed(4)),
+    usedUsd,
+    remainingUsd,
+    estRequestsLeft,
+    warning80Pct: pct >= 80,
     calls: row.calls,
-    pct: limit > 0 ? Math.min(100, Math.round((row.total / limit) * 100)) : 0,
+    pct,
     byProvider,
     configured: {
       openrouter: Boolean(getOpenRouterKey()),

@@ -606,6 +606,14 @@ function runMigrations() {
     `ALTER TABLE xabarlar ADD COLUMN call_duration INTEGER DEFAULT 0`,
     `ALTER TABLE xabarlar ADD COLUMN call_video INTEGER DEFAULT 0`,
     `ALTER TABLE xabarlar ADD COLUMN call_status TEXT DEFAULT ''`,
+    `ALTER TABLE savdolar ADD COLUMN avvalgi_json TEXT DEFAULT ''`,
+    `ALTER TABLE savdolar ADD COLUMN tahrir_soni INTEGER DEFAULT 0`,
+    `ALTER TABLE savdolar ADD COLUMN tahrir_vaqt TEXT DEFAULT ''`,
+    `ALTER TABLE savdolar ADD COLUMN tahrir_kim_id INTEGER`,
+    `ALTER TABLE rasxodlar ADD COLUMN avvalgi_json TEXT DEFAULT ''`,
+    `ALTER TABLE rasxodlar ADD COLUMN tahrir_soni INTEGER DEFAULT 0`,
+    `ALTER TABLE rasxodlar ADD COLUMN tahrir_vaqt TEXT DEFAULT ''`,
+    `ALTER TABLE rasxodlar ADD COLUMN tahrir_kim_id INTEGER`,
     `CREATE INDEX IF NOT EXISTS idx_pochta_user ON pochta_xatlari(user_id, papka, vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_owner ON suhbatlar(masul_id, kanal, oxirgi_vaqt)`,
     `CREATE INDEX IF NOT EXISTS idx_suhbatlar_firma_ext ON suhbatlar(firma_id, tashqi_id)`,
@@ -619,6 +627,13 @@ function runMigrations() {
     } catch {
       // column or index already exists
     }
+  }
+
+  // Upgrade legacy firms from old $6 AI limit to $10/month budget safely (never lower higher custom limits)
+  try {
+    db.prepare(`UPDATE firmalar SET ai_limit = 10 WHERE ai_limit IS NULL OR ai_limit < 10`).run();
+  } catch {
+    // ignore on fresh db
   }
 
   // Safely migrate legacy owner-level mail settings (firma_id = 0) ONLY to the ega account (never to employees/firms)

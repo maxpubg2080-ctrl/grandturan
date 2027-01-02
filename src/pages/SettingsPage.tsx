@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Layers, Palette, RotateCcw, Save, Sparkles, SunMoon, Upload, X } from 'lucide-react';
+import { AlertTriangle, Check, Layers, Palette, RotateCcw, Save, Sparkles, SunMoon, Trash2, Upload, X } from 'lucide-react';
 import { useApp } from '../lib/context';
-import { SegmentedTabs } from '../components/UI';
+import { Modal, SegmentedTabs } from '../components/UI';
 import { PresetThumbnail } from '../components/PresetThumbnail';
 import { ImportPage } from './AdminPages';
 import {
@@ -40,12 +40,32 @@ export function SettingsPage() {
     oy: string;
     limit: number;
     usedUsd: number;
+    remainingUsd?: number;
+    estRequestsLeft?: number;
+    warning80Pct?: boolean;
     calls: number;
     pct: number;
     byProvider: Array<{ provayder: string; calls: number; tok_in: number; tok_out: number; usd: number }>;
-    configured: { gemini: boolean; claude: boolean };
-    models: { gemini: string; transcribe: string; claude: string };
+    configured: { openrouter?: boolean; gemini: boolean; claude: boolean };
+    models: { openrouter?: string; openrouterFallback?: string; gemini: string; transcribe: string; claude: string };
   } | null>(null);
+  const [cleanupDays, setCleanupDays] = useState(30);
+  const [cleanupPreview, setCleanupPreview] = useState<{
+    days: number;
+    cutoff: string;
+    unreadTg: number;
+    doneTasks: number;
+    sentReminders: number;
+    oldAudit: number;
+  } | null>(null);
+  const [cleanupOpts, setCleanupOpts] = useState({
+    resetUnreadTg: true,
+    deleteDoneTasks: true,
+    deleteSentReminders: true,
+    deleteOldAudit: false,
+  });
+  const [confirmCleanupOpen, setConfirmCleanupOpen] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<Record<string, { ok: boolean; detail: string; model: string }> | null>(null);
   const [customHex, setCustomHex] = useState(design.accent);
   const [customHex2, setCustomHex2] = useState(design.accent2 || '#7C3AED');
@@ -198,6 +218,43 @@ export function SettingsPage() {
     }
   };
 
+  const loadCleanupPreview = async (days = cleanupDays) => {
+    try {
+      const res = await apiFetch<typeof cleanupPreview>(`/api/admin/cleanup-preview?days=${days}`);
+      setCleanupPreview(res);
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
+  useEffect(() => {
+    if (canImport && tab === 'cleanup') {
+      loadCleanupPreview(cleanupDays);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canImport, tab, cleanupDays]);
+
+  const executeCleanup = async () => {
+    setCleaning(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; cleared: { unreadTg: number; doneTasks: number; sentReminders: number; oldAudit: number } }>(
+        '/api/admin/cleanup-stale',
+        {
+          method: 'POST',
+          body: JSON.stringify({ days: cleanupDays, ...cleanupOpts }),
+        }
+      );
+      setConfirmCleanupOpen(false);
+      const total = res.cleared.unreadTg + res.cleared.doneTasks + res.cleared.sentReminders + res.cleared.oldAudit;
+      showToast(`Tozalandi: ${total} ta yozuv`);
+      loadCleanupPreview(cleanupDays);
+    } catch {
+      showToast(t('errors.server'));
+    } finally {
+      setCleaning(false);
+    }
+  };
+
   const testAi = async () => {
     try {
       const res = await apiFetch<{ results: typeof aiTestResult; usage: typeof usage }>('/api/ai/test', { method: 'POST' });
@@ -223,11 +280,13 @@ export function SettingsPage() {
                     { value: 'bot', label: t('settings.tab_bot') },
                     { value: 'docs', label: t('settings.tab_docs') },
                     { value: 'ai', label: t('settings.tab_ai') },
+                    { value: 'cleanup', label: 'Tozalash' },
                     { value: 'portal', label: t('settings.tab_portal') },
                   ]
                 : [
                     { value: 'design', label: t('settings.tab_design') },
                     { value: 'import', label: t('nav.import') },
+                    { value: 'cleanup', label: 'Tozalash' },
                   ]
             }
           />
@@ -737,17 +796,37 @@ export function SettingsPage() {
 
       {isOwner && tab === 'ai' && usage && (
         <div className="gt-card p-6 max-w-2xl space-y-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-xs text-[var(--text-muted)]">{t('settings.ai_usage')} ({usage.oy})</div>
-              <div className="font-mono-num text-2xl font-bold mt-1">${usage.usedUsd.toFixed(4)} / ${usage.limit}</div>
+              <div className="font-mono-num text-2xl font-bold mt-1" data-testid="ai-budget-display">
+                ${usage.usedUsd.toFixed(4)} / ${Math.max(10, usage.limit)}
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] mt-1 font-mono-num">
+                Qoldiq: ${(usage.remainingUsd ?? Math.max(0, usage.limit - usage.usedUsd)).toFixed(4)} · ~{(usage.estRequestsLeft ?? Math.floor((usage.limit - usage.usedUsd) / 0.00035)).toLocaleString()} ta so‘rov
+              </div>
             </div>
             <button type="button" onClick={testAi} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">{t('settings.ai_test')}</button>
           </div>
+          {usage.warning80Pct && (
+            <div className="flex items-center gap-2 p-3 rounded-[var(--radius-sm)] border border-[var(--warning)]/60 bg-[var(--warning-weak)] text-xs text-[var(--warning)]">
+              <AlertTriangle size={15} className="shrink-0" />
+              <span>Oylik AI byudjetining 80%+ sarflandi. Limitga yetganda xarajat avtomatik to‘xtatiladi.</span>
+            </div>
+          )}
           <div className="h-2.5 w-full rounded-full bg-[var(--surface-subtle)] overflow-hidden">
-            <div className="h-full transition-all" style={{ width: `${Math.max(2, usage.pct)}%`, backgroundColor: usage.pct >= 90 ? 'var(--danger)' : 'var(--accent)' }} />
+            <div
+              className="h-full transition-all"
+              style={{ width: `${Math.max(2, usage.pct)}%`, backgroundColor: usage.pct >= 80 ? 'var(--warning)' : 'var(--accent)' }}
+            />
           </div>
-          <div className="grid grid-cols-2 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--border)]">
+              <div className="font-semibold">Tejamkor ({usage.models.openrouter || 'gemini-2.5-flash-lite'})</div>
+              <div className="text-[var(--text-muted)] mt-1">
+                {usage.configured.openrouter ? t('common.active') : t('common.inactive')} · $10/oyga qulay
+              </div>
+            </div>
             <div className="p-3 rounded-[var(--radius-sm)] border border-[var(--border)]">
               <div className="font-semibold">Gemini ({usage.models.gemini})</div>
               <div className="text-[var(--text-muted)] mt-1">{usage.configured.gemini ? t('common.active') : t('common.inactive')}</div>
@@ -757,6 +836,9 @@ export function SettingsPage() {
               <div className="text-[var(--text-muted)] mt-1">{usage.configured.claude ? t('common.active') : t('common.inactive')}</div>
             </div>
           </div>
+          <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+            $10 oylik qat’iy himoya limiti va 14 kunlik kesh faol. Standart so‘rovlar arzon va tezkor Flash / Flash-Lite modeli orqali ishlaydi, shuning uchun $10 bir oyga bemalol yetadi.
+          </p>
           {aiTestResult && (
             <div className="space-y-2 text-xs font-mono-num">
               {Object.entries(aiTestResult).map(([k, v]) => (
@@ -767,6 +849,117 @@ export function SettingsPage() {
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {canImport && tab === 'cleanup' && (
+        <div className="gt-card p-6 max-w-2xl space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-[var(--text)] inline-flex items-center gap-2">
+                <Trash2 size={16} className="text-[var(--warning)]" />
+                Eski ma’lumotlarni xavfsiz tozalash
+              </h2>
+              <p className="text-xs text-[var(--text-muted)] mt-1">
+                Faol savdolar, mijozlar va rasxodlarga umuman tegilmaydi. Faqat eskirgan yoki soxta qolgan yozuvlar tozalanadi.
+              </p>
+            </div>
+            <select
+              value={cleanupDays}
+              onChange={(e) => setCleanupDays(Number(e.target.value))}
+              aria-label="Davr"
+              className="gt-input px-3 py-1.5 text-xs font-mono-num"
+            >
+              <option value={7}>7 kundan eski</option>
+              <option value={30}>30 kundan eski</option>
+              <option value={60}>60 kundan eski</option>
+              <option value={90}>90 kundan eski</option>
+            </select>
+          </div>
+
+          <div className="divide-y divide-[var(--border)] border border-[var(--border)] rounded-[var(--radius-sm)]">
+            <label className="px-4 py-3 flex items-center justify-between gap-3 text-xs cursor-pointer">
+              <span className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={cleanupOpts.resetUnreadTg}
+                  onChange={(e) => setCleanupOpts({ ...cleanupOpts, resetUnreadTg: e.target.checked })}
+                />
+                <span>Telegram chatlardagi eskirgan «o‘qilmagan» belgilarini 0 qilish</span>
+              </span>
+              <strong className="font-mono-num text-[var(--accent)]">{cleanupPreview?.unreadTg ?? 0} ta</strong>
+            </label>
+            <label className="px-4 py-3 flex items-center justify-between gap-3 text-xs cursor-pointer">
+              <span className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={cleanupOpts.deleteDoneTasks}
+                  onChange={(e) => setCleanupOpts({ ...cleanupOpts, deleteDoneTasks: e.target.checked })}
+                />
+                <span>Bajarilgan eski vazifalar ({cleanupDays}+ kun)</span>
+              </span>
+              <strong className="font-mono-num text-[var(--accent)]">{cleanupPreview?.doneTasks ?? 0} ta</strong>
+            </label>
+            <label className="px-4 py-3 flex items-center justify-between gap-3 text-xs cursor-pointer">
+              <span className="flex items-center gap-2.5">
+                <input
+                  type="checkbox"
+                  checked={cleanupOpts.deleteSentReminders}
+                  onChange={(e) => setCleanupOpts({ ...cleanupOpts, deleteSentReminders: e.target.checked })}
+                />
+                <span>Yuborib bo‘lingan eski eslatmalar ({cleanupDays}+ kun)</span>
+              </span>
+              <strong className="font-mono-num text-[var(--accent)]">{cleanupPreview?.sentReminders ?? 0} ta</strong>
+            </label>
+            {isOwner && (
+              <label className="px-4 py-3 flex items-center justify-between gap-3 text-xs cursor-pointer">
+                <span className="flex items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={cleanupOpts.deleteOldAudit}
+                    onChange={(e) => setCleanupOpts({ ...cleanupOpts, deleteOldAudit: e.target.checked })}
+                  />
+                  <span>Eski audit loglar ({cleanupDays}+ kun)</span>
+                </span>
+                <strong className="font-mono-num text-[var(--accent)]">{cleanupPreview?.oldAudit ?? 0} ta</strong>
+              </label>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-2">
+            <button type="button" onClick={() => loadCleanupPreview(cleanupDays)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+              Yangilash
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmCleanupOpen(true)}
+              data-testid="open-cleanup-confirm"
+              className="px-4 py-2 text-xs font-semibold rounded-[var(--radius-sm)] bg-[var(--danger)] text-white cursor-pointer"
+            >
+              Tanlanganlarni tozalash
+            </button>
+          </div>
+
+          <Modal open={confirmCleanupOpen} title="Tozalashni tasdiqlash" onClose={() => setConfirmCleanupOpen(false)}>
+            <div className="space-y-4 text-xs">
+              <p className="text-[var(--text-secondary)]">
+                Tanlangan eski yozuvlar tozalanadi. Faol savdolar, mijozlar, rasxodlar va chat xabarlari saqlanib qoladi.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setConfirmCleanupOpen(false)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                  {t('common.cancel')}
+                </button>
+                <button
+                  type="button"
+                  disabled={cleaning}
+                  onClick={executeCleanup}
+                  className="px-4 py-2 text-xs font-semibold rounded-[var(--radius-sm)] bg-[var(--danger)] text-white cursor-pointer disabled:opacity-60"
+                >
+                  {cleaning ? 'Tozalanmoqda...' : 'Ha, tozalash'}
+                </button>
+              </div>
+            </div>
+          </Modal>
         </div>
       )}
 

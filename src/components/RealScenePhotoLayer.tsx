@@ -212,6 +212,7 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
 
     let raf = 0;
     let last = performance.now();
+    let lastStrikeIdx = -1;
 
     const frame = (ts: number) => {
       const dt = Math.min(0.05, (ts - last) / 1000);
@@ -357,13 +358,35 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
         }
       }
 
-      // Subtle rare distant lightning flash glow for storm/lightning/thundercloud
+      // Enhanced lightning flash + subtle bolt glow for storm/lightning/thundercloud (synced with thunder audio)
       if (isStormFlash) {
-        const cyc = (t * 0.22) % 1;
-        if (cyc < 0.045) {
-          const flash = Math.sin((cyc / 0.045) * Math.PI) * 0.22;
+        const cyc = (t * 0.16) % 1;
+        if (cyc < 0.055) {
+          const flash = Math.sin((cyc / 0.055) * Math.PI) * 0.34;
           ctx.fillStyle = `rgba(186,230,253,${flash.toFixed(3)})`;
           ctx.fillRect(0, 0, w, h);
+          // Subtle jagged bolt silhouette on peak flash
+          if (cyc > 0.01 && cyc < 0.042) {
+            const bx = w * (0.28 + 0.48 * Math.abs(Math.sin(Math.floor(t * 0.16) * 2.3)));
+            ctx.save();
+            ctx.strokeStyle = `rgba(224,242,254,${Math.min(0.85, flash * 2.4).toFixed(3)})`;
+            ctx.lineWidth = 2.2;
+            ctx.shadowColor = 'rgba(125,211,252,0.9)';
+            ctx.shadowBlur = 18;
+            ctx.beginPath();
+            ctx.moveTo(bx, 0);
+            ctx.lineTo(bx - 18, h * 0.14);
+            ctx.lineTo(bx + 12, h * 0.24);
+            ctx.lineTo(bx - 24, h * 0.42);
+            ctx.lineTo(bx + 6, h * 0.56);
+            ctx.stroke();
+            ctx.restore();
+          }
+          const strikeIdx = Math.floor(t * 0.16);
+          if (strikeIdx !== lastStrikeIdx) {
+            lastStrikeIdx = strikeIdx;
+            window.dispatchEvent(new CustomEvent('gt:lightning-flash'));
+          }
         }
       }
 

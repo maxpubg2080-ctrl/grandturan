@@ -34,7 +34,89 @@ ALLOWED_MEDIA_EXT = {
     '.ogg', '.opus', '.mp3', '.m4a', '.wav',
     '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt', '.zip', '.rar',
 }
-FALLBACK_LABELS = {'[Rasm]', '[Ovozli xabar]', '[Video]', '[Fayl]'}
+FALLBACK_LABELS = {
+    '[Rasm]', '[Ovozli xabar]', '[Video]', '[Video xabar]', '[Fayl]',
+    '[Stiker]', '[GIF]',
+}
+
+
+def is_stale_generic_label(text):
+    t = str(text or '').strip()
+    if not t:
+        return True
+    if t in {'[Rasm]', '[Video]', '[Fayl]'}:
+        return True
+    if t.startswith('[Fayl: ') and t.endswith(']'):
+        return True
+    return False
+
+
+def classify_tg_media(msg):
+    """Pure classification helper for Telegram message media (sticker, GIF, video note, photo, voice, video, doc)."""
+    sticker = getattr(msg, 'sticker', None)
+    gif = getattr(msg, 'gif', None)
+    video_note = getattr(msg, 'video_note', None)
+    photo = getattr(msg, 'photo', None)
+    voice = getattr(msg, 'voice', None)
+    video = getattr(msg, 'video', None)
+    audio = getattr(msg, 'audio', None)
+    document = getattr(msg, 'document', None)
+
+    orig = getattr(getattr(msg, 'file', None), 'name', '') or ''
+    raw_ext = Path(orig).suffix.lower()
+    f_mime = (getattr(getattr(msg, 'file', None), 'mime_type', '') or '').lower()
+    doc_attrs = getattr(document, 'attributes', None) or []
+
+    # Check document attributes for stickers/animations/round video notes even when convenience flags are absent
+    attr_names = {type(a).__name__ for a in doc_attrs}
+    sticker_alt = ''
+    for a in doc_attrs:
+        if type(a).__name__ == 'DocumentAttributeSticker':
+            sticker_alt = (getattr(a, 'alt', '') or '').strip()
+            break
+
+    if sticker or 'DocumentAttributeSticker' in attr_names or f_mime in ('application/x-tgsticker', 'application/x-bad-tgsticker'):
+        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.webp'
+        label = f'{sticker_alt} Stiker' if sticker_alt else '[Stiker]'
+        return 'sticker', ext, orig or f'sticker{ext}', label
+
+    if gif or 'DocumentAttributeAnimated' in attr_names or f_mime == 'image/gif':
+        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp4'
+        return 'gif', ext, orig or f'animation{ext}', '[GIF]'
+
+    if video_note:
+        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp4'
+        return 'video', ext, orig or f'video_note{ext}', '[Video xabar]'
+
+    if photo:
+        return 'image', '.jpg', 'photo.jpg', '[Rasm]'
+
+    if voice:
+        return 'voice', '.ogg', 'voice.ogg', '[Ovozli xabar]'
+
+    if video:
+        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp4'
+        return 'video', ext, orig or f'video{ext}', '[Video]'
+
+    if audio:
+        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp3'
+        return 'voice', ext, orig or f'audio{ext}', '[Ovozli xabar]'
+
+    if document:
+        if f_mime.startswith('image/'):
+            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.jpg'
+            return 'image', ext, orig or f'image{ext}', '[Rasm]'
+        if f_mime.startswith('audio/'):
+            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.ogg'
+            return 'voice', ext, orig or f'audio{ext}', '[Ovozli xabar]'
+        if f_mime.startswith('video/'):
+            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp4'
+            return 'video', ext, orig or f'video{ext}', '[Video]'
+        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.bin'
+        name = orig or f'file{ext}'
+        return 'file', ext, name, f'[Fayl: {name}]' if name else '[Fayl]'
+
+    return '', '.bin', '', ''
 
 
 def env(k, d=''):
@@ -440,46 +522,10 @@ async def extract_msg_payload(msg, max_media_bytes=MAX_MEDIA_BYTES, download_med
     if action is not None and not txt:
         return None
 
-    # 2) Media detection
-    if getattr(msg, 'photo', None):
-        media_type = 'image'
-        ext = '.jpg'
-        media_name = f'photo{ext}'
-    elif getattr(msg, 'voice', None):
-        media_type = 'voice'
-        ext = '.ogg'
-        media_name = f'voice{ext}'
-    elif getattr(msg, 'video', None) or getattr(msg, 'video_note', None):
-        media_type = 'video'
-        orig = getattr(getattr(msg, 'file', None), 'name', '') or ''
-        raw_ext = Path(orig).suffix.lower()
-        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp4'
-        media_name = orig or f'video{ext}'
-    elif getattr(msg, 'audio', None):
-        media_type = 'voice'
-        orig = getattr(getattr(msg, 'file', None), 'name', '') or ''
-        raw_ext = Path(orig).suffix.lower()
-        ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp3'
-        media_name = orig or f'audio{ext}'
-    elif getattr(msg, 'document', None):
-        orig = getattr(getattr(msg, 'file', None), 'name', '') or ''
-        raw_ext = Path(orig).suffix.lower()
-        f_mime = (getattr(getattr(msg, 'file', None), 'mime_type', '') or '').lower()
-        if f_mime.startswith('image/'):
-            media_type = 'image'
-            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.jpg'
-        elif f_mime.startswith('audio/'):
-            media_type = 'voice'
-            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.ogg'
-        elif f_mime.startswith('video/'):
-            media_type = 'video'
-            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.mp4'
-        else:
-            media_type = 'file'
-            ext = raw_ext if raw_ext in ALLOWED_MEDIA_EXT else '.bin'
-        media_name = orig or f'file{ext}'
+    # 2) Media detection (stickers, GIFs, video notes checked before generic photo/video/document)
+    media_type, ext, media_name, fallback_label = classify_tg_media(msg)
 
-    if media_type and download_media:
+    if media_type and download_media and media_type not in ('sticker',):
         file_size = getattr(getattr(msg, 'file', None), 'size', 0) or 0
         if 0 < file_size <= max_media_bytes:
             try:
@@ -498,14 +544,8 @@ async def extract_msg_payload(msg, max_media_bytes=MAX_MEDIA_BYTES, download_med
             media_name = f'{media_name} (>{mb}MB)'
 
     if not txt:
-        if media_type == 'image':
-            txt = '[Rasm]'
-        elif media_type == 'voice':
-            txt = '[Ovozli xabar]'
-        elif media_type == 'video':
-            txt = '[Video]'
-        elif media_type == 'file':
-            txt = f'[Fayl: {media_name}]' if media_name else '[Fayl]'
+        if fallback_label:
+            txt = fallback_label
         else:
             return None
 
@@ -522,12 +562,13 @@ async def extract_msg_payload(msg, max_media_bytes=MAX_MEDIA_BYTES, download_med
     }
 
 
-async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=40, msgs_per_dialog=30):
-    """Pull recent private dialogs (including calls, phone-sent messages, read receipts, unread counts)."""
+async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=120, msgs_per_dialog=30):
+    """Pull recent private dialogs (including calls, stickers, GIFs, phone-sent messages, read receipts, exact unread counts)."""
     print(f'[{firma}/{user}] Dialog sinxronizatsiya boshlandi...', flush=True)
     sync_stamp = now()
     synced_chats = 0
     synced_msgs = 0
+    synced_unread = {}
     try:
         async for dialog in cl.iter_dialogs(limit=max_dialogs):
             if not dialog.is_user:
@@ -542,7 +583,8 @@ async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=40,
             name, username, peer_phone = peer_display(entity, peer_id)
             raw_dialog = getattr(dialog, 'dialog', None)
             read_outbox_max = int(getattr(raw_dialog, 'read_outbox_max_id', 0) or 0)
-            unread_count = int(getattr(dialog, 'unread_count', 0) or 0)
+            unread_count = max(0, int(getattr(dialog, 'unread_count', 0) or 0))
+            synced_unread[str(peer_id)] = unread_count
 
             try:
                 hist = await cl.get_messages(entity, limit=msgs_per_dialog)
@@ -558,7 +600,6 @@ async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=40,
                 mid = getattr(msg, 'id', None)
                 if not mid:
                     continue
-                # Quick skip if already stored with same read status
                 c_chk = con()
                 chat_row = c_chk.execute(
                     "SELECT id FROM suhbatlar WHERE masul_id=? AND tashqi_id=? AND kanal='tg' ORDER BY id DESC LIMIT 1",
@@ -566,14 +607,31 @@ async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=40,
                 ).fetchone()
                 if chat_row:
                     existing = c_chk.execute(
-                        "SELECT id, yuborilgan, matn, vaqt FROM xabarlar WHERE suhbat_id=? AND tg_msg_id=? LIMIT 1",
+                        "SELECT id, yuborilgan, matn, vaqt, media_type FROM xabarlar WHERE suhbat_id=? AND tg_msg_id=? LIMIT 1",
                         (chat_row['id'], int(mid))
                     ).fetchone()
                     if existing:
+                        changed = False
                         if bool(getattr(msg, 'out', False)) and int(mid) <= read_outbox_max and int(existing['yuborilgan'] or 0) < 3:
                             c_chk.execute("UPDATE xabarlar SET yuborilgan=3 WHERE id=?", (existing['id'],))
+                            changed = True
+                        # Refresh stale generic labels (e.g. old [Rasm] for sticker, [Fayl: video.mp4] for GIF)
+                        old_txt = str(existing['matn'] or '')
+                        if is_stale_generic_label(old_txt):
+                            refreshed_type, _, refreshed_name, refreshed_label = classify_tg_media(msg)
+                            if refreshed_label and refreshed_label != old_txt:
+                                c_chk.execute(
+                                    "UPDATE xabarlar SET matn=?, media_type=?, media_name=? WHERE id=?",
+                                    (refreshed_label, refreshed_type, (refreshed_name or '')[:120], existing['id'])
+                                )
+                                last_text = refreshed_label
+                                changed = True
+                            else:
+                                last_text = old_txt or last_text
+                        else:
+                            last_text = old_txt or last_text
+                        if changed:
                             c_chk.commit()
-                        last_text = existing['matn'] or last_text
                         last_dt = existing['vaqt'] or last_dt
                         c_chk.close()
                         continue
@@ -609,7 +667,7 @@ async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=40,
                 last_dt = msg_dt
                 synced_msgs += 1
 
-            # Ensure unread count and metadata match Telegram exactly even when no new messages were inserted
+            # Sync exact preview & unread count from real Telegram dialog.message
             c_fin = con()
             chat_fin = c_fin.execute(
                 "SELECT id FROM suhbatlar WHERE masul_id=? AND tashqi_id=? AND kanal='tg' ORDER BY id DESC LIMIT 1",
@@ -627,7 +685,20 @@ async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=40,
                         "AND tg_msg_id IS NOT NULL AND tg_msg_id <= ? AND COALESCE(yuborilgan,0) >= 1 AND COALESCE(yuborilgan,0) < 3",
                         (chat_fin['id'], read_outbox_max)
                     )
-                recompute_chat_preview(c_fin, chat_fin['id'])
+                d_msg = getattr(dialog, 'message', None)
+                if d_msg is not None:
+                    d_txt = (getattr(d_msg, 'message', None) or '').strip()
+                    if not d_txt:
+                        _, _, _, d_txt = classify_tg_media(d_msg)
+                    if d_txt:
+                        c_fin.execute(
+                            "UPDATE suhbatlar SET oxirgi_matn=?, oxirgi_vaqt=? WHERE id=?",
+                            (d_txt[:300], fmt_tg_dt(getattr(d_msg, 'date', None)), chat_fin['id'])
+                        )
+                    else:
+                        recompute_chat_preview(c_fin, chat_fin['id'])
+                else:
+                    recompute_chat_preview(c_fin, chat_fin['id'])
                 c_fin.commit()
             elif last_text:
                 find_or_create_suhbat(
@@ -637,7 +708,24 @@ async def initial_dialog_sync(firma, user, cl, my_phone, my_uid, max_dialogs=40,
                 c_fin.commit()
             c_fin.close()
             synced_chats += 1
-            await asyncio.sleep(0.05)
+            await asyncio.sleep(0.04)
+
+        # CRITICAL: clear phantom unread flags for any CRM TG chat not unread in real Telegram
+        c_rst = con()
+        existing_unread = c_rst.execute(
+            "SELECT id, tashqi_id FROM suhbatlar WHERE masul_id=? AND kanal='tg' AND COALESCE(oqilmagan,0) > 0",
+            (user,)
+        ).fetchall()
+        cleared = 0
+        for row in existing_unread:
+            ext_id = str(row['tashqi_id'] or '')
+            if synced_unread.get(ext_id, 0) == 0:
+                c_rst.execute("UPDATE suhbatlar SET oqilmagan=0 WHERE id=?", (row['id'],))
+                cleared += 1
+        if cleared:
+            c_rst.commit()
+            print(f'[{firma}/{user}] {cleared} ta eskirgan soxta oqilmagan belgi tozalandi', flush=True)
+        c_rst.close()
     except Exception as e:
         print(f'[{firma}/{user}] XATO initial_dialog_sync:', e, flush=True)
     print(f'[{firma}/{user}] Sinxron tayyor: {synced_chats} chat, {synced_msgs} yangi xabar', flush=True)

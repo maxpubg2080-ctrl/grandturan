@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, ImagePlus, Layers, Moon, Palette, RotateCcw, Sparkles, Sun, Trash2 } from 'lucide-react';
+import { Bell, ImagePlus, Layers, Moon, Palette, RotateCcw, Sparkles, Sun, Trash2, Volume2, VolumeX } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { PresetThumbnail } from './PresetThumbnail';
 import { Locale } from '../shared/i18n-core';
+import { getSceneSoundProfile, getSoundLabel } from '../shared/ambient-audio';
+import { ambientAudio, readAmbientEnabled, readAmbientVolume, writeAmbientEnabled, writeAmbientVolume } from '../lib/ambientAudio';
 import {
   ACCENT_PRESETS,
   BACKGROUND_PRESETS,
@@ -46,6 +48,129 @@ export function LanguageSwitcher() {
           {lang.toUpperCase()}
         </button>
       ))}
+    </div>
+  );
+}
+
+export function AmbientSoundButton() {
+  const { design, resolvedTheme, locale } = useApp();
+  const [enabled, setEnabled] = useState<boolean>(() => readAmbientEnabled());
+  const [volume, setVolume] = useState<number>(() => readAmbientVolume());
+  const [open, setOpen] = useState(false);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  const profile = getSceneSoundProfile(design.background, resolvedTheme);
+  const label = getSoundLabel(profile, locale);
+
+  useEffect(() => {
+    ambientAudio.setState(enabled, profile.kind, volume);
+  }, [enabled, profile.kind, volume]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (popRef.current && !popRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [open]);
+
+  const toggleSound = () => {
+    const next = !enabled;
+    setEnabled(next);
+    writeAmbientEnabled(next);
+  };
+
+  const changeVolume = (nextVol: number) => {
+    setVolume(nextVol);
+    writeAmbientVolume(nextVol);
+    if (!enabled && nextVol > 0) {
+      setEnabled(true);
+      writeAmbientEnabled(true);
+    }
+  };
+
+  const titleText =
+    locale === 'ru'
+      ? enabled
+        ? `Звук: ${label} (нажмите для отключения)`
+        : `Включить звук фона: ${label}`
+      : locale === 'en'
+        ? enabled
+          ? `Sound: ${label} (click to mute)`
+          : `Enable ambient sound: ${label}`
+        : enabled
+          ? `Fon ovozi: ${label} (o'chirish)`
+          : `Fon ovozini yoqish: ${label}`;
+
+  return (
+    <div className="relative shrink-0" ref={popRef}>
+      <div className="inline-flex items-center rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface)] overflow-hidden">
+        <button
+          type="button"
+          onClick={toggleSound}
+          aria-label={titleText}
+          aria-pressed={enabled}
+          title={titleText}
+          data-testid="ambient-sound-toggle"
+          className={`inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-medium cursor-pointer transition-colors ${
+            enabled
+              ? 'bg-[var(--accent-weak)] text-[var(--accent)]'
+              : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+          }`}
+        >
+          {enabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+          <span className="hidden xl:inline max-w-[96px] truncate">
+            {enabled ? label : locale === 'ru' ? 'Без звука' : locale === 'en' ? 'Muted' : 'Ovozsiz'}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-label={locale === 'ru' ? 'Громкость фона' : locale === 'en' ? 'Ambient volume' : 'Ovoz balandligi'}
+          title={locale === 'ru' ? 'Громкость фона' : locale === 'en' ? 'Ambient volume' : 'Ovoz balandligi'}
+          className="px-1.5 py-1.5 border-l border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] text-[10px] cursor-pointer"
+        >
+          {Math.round(volume * 100)}%
+        </button>
+      </div>
+
+      {open && (
+        <div className="fixed sm:absolute right-3 sm:right-0 top-14 sm:top-full sm:mt-2 w-[230px] z-50 gt-popover p-3.5 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[var(--text)] truncate">{label}</span>
+            <button
+              type="button"
+              onClick={toggleSound}
+              className="text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer shrink-0"
+            >
+              {enabled
+                ? locale === 'ru' ? 'Выкл' : locale === 'en' ? 'Mute' : "O'chirish"
+                : locale === 'ru' ? 'Вкл' : locale === 'en' ? 'Unmute' : 'Yoqish'}
+            </button>
+          </div>
+          <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+            <div className="flex justify-between font-mono-num">
+              <span>{locale === 'ru' ? 'Громкость' : locale === 'en' ? 'Volume' : 'Balandlik'}</span>
+              <span>{Math.round(volume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              value={Math.round(volume * 100)}
+              onChange={(e) => changeVolume(Number(e.target.value) / 100)}
+              className="w-full accent-[var(--accent)] cursor-pointer"
+            />
+          </label>
+          <p className="text-[10px] text-[var(--text-muted)] leading-snug">
+            {locale === 'ru'
+              ? 'Звук автоматически подбирается под выбранный фон.'
+              : locale === 'en'
+                ? 'Sound adapts automatically to your active background scene.'
+                : 'Ovoz tanlangan orqa fon rasmi va animatsiyasiga mos ravishda o‘zgaradi.'}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
@@ -152,6 +277,9 @@ export function ThemeModeAndPalette({ compact = false }: { compact?: boolean }) 
           );
         })}
       </div>
+
+      {/* Ambient Sound Mute/Unmute Toggle */}
+      <AmbientSoundButton />
 
       {/* Color & Background Upload Popover Trigger */}
       <div className="relative">

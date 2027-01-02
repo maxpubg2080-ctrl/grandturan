@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Building2, FileSpreadsheet, Loader2, Plus, Receipt, Trash2, X } from 'lucide-react';
+import { Building2, FileSpreadsheet, Loader2, Pencil, Plus, Receipt, Trash2, X } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { Modal } from './UI';
 import { fmtDate, fmtMoney } from '../shared/i18n-core';
+import { computeExpenseDiff, ExpenseSnapshot, pickDiffLabel } from '../shared/deal-diff';
 
 interface ExpenseRow {
   id: number;
@@ -15,6 +16,10 @@ interface ExpenseRow {
   izoh: string;
   sana: string;
   yaratilgan: string;
+  avvalgi?: ExpenseSnapshot | null;
+  tahrir_soni?: number;
+  tahrir_vaqt?: string;
+  tahrir_kim_nom?: string;
 }
 
 function todayStr() {
@@ -31,27 +36,28 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
   const [totals, setTotals] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
   const [firms, setFirms] = useState<Array<{ id: number; nom: string }>>([]);
-  const [firmFilter, setFirmFilter] = useState('');
+  const [firmFilter, setFirmFilter] = useState(() => (user?.rol === 'ega' ? 'mine' : ''));
+  const [editedOnly, setEditedOnly] = useState(false);
+  const [expandedDiffId, setExpandedDiffId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [editingRow, setEditingRow] = useState<ExpenseRow | null>(null);
+  const [editForm, setEditForm] = useState({ summa: '', valyuta: 'UZS' as 'UZS' | 'USD', izoh: '', sana: todayStr() });
 
   const [summa, setSumma] = useState('');
   const [valyuta, setValyuta] = useState<'UZS' | 'USD'>('UZS');
   const [izoh, setIzoh] = useState('');
   const [sana, setSana] = useState(todayStr);
-  const [targetFirmId, setTargetFirmId] = useState('');
+  const [targetFirmId, setTargetFirmId] = useState('0');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!isOwner) return;
     apiFetch<Array<{ id: number; nom: string }>>('/api/firms')
       .then((res) => {
-        if (Array.isArray(res)) {
-          setFirms(res);
-          if (!targetFirmId && res[0]) setTargetFirmId(String(res[0].id));
-        }
+        if (Array.isArray(res)) setFirms(res);
       })
       .catch(() => undefined);
-  }, [apiFetch, isOwner, targetFirmId]);
+  }, [apiFetch, isOwner]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -86,7 +92,7 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
           valyuta,
           izoh: izoh.trim(),
           sana,
-          firma_id: isOwner ? Number(targetFirmId || user?.firma_id || 1) : undefined,
+          firma_id: isOwner ? Number(targetFirmId || 0) : undefined,
         }),
       });
       setSumma('');
@@ -111,6 +117,42 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
     }
   };
 
+  const openEditExpense = (row: ExpenseRow) => {
+    setEditingRow(row);
+    setEditForm({
+      summa: String(row.summa),
+      valyuta: row.valyuta === 'USD' ? 'USD' : 'UZS',
+      izoh: row.izoh,
+      sana: row.sana || todayStr(),
+    });
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRow) return;
+    const num = Number(editForm.summa);
+    if (!Number.isFinite(num) || num <= 0 || !editForm.izoh.trim()) return;
+    try {
+      await apiFetch(`/api/expenses/${editingRow.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          summa: num,
+          valyuta: editForm.valyuta,
+          izoh: editForm.izoh.trim(),
+          sana: editForm.sana,
+        }),
+      });
+      setEditingRow(null);
+      showToast(t('common.updated'));
+      await load();
+    } catch {
+      showToast(t('errors.server'));
+    }
+  };
+
+  const editedCount = rows.filter((r) => Number(r.tahrir_soni || 0) > 0).length;
+  const visibleRows = editedOnly ? rows.filter((r) => Number(r.tahrir_soni || 0) > 0) : rows;
+
   const exportUrl =
     isOwner && firmFilter
       ? `/api/export/expenses.xlsx?firma_id=${firmFilter}&til=${locale}`
@@ -132,19 +174,38 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {isOwner && firms.length > 0 && (
+            {isBossOrOwner && (
+              <button
+                type="button"
+                onClick={() => setEditedOnly((v) => !v)}
+                data-testid="expenses-edited-filter"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border cursor-pointer transition-colors ${
+                  editedOnly
+                    ? 'border-[var(--warning)] bg-[var(--warning-weak)] text-[var(--warning)]'
+                    : editedCount > 0
+                      ? 'border-[var(--warning)]/60 bg-[var(--surface)] text-[var(--warning)] hover:bg-[var(--warning-weak)]'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)]'
+                }`}
+              >
+                <Pencil size={11} />
+                <span>{locale === 'ru' ? 'Изменённые' : locale === 'en' ? 'Edited' : 'Faqat tahrirlanganlar'}</span>
+                <span className="font-mono-num text-[10px]">({editedCount})</span>
+              </button>
+            )}
+            {isOwner && (
               <select
                 value={firmFilter}
                 onChange={(e) => setFirmFilter(e.target.value)}
                 aria-label="Firma"
                 className="gt-input px-2.5 py-1.5 text-xs"
               >
-                <option value="">Barcha firmalar</option>
+                <option value="mine">{locale === 'ru' ? 'Мои (Владелец)' : locale === 'en' ? 'Mine (Owner)' : "O'zimniki (Ega)"}</option>
                 {firms.map((f) => (
                   <option key={f.id} value={String(f.id)}>
                     {f.nom}
                   </option>
                 ))}
+                <option value="all">{locale === 'ru' ? 'Все компании' : locale === 'en' ? 'All companies' : 'Barcha firmalar'}</option>
               </select>
             )}
             <div className="px-3 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-mono-num">
@@ -166,7 +227,7 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
 
       {/* Manual daily expense entry form */}
       <form onSubmit={handleAdd} className="gt-card p-4 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
-        {isOwner && firms.length > 0 && (
+        {isOwner && (
           <label className="sm:col-span-2 space-y-1 text-[11px] text-[var(--text-muted)]">
             <span>Firma</span>
             <select
@@ -174,6 +235,7 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
               onChange={(e) => setTargetFirmId(e.target.value)}
               className="gt-input w-full px-2.5 py-2 text-xs"
             >
+              <option value="0">{locale === 'ru' ? 'Мои (Владелец)' : locale === 'en' ? 'Mine (Owner)' : "O'zimniki (Ega)"}</option>
               {firms.map((f) => (
                 <option key={f.id} value={String(f.id)}>
                   {f.nom}
@@ -215,7 +277,7 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
             className="gt-input w-full px-2.5 py-2 text-xs font-mono-num"
           />
         </label>
-        <label className={`${isOwner && firms.length > 0 ? 'sm:col-span-3' : 'sm:col-span-5'} space-y-1 text-[11px] text-[var(--text-muted)]`}>
+        <label className={`${isOwner ? 'sm:col-span-3' : 'sm:col-span-5'} space-y-1 text-[11px] text-[var(--text-muted)]`}>
           <span>Nima uchun olindi / izoh *</span>
           <input
             type="text"
@@ -259,15 +321,20 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
                     <Loader2 size={16} className="animate-spin inline" />
                   </td>
                 </tr>
-              ) : rows.length === 0 ? (
+              ) : visibleRows.length === 0 ? (
                 <tr>
                   <td colSpan={isOwner ? 6 : 5} className="text-center py-8 text-[var(--text-muted)]">
                     Hozircha rasxod yozilmagan
                   </td>
                 </tr>
               ) : (
-                rows.map((r) => (
-                  <tr key={r.id}>
+                visibleRows.map((r) => {
+                  const isEdited = Number(r.tahrir_soni || 0) > 0;
+                  const diffs = isEdited ? computeExpenseDiff(r.avvalgi, r) : [];
+                  const showDiff = expandedDiffId === r.id;
+                  return (
+                  <React.Fragment key={r.id}>
+                  <tr>
                     <td className="font-mono-num whitespace-nowrap text-[var(--text-muted)]">{fmtDate(r.sana)}</td>
                     {isOwner && (
                       <td className="whitespace-nowrap text-[var(--accent)]">
@@ -277,7 +344,23 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
                       </td>
                     )}
                     <td className="font-medium text-[var(--text)] whitespace-nowrap">{r.masul_nom || '—'}</td>
-                    <td className="text-[var(--text-secondary)]">{r.izoh}</td>
+                    <td className="text-[var(--text-secondary)]">
+                      <div>{r.izoh}</div>
+                      {isBossOrOwner && isEdited && (
+                        <button
+                          type="button"
+                          onClick={() => setExpandedDiffId((prev) => (prev === r.id ? null : r.id))}
+                          data-testid={`expense-edited-badge-${r.id}`}
+                          className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] border border-[var(--warning)]/60 bg-[var(--warning-weak)] text-[10px] font-semibold text-[var(--warning)] cursor-pointer"
+                        >
+                          <Pencil size={9} />
+                          {locale === 'ru' ? `Изменено (${r.tahrir_soni})` : locale === 'en' ? `Edited (${r.tahrir_soni})` : `Tahrirlangan (${r.tahrir_soni})`}
+                          <span className="underline ml-0.5">
+                            {showDiff ? 'yopish' : 'avvalgi → yangi'}
+                          </span>
+                        </button>
+                      )}
+                    </td>
                     <td className="text-right font-mono-num font-bold text-[var(--danger)] whitespace-nowrap">
                       -{fmtMoney(r.summa, r.valyuta === 'USD' ? 'USD' : 'UZS')}
                     </td>
@@ -302,24 +385,119 @@ export function ExpensesPanel({ compact = false }: { compact?: boolean }) {
                           </button>
                         </div>
                       ) : (
-                        <button
-                          type="button"
-                          disabled={readOnly}
-                          onClick={() => setConfirmDeleteId(r.id)}
-                          aria-label={`O'chirish: ${r.izoh}`}
-                          className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
-                        >
-                          <Trash2 size={13} />
-                        </button>
+                        <div className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            disabled={readOnly}
+                            onClick={() => openEditExpense(r)}
+                            aria-label={`Tahrirlash: ${r.izoh}`}
+                            className="p-1 text-[var(--text-muted)] hover:text-[var(--accent)] cursor-pointer"
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={readOnly}
+                            onClick={() => setConfirmDeleteId(r.id)}
+                            aria-label={`O'chirish: ${r.izoh}`}
+                            className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
                       )}
                     </td>
                   </tr>
-                ))
+                  {isBossOrOwner && isEdited && showDiff && (
+                    <tr className="bg-[var(--warning-weak)]/40">
+                      <td colSpan={isOwner ? 6 : 5} className="px-4 py-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-[var(--warning)]">
+                            {locale === 'ru' ? 'Было → Стало' : locale === 'en' ? 'Previous → New' : 'Avvalgi → Tahrirlangan'}
+                            {r.tahrir_kim_nom ? ` · ${r.tahrir_kim_nom}` : ''}
+                            {r.tahrir_vaqt ? ` · ${r.tahrir_vaqt}` : ''}:
+                          </span>
+                          {diffs.map((df) => (
+                            <span key={df.key} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[5px] border border-[var(--border)] bg-[var(--surface)] font-mono-num text-[11px]">
+                              <span className="font-sans text-[var(--text-secondary)]">{pickDiffLabel(df, locale)}:</span>
+                              <span className="line-through text-[var(--danger)]">{df.before}</span>
+                              <span className="text-[var(--text-muted)]">→</span>
+                              <span className="font-bold text-[var(--success)]">{df.after}</span>
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </React.Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>
         </div>
       </div>
+
+      {/* Edit Expense Modal */}
+      <Modal open={Boolean(editingRow)} title="Rasxodni tahrirlash" onClose={() => setEditingRow(null)}>
+        <form onSubmit={handleSaveEdit} className="space-y-3">
+          <div className="grid grid-cols-3 gap-2.5">
+            <label className="col-span-2 space-y-1 text-xs text-[var(--text-muted)]">
+              <span>Summa *</span>
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                required
+                value={editForm.summa}
+                onChange={(e) => setEditForm({ ...editForm, summa: e.target.value })}
+                className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+              />
+            </label>
+            <label className="space-y-1 text-xs text-[var(--text-muted)]">
+              <span>Valyuta</span>
+              <select
+                value={editForm.valyuta}
+                onChange={(e) => setEditForm({ ...editForm, valyuta: e.target.value === 'USD' ? 'USD' : 'UZS' })}
+                className="gt-input w-full px-2.5 py-2 text-sm"
+              >
+                <option value="UZS">UZS</option>
+                <option value="USD">USD</option>
+              </select>
+            </label>
+          </div>
+          <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+            <span>Sana</span>
+            <input
+              type="date"
+              value={editForm.sana}
+              onChange={(e) => setEditForm({ ...editForm, sana: e.target.value })}
+              className="gt-input w-full px-3 py-2 text-sm font-mono-num"
+            />
+          </label>
+          <label className="block space-y-1 text-xs text-[var(--text-muted)]">
+            <span>Sabab / Izoh *</span>
+            <input
+              type="text"
+              required
+              value={editForm.izoh}
+              onChange={(e) => setEditForm({ ...editForm, izoh: e.target.value })}
+              className="gt-input w-full px-3 py-2 text-sm"
+            />
+          </label>
+          <p className="text-[11px] text-[var(--text-muted)]">
+            Tahrirlanganda avvalgi qiymat saqlanadi va boshliqqa ko‘rinadi.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setEditingRow(null)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+              {t('common.cancel')}
+            </button>
+            <button type="submit" className="gt-btn-primary px-4 py-2 text-xs cursor-pointer">
+              {t('common.save')}
+            </button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

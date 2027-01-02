@@ -178,17 +178,21 @@ export function DebtsPage({ onNavigate }: { onNavigate: (path: string) => void }
   );
 }
 
-// ---------------- TASKS (+ TEKSHIRUV TAB) ----------------
-export function TasksPage() {
+// ---------------- TASKS (+ ESLATMALAR & TEKSHIRUV TABS) ----------------
+export function TasksPage({ initialTab = 'tasks' }: { initialTab?: 'tasks' | 'reminders' | 'health' }) {
   const { t, user, apiFetch, showToast, readOnly } = useApp();
   const canAssign = user?.rol === 'boshliq' || user?.rol === 'ega';
-  const [subTab, setSubTab] = useState<'tasks' | 'health'>('tasks');
+  const [subTab, setSubTab] = useState<'tasks' | 'reminders' | 'health'>(initialTab === 'reminders' && !canAssign ? 'tasks' : initialTab);
   const [tasks, setTasks] = useState<Array<{ id: number; matn: string; muddat: string; bajarildi: number; mijoz_nom: string; masul_nom: string }>>([]);
   const [employees, setEmployees] = useState<Array<{ id: number; ism: string; rol: string }>>([]);
   const [assignId, setAssignId] = useState('');
   const [matn, setMatn] = useState('');
   const [muddat, setMuddat] = useState(new Date().toISOString().slice(0, 10));
   const today = new Date().toISOString().slice(0, 10);
+
+  useEffect(() => {
+    setSubTab(initialTab === 'reminders' && !canAssign ? 'tasks' : initialTab);
+  }, [initialTab, canAssign]);
 
   const load = useCallback(() => {
     apiFetch<typeof tasks>('/api/tasks').then(setTasks).catch(() => undefined);
@@ -230,20 +234,25 @@ export function TasksPage() {
     }
   };
 
+  const tabOptions = [
+    { value: 'tasks', label: t('nav.tasks') },
+    ...(canAssign ? [{ value: 'reminders', label: t('nav.reminders') }] : []),
+    { value: 'health', label: t('nav.health') },
+  ];
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <SegmentedTabs
           value={subTab}
-          onChange={(v) => setSubTab(v as 'tasks' | 'health')}
-          options={[
-            { value: 'tasks', label: t('nav.tasks') },
-            { value: 'health', label: t('nav.health') },
-          ]}
+          onChange={(v) => setSubTab(v as 'tasks' | 'reminders' | 'health')}
+          options={tabOptions}
         />
       </div>
 
-      {subTab === 'health' ? (
+      {subTab === 'reminders' && canAssign ? (
+        <RemindersPage />
+      ) : subTab === 'health' ? (
         <HealthPage />
       ) : (
         <>

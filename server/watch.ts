@@ -71,54 +71,6 @@ async function flightReminders() {
   }
 }
 
-async function unansweredDigest() {
-  const cutoff = iso(-30 * 60 * 1000);
-  const rows = db
-    .prepare(
-      `SELECT id, firma_id, masul_id, ism, oxirgi_matn, oxirgi_vaqt FROM suhbatlar
-       WHERE oqilmagan > 0 AND masul_id IS NOT NULL
-         AND tashqi_id NOT IN ('777000','42777')
-         AND oxirgi_vaqt != '' AND oxirgi_vaqt < ?
-       ORDER BY oxirgi_vaqt ASC LIMIT 60`
-    )
-    .all(cutoff) as Array<{
-      id: number;
-      firma_id: number;
-      masul_id: number;
-      ism: string;
-      oxirgi_matn: string;
-      oxirgi_vaqt: string;
-    }>;
-  if (!rows.length) return;
-
-  // Group strictly per user (masul_id) — NEVER broadcast one user's private chats to another!
-  const byUser = new Map<number, typeof rows>();
-  for (const r of rows) {
-    const arr = byUser.get(r.masul_id) || [];
-    arr.push(r);
-    byUser.set(r.masul_id, arr);
-  }
-
-  for (const [userId, list] of byUser) {
-    const chat = getUserTgChat(userId);
-    if (!chat) continue;
-    const token = firmToken(list[0].firma_id || null);
-    if (!token) continue;
-    const hourKey = `digest_u${userId}_${nowIso().slice(0, 13)}`;
-    if (!once(hourKey)) continue;
-    const lines = list.slice(0, 8).map((r, i) => {
-      const ts = new Date(r.oxirgi_vaqt.replace(' ', 'T') + '+05:00').getTime();
-      const mins = Math.max(1, Math.round((Date.now() - ts) / 60000));
-      return `${i + 1}) <b>${r.ism || 'Mijoz'}</b> — ${mins} daq javobsiz\n   «${String(r.oxirgi_matn || '').slice(0, 60)}»`;
-    });
-    await tgSend(
-      token,
-      chat,
-      `⏳ <b>${list.length} ta javobsiz shaxsiy suhbatingiz</b>\n\n${lines.join('\n')}\n\n/tahlil yozsangiz AI tayyor javob tahririni yuboradi.`
-    );
-  }
-}
-
 let started = false;
 
 export function startWatchers() {

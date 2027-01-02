@@ -21,6 +21,7 @@ import { adjacentStage, PIPELINE_STAGES, summarizePipeline } from '../shared/pip
 import { computeDealsSummary, convertDealAmount } from '../shared/fx';
 import { KpiPage } from './KpiPage';
 import { ExpensesPanel } from '../components/ExpensesPanel';
+import { computeDealDiff, DealSnapshot, pickDiffLabel } from '../shared/deal-diff';
 
 interface DealRow {
   id: number;
@@ -48,6 +49,10 @@ interface DealRow {
   masul_nom: string;
   masul_rol?: string;
   portal_token: string;
+  avvalgi?: DealSnapshot | null;
+  tahrir_soni?: number;
+  tahrir_vaqt?: string;
+  tahrir_kim_nom?: string;
 }
 
 interface ClientOpt {
@@ -129,6 +134,9 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const [proposalDeal, setProposalDeal] = useState<DealRow | null>(null);
   const [propLang, setPropLang] = useState(locale);
   const [propTerms, setPropTerms] = useState('');
+  const [editedOnly, setEditedOnly] = useState(false);
+  const [expandedDiffId, setExpandedDiffId] = useState<number | null>(null);
+  const [confirmDeleteDeal, setConfirmDeleteDeal] = useState<DealRow | null>(null);
 
   useEffect(() => {
     setQuery(initialQuery);
@@ -159,9 +167,14 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
     }
   };
 
-  const pipelineSummary = useMemo(() => summarizePipeline(deals), [deals]);
-  const summary = useMemo(() => computeDealsSummary(deals), [deals]);
-  const unpaidDeals = useMemo(() => deals.filter((d) => Number(d.qarz || 0) > 0), [deals]);
+  const editedCount = useMemo(() => deals.filter((d) => Number(d.tahrir_soni || 0) > 0).length, [deals]);
+  const visibleDeals = useMemo(
+    () => (editedOnly ? deals.filter((d) => Number(d.tahrir_soni || 0) > 0) : deals),
+    [deals, editedOnly]
+  );
+  const pipelineSummary = useMemo(() => summarizePipeline(visibleDeals), [visibleDeals]);
+  const summary = useMemo(() => computeDealsSummary(visibleDeals), [visibleDeals]);
+  const unpaidDeals = useMemo(() => visibleDeals.filter((d) => Number(d.qarz || 0) > 0), [visibleDeals]);
 
   const [form, setForm] = useState({
     firma_id: '',
@@ -224,7 +237,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   const ownerFirmGroups = useMemo(() => {
     if (!isOwner) return [] as Array<{ firmId: string; firmName: string; deals: DealRow[]; profitUsd: number; bruttoUsd: number }>;
     const map = new Map<string, { firmId: string; firmName: string; deals: DealRow[]; profitUsd: number; bruttoUsd: number; sortOrder: number }>();
-    for (const d of deals) {
+    for (const d of visibleDeals) {
       const isMine = Number(d.masul_id) === Number(user?.id) || d.masul_rol === 'ega' || Number(d.firma_id || 0) === 0;
       const key = isMine ? 'mine' : String(Number(d.firma_id || 0));
       const fid = Number(d.firma_id || 0);
@@ -250,7 +263,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
       map.set(key, existing);
     }
     return Array.from(map.values()).sort((a, b) => a.sortOrder - b.sortOrder);
-  }, [isOwner, deals, firms, user?.id, locale]);
+  }, [isOwner, visibleDeals, firms, user?.id, locale]);
 
   const ownerFirmChipStats = useMemo(() => {
     const map = new Map<number, number>();
@@ -378,9 +391,14 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
   };
 
   const handleDelete = async (d: DealRow) => {
-    if (!window.confirm(t('deals.delete_confirm'))) return;
+    setConfirmDeleteDeal(d);
+  };
+
+  const executeDelete = async () => {
+    if (!confirmDeleteDeal) return;
     try {
-      await apiFetch(`/api/deals/${d.id}`, { method: 'DELETE' });
+      await apiFetch(`/api/deals/${confirmDeleteDeal.id}`, { method: 'DELETE' });
+      setConfirmDeleteDeal(null);
       showToast(t('common.deleted'));
       load();
     } catch (err) {
@@ -522,7 +540,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
             onClick={() => setSelectedFirmId('all')}
             className={`px-3 py-1 rounded-[var(--radius-sm)] text-xs font-semibold border transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
               selectedFirmId === 'all'
-                ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
+                ? 'border-[var(--accent)] bg-[var(--accent)] text-white'
                 : 'border-[var(--border)] text-[var(--text-secondary)] hover:bg-[var(--surface-subtle)]'
             }`}
           >
@@ -666,6 +684,26 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
             </div>
           )}
         </div>
+
+        {/* Bonus Boss/Owner feature: instant filter for staff-edited deals */}
+        {canSeeKpi && (
+          <button
+            type="button"
+            onClick={() => setEditedOnly((v) => !v)}
+            data-testid="deals-edited-filter"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[var(--radius-sm)] text-xs font-semibold border cursor-pointer transition-colors ${
+              editedOnly
+                ? 'border-[var(--warning)] bg-[var(--warning-weak)] text-[var(--warning)]'
+                : editedCount > 0
+                  ? 'border-[var(--warning)]/60 bg-[var(--surface)] text-[var(--warning)] hover:bg-[var(--warning-weak)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]'
+            }`}
+          >
+            <Pencil size={12} />
+            <span>{locale === 'ru' ? 'Только изменённые' : locale === 'en' ? 'Edited only' : 'Faqat tahrirlanganlar'}</span>
+            <span className="font-mono-num text-[10px]">({editedCount})</span>
+          </button>
+        )}
       </div>
 
       {/* Main Content: Empty / Kanban / Spacious Table */}
@@ -676,7 +714,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
           <div className="grid grid-cols-5 gap-3 min-w-[980px]">
             {PIPELINE_STAGES.map((st) => {
               const stSummary = pipelineSummary.stages.find((s) => s.stage === st);
-              const colDeals = deals.filter((d) => d.bosqich === st);
+              const colDeals = visibleDeals.filter((d) => d.bosqich === st);
               const isDropTarget = dragOverStage === st;
               return (
                 <div
@@ -783,7 +821,7 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
         </div>
       ) : (
         <div className="space-y-4">
-          {(isOwner && selectedFirmId === 'all' ? ownerFirmGroups : [{ firmId: 'single', firmName: '', deals, profitUsd: 0, bruttoUsd: 0 }]).map((grp) => (
+          {(isOwner && selectedFirmId === 'all' ? ownerFirmGroups : [{ firmId: 'single', firmName: '', deals: visibleDeals, profitUsd: 0, bruttoUsd: 0 }]).map((grp) => (
             <div key={grp.firmId} className="gt-card overflow-hidden">
               {isOwner && selectedFirmId === 'all' && (
                 <div className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--surface-subtle)] flex flex-wrap items-center justify-between gap-2">
@@ -826,9 +864,12 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                     {grp.deals.map((d) => {
                       const clientPrimary = d.mijoz_tg || d.mijoz_nom || `#${d.id}`;
                       const serviceLabel = t(`deals.type.${d.tur}`);
+                      const isEdited = Number(d.tahrir_soni || 0) > 0;
+                      const diffs = isEdited ? computeDealDiff(d.avvalgi, d) : [];
+                      const showDiff = expandedDiffId === d.id;
                       return (
+                        <React.Fragment key={d.id}>
                         <tr
-                          key={d.id}
                           onClick={() => !readOnly && openDebtModal(d)}
                           className={!readOnly ? 'cursor-pointer' : undefined}
                         >
@@ -843,11 +884,30 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                           <td className="font-semibold text-[var(--text)] whitespace-nowrap max-w-[180px] truncate">
                             {d.masul_nom || '—'}
                           </td>
-                          <td className="max-w-[260px]">
+                          <td className="max-w-[290px]">
                             <div className="text-[var(--text)] truncate">
                               <span className="text-[var(--text-muted)]">{serviceLabel}</span>
                               {d.yonalish ? ` · ${d.yonalish}` : ''}
                             </div>
+                            {canSeeKpi && isEdited && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setExpandedDiffId((prev) => (prev === d.id ? null : d.id));
+                                }}
+                                data-testid={`deal-edited-badge-${d.id}`}
+                                className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[5px] border border-[var(--warning)]/60 bg-[var(--warning-weak)] text-[10px] font-semibold text-[var(--warning)] cursor-pointer"
+                              >
+                                <Pencil size={9} />
+                                {locale === 'ru' ? `Изменено (${d.tahrir_soni})` : locale === 'en' ? `Edited (${d.tahrir_soni})` : `Tahrirlangan (${d.tahrir_soni})`}
+                                <span className="underline ml-0.5">
+                                  {showDiff
+                                    ? locale === 'ru' ? 'скрыть' : locale === 'en' ? 'hide' : 'yopish'
+                                    : locale === 'ru' ? 'было → стало' : locale === 'en' ? 'diff' : 'avvalgi → yangi'}
+                                </span>
+                              </button>
+                            )}
                             {d.qarz > 0 && (
                               <div className="text-[11px] font-mono-num text-[var(--danger)] font-medium mt-0.5">
                                 {t('deals.debt')}: {fmtMoney(d.qarz, d.valyuta)}
@@ -933,6 +993,34 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
                             </div>
                           </td>
                         </tr>
+                        {canSeeKpi && isEdited && showDiff && (
+                          <tr className="bg-[var(--warning-weak)]/40">
+                            <td colSpan={isOwner ? 9 : 8} className="px-4 py-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                <span className="font-semibold text-[var(--warning)]">
+                                  {locale === 'ru' ? 'История последнего изменения' : locale === 'en' ? 'Last edit comparison' : 'Oxirgi tahrir solishtirmasi'}
+                                  {d.tahrir_kim_nom ? ` · ${d.tahrir_kim_nom}` : ''}
+                                  {d.tahrir_vaqt ? ` · ${d.tahrir_vaqt}` : ''}
+                                </span>
+                              </div>
+                              {diffs.length === 0 ? (
+                                <span className="text-[var(--text-muted)]">—</span>
+                              ) : (
+                                <div className="flex flex-wrap gap-2">
+                                  {diffs.map((df) => (
+                                    <span key={df.key} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] font-mono-num text-[11px]">
+                                      <span className="font-sans font-semibold text-[var(--text-secondary)]">{pickDiffLabel(df, locale)}:</span>
+                                      <span className="line-through text-[var(--danger)]">{df.before}</span>
+                                      <span className="text-[var(--text-muted)]">→</span>
+                                      <span className="font-bold text-[var(--success)]">{df.after}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
                       );
                     })}
                   </tbody>
@@ -1308,6 +1396,26 @@ export function DealsPage({ onNavigate, initialQuery = '' }: { onNavigate: (path
               >
                 <FileText size={14} /> {t('proposal.open_pdf')}
               </a>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* In-app Delete Confirmation Modal */}
+      <Modal open={Boolean(confirmDeleteDeal)} title={t('common.delete')} onClose={() => setConfirmDeleteDeal(null)}>
+        {confirmDeleteDeal && (
+          <div className="space-y-4 text-sm">
+            <p className="text-[var(--text-secondary)]">{t('deals.delete_confirm')}</p>
+            <div className="rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] p-3 text-xs">
+              <strong>#{confirmDeleteDeal.id}</strong> · {confirmDeleteDeal.yonalish} · {fmtMoney(confirmDeleteDeal.summa, confirmDeleteDeal.valyuta)}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setConfirmDeleteDeal(null)} className="gt-btn-secondary px-4 py-2 text-xs cursor-pointer">
+                {t('common.cancel')}
+              </button>
+              <button type="button" onClick={executeDelete} className="px-4 py-2 text-xs font-semibold rounded-[var(--radius-sm)] bg-[var(--danger)] text-white cursor-pointer">
+                {t('common.delete')}
+              </button>
             </div>
           </div>
         )}

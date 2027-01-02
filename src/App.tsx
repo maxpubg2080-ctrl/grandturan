@@ -15,7 +15,6 @@ const KpiPage = lazy(() => import('./pages/KpiPage').then((m) => ({ default: m.K
 const CashPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.CashPage })));
 const DebtsPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.DebtsPage })));
 const HealthPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.HealthPage })));
-const RemindersPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.RemindersPage })));
 const ReportsPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.ReportsPage })));
 const TasksPage = lazy(() => import('./pages/OpsPages').then((m) => ({ default: m.TasksPage })));
 const AuditPage = lazy(() => import('./pages/AdminPages').then((m) => ({ default: m.AuditPage })));
@@ -139,8 +138,8 @@ function Router() {
     pageTitle = t('reports.title');
     content = canAccessRoute(user.rol, 'hisobot') ? <ReportsPage onNavigate={navigate} /> : deny;
   } else if (pathname === '/eslatmalar') {
-    pageTitle = t('reminders.title');
-    content = canAccessRoute(user.rol, 'eslatmalar') ? <RemindersPage /> : deny;
+    pageTitle = t('tasks.title');
+    content = canAccessRoute(user.rol, 'eslatmalar') ? <TasksPage initialTab="reminders" /> : deny;
   } else if (pathname === '/tekshiruv') {
     pageTitle = t('health.title');
     content = <HealthPage />;

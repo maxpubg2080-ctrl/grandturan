@@ -90,7 +90,6 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'aviabilet', path: '/aviabilet', labelKey: 'nav.tickets', icon: Plane, scopeKey: 'aviabilet' },
   { key: 'oquv', path: '/oquv', labelKey: 'nav.course', icon: GraduationCap, scopeKey: 'oquv' },
   { key: 'hisobot', path: '/hisobot', labelKey: 'nav.reports', icon: BarChart3, scopeKey: 'hisobot' },
-  { key: 'eslatmalar', path: '/eslatmalar', labelKey: 'nav.reminders', icon: Bell, scopeKey: 'eslatmalar' },
   { key: 'xodimlar', path: '/xodimlar', labelKey: 'nav.employees', icon: Users, scopeKey: 'xodimlar' },
   { key: 'arxiv', path: '/arxiv', labelKey: 'nav.archive', icon: Archive, scopeKey: 'arxiv' },
   { key: 'support', path: '/support', labelKey: 'nav.support', icon: Headphones, scopeKey: 'support' },

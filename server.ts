@@ -1447,11 +1447,13 @@ app.get('/api/deals', requireAuth, (req, res) => {
                     COALESCE(NULLIF(m.telefon,''), s.mijoz_tel, '') as mijoz_tel,
                     COALESCE(NULLIF(s.mijoz_viloyat,''), m.viloyat, '') as mijoz_viloyat,
                     m.telegram as mijoz_telegram, u.ism as masul_nom, u.rol as masul_rol,
+                    eu.ism as tahrir_kim_nom,
                     COALESCE((SELECT SUM(p.summa) FROM tolovlar p WHERE p.savdo_id = s.id), 0) as tolangan
              FROM savdolar s
              LEFT JOIN firmalar f ON f.id = s.firma_id
              LEFT JOIN mijozlar m ON m.id = s.mijoz_id
              LEFT JOIN users u ON u.id = s.masul_id
+             LEFT JOIN users eu ON eu.id = s.tahrir_kim_id
              WHERE ${sc.sql}`;
   const params: Array<string | number> = [...sc.params];
   if (stage && stage !== 'all') {
@@ -1485,6 +1487,15 @@ app.get('/api/deals', requireAuth, (req, res) => {
   }
   const enriched = rows.map((r) => {
     const isOwnerOwned = String(r.masul_rol || '') === 'ega' || Number(r.firma_id || 0) === 0;
+    let avvalgi: Record<string, unknown> | null = null;
+    if (r.avvalgi_json) {
+      try {
+        const parsed = JSON.parse(String(r.avvalgi_json));
+        if (parsed && typeof parsed === 'object') avvalgi = parsed as Record<string, unknown>;
+      } catch {
+        avvalgi = null;
+      }
+    }
     return {
       ...r,
       firma_nom: isOwnerOwned ? "O'zimniki (Ega)" : String(r.firma_nom || `Firma #${r.firma_id}`),
@@ -1494,6 +1505,10 @@ app.get('/api/deals', requireAuth, (req, res) => {
       mijoz_tg: String(r.mijoz_tg || r.mijoz_telegram || ''),
       foyda: Number(r.summa || 0) - Number(r.xarajat || 0),
       qarz: Math.max(0, Number(r.summa || 0) - Number(r.tolangan || 0)),
+      avvalgi,
+      tahrir_soni: Number(r.tahrir_soni || 0),
+      tahrir_vaqt: String(r.tahrir_vaqt || ''),
+      tahrir_kim_nom: String(r.tahrir_kim_nom || ''),
     };
   });
   res.json(enriched);
@@ -1685,32 +1700,98 @@ app.put('/api/deals/:id', requireAuth, requireWriteAllowed, (req, res) => {
   const nextMijozTel = b.mijoz_tel !== undefined ? String(b.mijoz_tel || '').trim().slice(0, 60) : String(old.mijoz_tel || '');
   const nextMijozViloyat = b.mijoz_viloyat !== undefined ? String(b.mijoz_viloyat || '').trim().slice(0, 100) : String(old.mijoz_viloyat || '');
 
-  db.prepare(
-    `UPDATE savdolar
-     SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, mijoz_ism = ?, mijoz_tel = ?, mijoz_viloyat = ?, summa = ?, xarajat = ?, valyuta = ?, bosqich = ?, muddat = ?, qarz_muddat = ?, oxirgi_harakat = ?
-     WHERE id = ? AND firma_id = ?`
-  ).run(
-    nextClientId,
-    String(b.tur ?? old.tur),
-    String(b.yonalish ?? old.yonalish),
-    String(b.nom ?? b.yonalish ?? old.nom),
-    Math.max(1, Number(b.odam ?? old.odam)),
-    String(b.mijoz_tg ?? old.mijoz_tg),
-    nextMijozIsm,
-    nextMijozTel,
-    nextMijozViloyat,
-    nextSumma,
-    nextXarajat,
-    String(b.valyuta ?? old.valyuta),
-    String(b.bosqich ?? old.bosqich),
-    String(b.muddat ?? old.muddat),
-    String(b.qarz_muddat ?? old.qarz_muddat ?? ''),
-    nowIso(),
-    id,
-    Number(old.firma_id)
-  );
+  const nextTur = String(b.tur ?? old.tur);
+  const nextYonalish = String(b.yonalish ?? old.yonalish);
+  const nextNom = String(b.nom ?? b.yonalish ?? old.nom);
+  const nextOdam = Math.max(1, Number(b.odam ?? old.odam));
+  const nextMijozTg = String(b.mijoz_tg ?? old.mijoz_tg);
+  const nextValyuta = String(b.valyuta ?? old.valyuta);
+  const nextBosqich = String(b.bosqich ?? old.bosqich);
+  const nextMuddat = String(b.muddat ?? old.muddat);
+  const nextQarzMuddat = String(b.qarz_muddat ?? old.qarz_muddat ?? '');
+
+  const prevSnap = {
+    summa: Number(old.summa || 0),
+    xarajat: Number(old.xarajat || 0),
+    yonalish: String(old.yonalish || ''),
+    odam: Number(old.odam || 1),
+    bosqich: String(old.bosqich || ''),
+    muddat: String(old.muddat || ''),
+    mijoz_ism: String(old.mijoz_ism || ''),
+    mijoz_tel: String(old.mijoz_tel || ''),
+    mijoz_tg: String(old.mijoz_tg || ''),
+    valyuta: String(old.valyuta || 'USD'),
+  };
+  const changed =
+    prevSnap.summa !== nextSumma ||
+    prevSnap.xarajat !== nextXarajat ||
+    prevSnap.yonalish !== nextYonalish ||
+    prevSnap.odam !== nextOdam ||
+    prevSnap.bosqich !== nextBosqich ||
+    prevSnap.muddat !== nextMuddat ||
+    prevSnap.mijoz_ism !== nextMijozIsm ||
+    prevSnap.mijoz_tel !== nextMijozTel ||
+    prevSnap.mijoz_tg !== nextMijozTg ||
+    prevSnap.valyuta !== nextValyuta;
+
+  const stamp = nowIso();
+  if (changed) {
+    db.prepare(
+      `UPDATE savdolar
+       SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, mijoz_ism = ?, mijoz_tel = ?, mijoz_viloyat = ?, summa = ?, xarajat = ?, valyuta = ?, bosqich = ?, muddat = ?, qarz_muddat = ?, oxirgi_harakat = ?,
+           avvalgi_json = ?, tahrir_soni = COALESCE(tahrir_soni, 0) + 1, tahrir_vaqt = ?, tahrir_kim_id = ?
+       WHERE id = ? AND firma_id = ?`
+    ).run(
+      nextClientId,
+      nextTur,
+      nextYonalish,
+      nextNom,
+      nextOdam,
+      nextMijozTg,
+      nextMijozIsm,
+      nextMijozTel,
+      nextMijozViloyat,
+      nextSumma,
+      nextXarajat,
+      nextValyuta,
+      nextBosqich,
+      nextMuddat,
+      nextQarzMuddat,
+      stamp,
+      JSON.stringify(prevSnap),
+      stamp,
+      user.id,
+      id,
+      Number(old.firma_id)
+    );
+  } else {
+    db.prepare(
+      `UPDATE savdolar
+       SET mijoz_id = ?, tur = ?, yonalish = ?, nom = ?, odam = ?, mijoz_tg = ?, mijoz_ism = ?, mijoz_tel = ?, mijoz_viloyat = ?, summa = ?, xarajat = ?, valyuta = ?, bosqich = ?, muddat = ?, qarz_muddat = ?, oxirgi_harakat = ?
+       WHERE id = ? AND firma_id = ?`
+    ).run(
+      nextClientId,
+      nextTur,
+      nextYonalish,
+      nextNom,
+      nextOdam,
+      nextMijozTg,
+      nextMijozIsm,
+      nextMijozTel,
+      nextMijozViloyat,
+      nextSumma,
+      nextXarajat,
+      nextValyuta,
+      nextBosqich,
+      nextMuddat,
+      nextQarzMuddat,
+      stamp,
+      id,
+      Number(old.firma_id)
+    );
+  }
   logAudit({ firma_id: Number(old.firma_id), kim_id: user.id, amal: 'update', jadval: 'savdolar', jadval_id: id, eski: old, yangi: b, ip: clientIp(req) });
-  res.json({ ok: true });
+  res.json({ ok: true, edited: changed });
 });
 
 // Direct payment / debt adjustment from Savdolar row modal
@@ -2119,20 +2200,16 @@ app.post('/api/cash', requireAuth, requireWriteAllowed, (req, res) => {
 // ---------------- DAILY EXPENSES (RASXODLAR) ----------------
 app.get('/api/expenses', requireAuth, (req, res) => {
   const { user } = getReqUser(req);
-  const sc = scopeSql('r', user);
-  const reqFirmId = user.rol === 'ega' ? Number(req.query.firma_id || 0) : 0;
+  const sc = ownerViewScope('r', user, req.query.firma_id as string | undefined);
   const from = String(req.query.from || '').trim();
   const to = String(req.query.to || '').trim();
-  let sql = `SELECT r.*, u.ism as masul_nom, f.nom as firma_nom
+  let sql = `SELECT r.*, u.ism as masul_nom, u.rol as masul_rol, f.nom as firma_nom, eu.ism as tahrir_kim_nom
              FROM rasxodlar r
              LEFT JOIN users u ON u.id = r.masul_id
+             LEFT JOIN users eu ON eu.id = r.tahrir_kim_id
              LEFT JOIN firmalar f ON f.id = r.firma_id
              WHERE ${sc.sql}`;
   const params: Array<string | number> = [...sc.params];
-  if (user.rol === 'ega' && reqFirmId > 0) {
-    sql += ` AND r.firma_id = ?`;
-    params.push(reqFirmId);
-  }
   if (/^\d{4}-\d{2}-\d{2}$/.test(from)) {
     sql += ` AND r.sana >= ?`;
     params.push(from);
@@ -2142,20 +2219,50 @@ app.get('/api/expenses', requireAuth, (req, res) => {
     params.push(to);
   }
   sql += ` ORDER BY r.sana DESC, r.id DESC LIMIT 300`;
-  const rows = db.prepare(sql).all(...params) as Array<{ summa: number; valyuta: string }>;
+  const rawRows = db.prepare(sql).all(...params) as Array<Record<string, unknown>>;
+  const rows = rawRows.map((r) => {
+    const isOwnerOwned = String(r.masul_rol || '') === 'ega' || Number(r.firma_id || 0) === 0;
+    let avvalgi: Record<string, unknown> | null = null;
+    if (r.avvalgi_json) {
+      try {
+        const parsed = JSON.parse(String(r.avvalgi_json));
+        if (parsed && typeof parsed === 'object') avvalgi = parsed as Record<string, unknown>;
+      } catch {
+        avvalgi = null;
+      }
+    }
+    return {
+      ...r,
+      valyuta: String(r.valyuta || 'UZS'),
+      summa: Number(r.summa || 0),
+      firma_nom: isOwnerOwned ? "O'zimniki (Ega)" : String(r.firma_nom || `Firma #${r.firma_id}`),
+      avvalgi,
+      tahrir_soni: Number(r.tahrir_soni || 0),
+      tahrir_vaqt: String(r.tahrir_vaqt || ''),
+      tahrir_kim_nom: String(r.tahrir_kim_nom || ''),
+    };
+  });
   const totals: Record<string, number> = {};
   for (const r of rows) {
     const cur = r.valyuta === 'USD' ? 'USD' : 'UZS';
-    totals[cur] = (totals[cur] || 0) + Number(r.summa || 0);
+    totals[cur] = (totals[cur] || 0) + r.summa;
   }
   res.json({ rows, totals });
 });
 
 app.post('/api/expenses', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
-  const fid = effectiveFirmId(user, req.body?.firma_id);
-  if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
   const b = req.body || {};
+  // Owner can store personal expenses under firma_id = 0 ("O'zimniki") strictly hidden from all firms
+  let fid = 0;
+  if (user.rol === 'ega') {
+    const rawFid = b.firma_id;
+    const parsed = rawFid === 'mine' || rawFid === '' || rawFid === undefined || rawFid === null ? 0 : Number(rawFid);
+    fid = Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+  } else {
+    fid = effectiveFirmId(user, b.firma_id) ?? 0;
+    if (!fid) return res.status(400).json({ error: 'NO_FIRM' });
+  }
   const summa = Number(b.summa || 0);
   const izoh = String(b.izoh || '').trim().slice(0, 300);
   if (!Number.isFinite(summa) || summa <= 0 || !izoh) {
@@ -2174,6 +2281,46 @@ app.post('/api/expenses', requireAuth, requireWriteAllowed, (req, res) => {
   res.status(201).json({ id });
 });
 
+app.put('/api/expenses/:id', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  const id = Number(req.params.id);
+  const sc = scopeSql('', user);
+  const old = db.prepare(`SELECT * FROM rasxodlar WHERE id = ? AND ${sc.sql}`).get(id, ...sc.params) as
+    | Record<string, unknown>
+    | undefined;
+  if (!old) return res.status(404).json({ error: 'NOT_FOUND' });
+  const b = req.body || {};
+  const nextSumma = b.summa !== undefined ? Number(b.summa) : Number(old.summa || 0);
+  const nextIzoh = b.izoh !== undefined ? String(b.izoh || '').trim().slice(0, 300) : String(old.izoh || '');
+  const nextValyuta = b.valyuta !== undefined ? (String(b.valyuta).toUpperCase() === 'USD' ? 'USD' : 'UZS') : String(old.valyuta || 'UZS');
+  const nextSana = b.sana !== undefined && /^\d{4}-\d{2}-\d{2}$/.test(String(b.sana)) ? String(b.sana) : String(old.sana || todayIso());
+  if (!Number.isFinite(nextSumma) || nextSumma <= 0 || !nextIzoh) {
+    return res.status(400).json({ error: 'INVALID_INPUT' });
+  }
+  const prevSnap = {
+    summa: Number(old.summa || 0),
+    valyuta: String(old.valyuta || 'UZS'),
+    izoh: String(old.izoh || ''),
+    sana: String(old.sana || ''),
+  };
+  const changed =
+    prevSnap.summa !== nextSumma ||
+    prevSnap.valyuta !== nextValyuta ||
+    prevSnap.izoh !== nextIzoh ||
+    prevSnap.sana !== nextSana;
+  const stamp = nowIso();
+  if (changed) {
+    db.prepare(
+      `UPDATE rasxodlar
+       SET summa = ?, valyuta = ?, izoh = ?, sana = ?,
+           avvalgi_json = ?, tahrir_soni = COALESCE(tahrir_soni, 0) + 1, tahrir_vaqt = ?, tahrir_kim_id = ?
+       WHERE id = ? AND firma_id = ?`
+    ).run(nextSumma, nextValyuta, nextIzoh, nextSana, JSON.stringify(prevSnap), stamp, user.id, id, Number(old.firma_id || 0));
+  }
+  logAudit({ firma_id: Number(old.firma_id || 0), kim_id: user.id, amal: 'update', jadval: 'rasxodlar', jadval_id: id, eski: prevSnap, yangi: { summa: nextSumma, valyuta: nextValyuta, izoh: nextIzoh, sana: nextSana }, ip: clientIp(req) });
+  res.json({ ok: true, edited: changed });
+});
+
 app.delete('/api/expenses/:id', requireAuth, requireWriteAllowed, (req, res) => {
   const { user } = getReqUser(req);
   const id = Number(req.params.id);
@@ -2184,6 +2331,82 @@ app.delete('/api/expenses/:id', requireAuth, requireWriteAllowed, (req, res) => 
   if (!old) return res.status(404).json({ error: 'NOT_FOUND' });
   db.prepare(`DELETE FROM rasxodlar WHERE id = ? AND firma_id = ?`).run(id, old.firma_id);
   res.json({ ok: true });
+});
+
+// ---------------- STALE DATA CLEANUP (OWNER / BOSS SCOPED) ----------------
+app.get('/api/admin/cleanup-preview', requireAuth, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
+  const days = Math.max(7, Math.min(365, Number(req.query.days || 30)));
+  const cutoff = new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+
+  const chatScope = personalChatScope('', user);
+  const unreadTg = (
+    db.prepare(`SELECT COUNT(*) as c FROM suhbatlar WHERE kanal = 'tg' AND COALESCE(oqilmagan,0) > 0 AND ${chatScope.sql}`).get(...chatScope.params) as { c: number }
+  ).c;
+
+  const taskScope = scopeSql('', user);
+  const doneTasks = (
+    db.prepare(`SELECT COUNT(*) as c FROM vazifalar WHERE bajarildi = 1 AND (muddat = '' OR muddat < ?) AND ${taskScope.sql}`).get(cutoff, ...taskScope.params) as { c: number }
+  ).c;
+
+  const sentReminders =
+    user.rol === 'ega'
+      ? (db.prepare(`SELECT COUNT(*) as c FROM eslatmalar WHERE holat = 'yuborildi' AND substr(yuborilish, 1, 10) < ?`).get(cutoff) as { c: number }).c
+      : (db.prepare(`SELECT COUNT(*) as c FROM eslatmalar WHERE firma_id = ? AND holat = 'yuborildi' AND substr(yuborilish, 1, 10) < ?`).get(user.firma_id ?? -1, cutoff) as { c: number }).c;
+
+  const oldAudit =
+    user.rol === 'ega'
+      ? (db.prepare(`SELECT COUNT(*) as c FROM audit WHERE substr(vaqt, 1, 10) < ?`).get(cutoff) as { c: number }).c
+      : (db.prepare(`SELECT COUNT(*) as c FROM audit WHERE firma_id = ? AND substr(vaqt, 1, 10) < ?`).get(user.firma_id ?? -1, cutoff) as { c: number }).c;
+
+  res.json({ days, cutoff, unreadTg, doneTasks, sentReminders, oldAudit });
+});
+
+app.post('/api/admin/cleanup-stale', requireAuth, requireWriteAllowed, (req, res) => {
+  const { user } = getReqUser(req);
+  if (user.rol !== 'ega' && user.rol !== 'boshliq') return res.status(403).json({ error: 'FORBIDDEN' });
+  const b = req.body || {};
+  const days = Math.max(7, Math.min(365, Number(b.days || 30)));
+  const cutoff = new Date(Date.now() - days * 86400 * 1000).toISOString().slice(0, 10);
+  const cleared = { unreadTg: 0, doneTasks: 0, sentReminders: 0, oldAudit: 0 };
+
+  if (b.resetUnreadTg) {
+    const chatScope = personalChatScope('', user);
+    const r = db
+      .prepare(`UPDATE suhbatlar SET oqilmagan = 0 WHERE kanal = 'tg' AND COALESCE(oqilmagan,0) > 0 AND ${chatScope.sql}`)
+      .run(...chatScope.params);
+    cleared.unreadTg = Number(r.changes || 0);
+  }
+  if (b.deleteDoneTasks) {
+    const taskScope = scopeSql('', user);
+    const r = db
+      .prepare(`DELETE FROM vazifalar WHERE bajarildi = 1 AND (muddat = '' OR muddat < ?) AND ${taskScope.sql}`)
+      .run(cutoff, ...taskScope.params);
+    cleared.doneTasks = Number(r.changes || 0);
+  }
+  if (b.deleteSentReminders) {
+    const r =
+      user.rol === 'ega'
+        ? db.prepare(`DELETE FROM eslatmalar WHERE holat = 'yuborildi' AND substr(yuborilish, 1, 10) < ?`).run(cutoff)
+        : db.prepare(`DELETE FROM eslatmalar WHERE firma_id = ? AND holat = 'yuborildi' AND substr(yuborilish, 1, 10) < ?`).run(user.firma_id ?? -1, cutoff);
+    cleared.sentReminders = Number(r.changes || 0);
+  }
+  if (b.deleteOldAudit && user.rol === 'ega') {
+    const r = db.prepare(`DELETE FROM audit WHERE substr(vaqt, 1, 10) < ?`).run(cutoff);
+    cleared.oldAudit = Number(r.changes || 0);
+  }
+
+  logAudit({
+    firma_id: user.firma_id ?? 0,
+    kim_id: user.id,
+    amal: 'cleanup',
+    jadval: 'system',
+    jadval_id: 0,
+    yangi: { days, cleared },
+    ip: clientIp(req),
+  });
+  res.json({ ok: true, cleared });
 });
 
 app.get('/api/debts', requireAuth, (req, res) => {
