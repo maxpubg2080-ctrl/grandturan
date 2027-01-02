@@ -5,6 +5,8 @@ import { PresetThumbnail } from './PresetThumbnail';
 import { Locale } from '../shared/i18n-core';
 import { getSceneSoundProfile, getSoundLabel } from '../shared/ambient-audio';
 import { ambientAudio, readAmbientEnabled, readAmbientVolume, writeAmbientEnabled, writeAmbientVolume } from '../lib/ambientAudio';
+import { classifyTimeOfDay, formatLocalClock, getWeatherLabel, LiveWeatherSnapshot, weatherKindToSound } from '../shared/live-weather';
+import { readCachedLiveWeather, WEATHER_UPDATE_EVENT } from '../lib/liveWeather';
 import {
   ACCENT_PRESETS,
   BACKGROUND_PRESETS,
@@ -58,12 +60,29 @@ export function AmbientSoundButton() {
   const [volume, setVolume] = useState<number>(() => readAmbientVolume());
   const [open, setOpen] = useState(false);
   const popRef = useRef<HTMLDivElement | null>(null);
-  const profile = getSceneSoundProfile(design.background, resolvedTheme);
-  const label = getSoundLabel(profile, locale);
+  const [weatherSnap, setWeatherSnap] = useState<LiveWeatherSnapshot>(() => readCachedLiveWeather());
+  const isLiveWeatherBg = design.background === 'live_weather' || design.background?.includes('live_weather');
 
   useEffect(() => {
-    ambientAudio.setState(enabled, profile.kind, volume);
-  }, [enabled, profile.kind, volume]);
+    const onUpdate = (e: Event) => {
+      const detail = (e as CustomEvent<LiveWeatherSnapshot>).detail;
+      if (detail) setWeatherSnap(detail);
+    };
+    window.addEventListener(WEATHER_UPDATE_EVENT, onUpdate);
+    return () => window.removeEventListener(WEATHER_UPDATE_EVENT, onUpdate);
+  }, []);
+
+  const tod = classifyTimeOfDay(new Date().getHours(), weatherSnap.source === 'clock' ? undefined : weatherSnap.isDay);
+  const dynamicKind = isLiveWeatherBg ? weatherKindToSound(weatherSnap.weather, tod) : null;
+  const profile = getSceneSoundProfile(design.background, resolvedTheme);
+  const activeKind = dynamicKind || profile.kind;
+  const label = isLiveWeatherBg
+    ? `${formatLocalClock(new Date())}${weatherSnap.temperatureC !== null ? ` · ${weatherSnap.temperatureC > 0 ? '+' : ''}${weatherSnap.temperatureC}°C` : ''} · ${getWeatherLabel(weatherSnap.weather, tod, locale)}`
+    : getSoundLabel(profile, locale);
+
+  useEffect(() => {
+    ambientAudio.setState(enabled, activeKind, volume);
+  }, [enabled, activeKind, volume]);
 
   useEffect(() => {
     if (!open) return;

@@ -108,6 +108,9 @@ const SCENE_MAP: Record<string, AmbientSoundKind> = {
   milkyway: 'space',
   spectrum: 'aurora',
 
+  // Live weather (overridden dynamically by live clock/weather in ThemeToolbar)
+  live_weather: 'wind',
+
   // Silent
   none: 'silent',
 };

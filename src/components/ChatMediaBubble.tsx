@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileText, Loader2, Mic } from 'lucide-react';
 import { useApp } from '../lib/context';
 
@@ -39,8 +39,16 @@ export function ChatMediaBubble({
   const [blobUrl, setBlobUrl] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [voiceRate, setVoiceRate] = useState<1 | 1.5 | 2>(1);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const effectiveType = resolveRenderMediaType(mediaType, filename, mediaName);
+
+  const cycleVoiceRate = () => {
+    const next: 1 | 1.5 | 2 = voiceRate === 1 ? 1.5 : voiceRate === 1.5 ? 2 : 1;
+    setVoiceRate(next);
+    if (audioRef.current) audioRef.current.playbackRate = next;
+  };
 
   useEffect(() => {
     let active = true;
@@ -191,7 +199,7 @@ export function ChatMediaBubble({
 
   if (effectiveType === 'voice') {
     return (
-      <div className="flex items-center gap-2.5 min-w-[220px] max-w-[290px] py-0.5">
+      <div className="flex items-center gap-2 min-w-[230px] max-w-[300px] py-0.5">
         <div
           className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
             isOut ? 'bg-white/25 text-white' : 'bg-[var(--accent)] text-white'
@@ -199,7 +207,28 @@ export function ChatMediaBubble({
         >
           <Mic size={14} />
         </div>
-        <audio controls preload="metadata" src={blobUrl} className="w-full h-8 max-w-[240px]" />
+        <audio
+          ref={audioRef}
+          controls
+          preload="metadata"
+          src={blobUrl}
+          onPlay={() => {
+            if (audioRef.current) audioRef.current.playbackRate = voiceRate;
+          }}
+          className="w-full h-8 max-w-[210px]"
+        />
+        <button
+          type="button"
+          onClick={cycleVoiceRate}
+          title="Playback speed"
+          className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold font-mono-num shrink-0 cursor-pointer transition-colors ${
+            isOut
+              ? 'bg-white/20 hover:bg-white/30 text-white'
+              : 'bg-white/10 hover:bg-white/20 text-slate-100'
+          }`}
+        >
+          {voiceRate}x
+        </button>
       </div>
     );
   }

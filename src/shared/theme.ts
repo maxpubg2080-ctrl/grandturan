@@ -26,6 +26,7 @@ export const ACCENT_PRESETS: AccentPreset[] = [
 
 export type BackgroundLayerId =
   | 'none'
+  | 'live_weather'
   // Core 5
   | 'cosmos'
   | 'horizon'
@@ -107,6 +108,16 @@ export const BACKGROUND_PRESETS: BackgroundPreset[] = [
     kind: 'none',
     group: 'core',
     swatch: 'linear-gradient(135deg, #0f172a 0%, #1e293b 100%)',
+    dayFriendly: true,
+    combinable: false,
+  },
+  {
+    id: 'live_weather',
+    labelKey: 'design.bg.live_weather',
+    kind: 'component',
+    group: 'core',
+    swatch:
+      'radial-gradient(circle at 72% 28%, #fef08a 4px, rgba(251,191,36,0.5) 14px, transparent 28%), linear-gradient(180deg, #0284c7 0%, #38bdf8 52%, #1e293b 100%)',
     dayFriendly: true,
     combinable: false,
   },

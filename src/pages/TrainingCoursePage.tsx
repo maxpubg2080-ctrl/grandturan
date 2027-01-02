@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../lib/context';
 import { Locale } from '../shared/i18n-core';
-import { EXTRA_LESSONS, LESSON_QUIZZES } from '../shared/academy-extra';
+import { LESSON_QUIZZES } from '../shared/academy-extra';
 import { exportLessonWebmVideo } from '../lib/lessonVideoExport';
 import { BrandMark } from '../components/UI';
 import { BotGuidePage } from './BotGuidePage';
@@ -503,7 +503,7 @@ const LESSONS: LessonDef[] = [
   },
 ];
 
-const ALL_LESSONS: LessonDef[] = [...LESSONS, ...EXTRA_LESSONS];
+const ALL_LESSONS: LessonDef[] = LESSONS;
 const STORAGE_KEY = 'gt_course_done_v1';
 const QUIZ_STORAGE_KEY = 'gt_course_quiz_v1';
 
@@ -614,7 +614,7 @@ export function TrainingCoursePage() {
     }
   }, [speed]);
 
-  // Timer when muted OR for built-in animated lessons 12-15 (prevents 404 audio requests)
+  // Timer when muted
   useEffect(() => {
     if (!playing || (voiceMode !== 'off' && hasStaticAudio)) return;
     const id = window.setInterval(() => {
@@ -866,7 +866,7 @@ export function TrainingCoursePage() {
           </div>
         </div>
 
-        {/* 15-Lesson Horizontal Stepper Strip */}
+        {/* 11-Lesson Horizontal Stepper Strip */}
         <div className="flex items-stretch gap-2.5 overflow-x-auto pb-2 px-1 scroll-pl-1">
           {ALL_LESSONS.map((l) => {
             const active = l.id === activeId;

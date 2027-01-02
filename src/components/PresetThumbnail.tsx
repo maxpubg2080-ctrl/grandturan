@@ -373,6 +373,30 @@ function renderThumbnailDataUrl(id: BackgroundLayerId): string {
       ]);
       break;
 
+    case 'live_weather':
+      // Day-to-night live split preview with sun, moon, stars & drifting cloud
+      fillGrad([[0, '#0369a1'], [0.48, '#38bdf8'], [0.68, '#1e293b'], [1, '#060c1a']], true);
+      radialBloom(ctx, W * 0.28, H * 0.34, 4, 82, [
+        [0, 'rgba(255,253,220,0.95)'],
+        [0.24, 'rgba(251,191,36,0.58)'],
+        [0.65, 'rgba(56,189,248,0.16)'],
+        [1, 'rgba(0,0,0,0)'],
+      ], 'screen');
+      drawStarfield(ctx, 28, rand, H * 0.65);
+      // Small crescent moon on night side
+      ctx.fillStyle = '#e2e8f0';
+      ctx.beginPath();
+      ctx.arc(W * 0.78, H * 0.32, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0f2038';
+      ctx.beginPath();
+      ctx.arc(W * 0.78 + 5, H * 0.32 - 3, 10, 0, Math.PI * 2);
+      ctx.fill();
+      softCloudBank(ctx, W * 0.48, H * 0.62, 110, 22, '255,255,255', '148,163,184', 0.75, rand, 18);
+      // Horizon ridge
+      fbmRidge(ctx, 114, 18, 0.015, seed, '#1e293b', '#050814');
+      break;
+
     case 'cosmos':
       fillGrad([[0, '#02040d'], [0.55, '#07122a'], [1, '#030816']], true);
       radialBloom(ctx, W * 0.28, H * 0.42, 4, 150, [

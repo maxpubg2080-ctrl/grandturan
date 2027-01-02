@@ -25,8 +25,8 @@ test('combo background prioritizes thunderstorm/rain over calm layers', () => {
   assert.equal(getSceneSoundProfile('forest+rain_glass').kind, 'rain');
 });
 
-test('all 49 real photo scene IDs resolve to a valid non-silent profile with localized labels', () => {
-  assert.equal(ALL_REAL_SCENE_IDS.length, 49);
+test('all 50 scene IDs (49 photo + live_weather) resolve to a valid non-silent profile with localized labels', () => {
+  assert.equal(ALL_REAL_SCENE_IDS.length, 50);
   for (const id of ALL_REAL_SCENE_IDS) {
     const p = getSceneSoundProfile(id);
     assert.notEqual(p.kind, 'silent', `expected non-silent sound for ${id}`);

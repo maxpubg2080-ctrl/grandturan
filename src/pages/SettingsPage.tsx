@@ -20,9 +20,18 @@ import {
   serializeComboLayers,
   ThemeMode,
 } from '../shared/theme';
+import {
+  BgMotionMode,
+  classifyTimeOfDay,
+  formatLocalClock,
+  getTimeOfDayLabel,
+  getWeatherLabel,
+  LiveWeatherSnapshot,
+} from '../shared/live-weather';
+import { fetchLiveWeather, readBgMotionMode, readCachedLiveWeather, WEATHER_UPDATE_EVENT, writeBgMotionMode } from '../lib/liveWeather';
 
 export function SettingsPage() {
-  const { t, user, apiFetch, showToast, design, applyDesignPreview, saveDesignInstant, refreshAuth } = useApp();
+  const { t, locale, user, apiFetch, showToast, design, applyDesignPreview, saveDesignInstant, refreshAuth } = useApp();
   const isOwner = user?.rol === 'ega';
   const canImport = user?.rol === 'ega' || user?.rol === 'boshliq';
   const [tab, setTab] = useState('design');
@@ -73,6 +82,33 @@ export function SettingsPage() {
   const [comboMode, setComboMode] = useState(() => isComboBackground(design.background));
   const [bgGroup, setBgGroup] = useState<'all' | BackgroundGroup>('all');
   const [uploadingBg, setUploadingBg] = useState(false);
+  const [motionMode, setMotionMode] = useState<BgMotionMode>(() => readBgMotionMode());
+  const [weatherSnap, setWeatherSnap] = useState<LiveWeatherSnapshot>(() => readCachedLiveWeather());
+  const [refreshingWeather, setRefreshingWeather] = useState(false);
+
+  useEffect(() => {
+    const onW = (e: Event) => {
+      const detail = (e as CustomEvent<LiveWeatherSnapshot>).detail;
+      if (detail) setWeatherSnap(detail);
+    };
+    window.addEventListener(WEATHER_UPDATE_EVENT, onW);
+    return () => window.removeEventListener(WEATHER_UPDATE_EVENT, onW);
+  }, []);
+
+  const changeMotionMode = (mode: BgMotionMode) => {
+    setMotionMode(mode);
+    writeBgMotionMode(mode);
+  };
+
+  const refreshWeather = async () => {
+    setRefreshingWeather(true);
+    try {
+      const next = await fetchLiveWeather(true);
+      setWeatherSnap(next);
+    } finally {
+      setRefreshingWeather(false);
+    }
+  };
 
   useEffect(() => {
     setCustomHex(design.accent);
@@ -100,9 +136,12 @@ export function SettingsPage() {
   };
 
   const handleSelectBg = (id: BackgroundLayerId) => {
-    if (id === 'none') {
+    if (id === 'none' || id === 'live_weather') {
       setComboMode(false);
-      saveDesignInstant({ background: 'none' });
+      saveDesignInstant({ background: id });
+      if (id === 'live_weather') {
+        fetchLiveWeather(false).then(setWeatherSnap).catch(() => undefined);
+      }
       return;
     }
     if (!comboMode) {
@@ -187,8 +226,10 @@ export function SettingsPage() {
     };
     setComboMode(false);
     setAccentCombo(false);
+    changeMotionMode('live');
     saveDesignInstant(def);
     setCustomHex(DEFAULT_LOGO_BLUE);
+    showToast(t('design.reset'));
   };
 
   const uploadBg = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -624,6 +665,87 @@ export function SettingsPage() {
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Live Weather status bar when 'live_weather' background is active */}
+                {design.background === 'live_weather' && (() => {
+                  const now = new Date();
+                  const tod = classifyTimeOfDay(now.getHours(), weatherSnap.source === 'clock' ? undefined : weatherSnap.isDay);
+                  return (
+                    <div
+                      data-testid="live-weather-status"
+                      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-[var(--radius-sm)] border border-[var(--accent-border)] bg-[var(--accent-weak)] text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 text-[var(--text)]">
+                        <span className="font-mono-num font-bold">{formatLocalClock(now)}</span>
+                        <span className="opacity-60">·</span>
+                        <span>{getTimeOfDayLabel(tod, locale)}</span>
+                        <span className="opacity-60">·</span>
+                        <span className="font-semibold">{getWeatherLabel(weatherSnap.weather, tod, locale)}</span>
+                        {weatherSnap.temperatureC !== null && (
+                          <>
+                            <span className="opacity-60">·</span>
+                            <span className="font-mono-num font-semibold">
+                              {weatherSnap.temperatureC > 0 ? '+' : ''}{weatherSnap.temperatureC}°C
+                            </span>
+                          </>
+                        )}
+                        {weatherSnap.locationLabel && (
+                          <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-medium text-[var(--text-secondary)]">
+                            {weatherSnap.locationLabel}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={refreshWeather}
+                        disabled={refreshingWeather}
+                        className="text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer disabled:opacity-60"
+                      >
+                        {refreshingWeather ? 'Yangilanmoqda...' : 'Yangilash'}
+                      </button>
+                    </div>
+                  );
+                })()}
+
+                {/* Background Motion Mode Selector (Live / Mouse-Reactive / Static) */}
+                <div className="p-3.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-[var(--text)]">{t('design.motion.title')}</div>
+                      <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{t('design.motion.hint')}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={resetDesign}
+                      data-testid="design-reset-inline"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--accent)] cursor-pointer transition-colors"
+                    >
+                      <RotateCcw size={12} />
+                      <span>{t('design.reset')}</span>
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5" role="group" aria-label={t('design.motion.title')}>
+                    {(['live', 'mouse', 'static'] as BgMotionMode[]).map((mode) => {
+                      const active = motionMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          data-testid={`bg-motion-${mode}`}
+                          onClick={() => changeMotionMode(mode)}
+                          aria-pressed={active}
+                          className={`px-2.5 py-2 rounded-[var(--radius-sm)] border text-xs font-semibold cursor-pointer transition-all ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-sm'
+                              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {t(`design.motion.${mode}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">

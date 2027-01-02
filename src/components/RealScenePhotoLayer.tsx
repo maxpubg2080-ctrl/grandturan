@@ -1,5 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { BackgroundLayerId } from '../shared/theme';
+import { BG_MOTION_EVENT, BgMotionMode } from '../shared/live-weather';
+import { readBgMotionMode } from '../lib/liveWeather';
 import { getRealScenePhoto } from './canvas/realPhotos';
 
 interface Props {
@@ -19,36 +21,52 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
   const photo = getRealScenePhoto(id);
   const photoRef = useRef<HTMLImageElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
-  const [photoFailed, setPhotoFailed] = React.useState(false);
+  const [photoFailed, setPhotoFailed] = useState(false);
+  const [motionMode, setMotionMode] = useState<BgMotionMode>(() => readBgMotionMode());
 
   useEffect(() => {
     setPhotoFailed(false);
   }, [photo]);
 
   useEffect(() => {
+    const onMotion = (e: Event) => {
+      const detail = (e as CustomEvent<BgMotionMode>).detail;
+      if (detail) setMotionMode(detail);
+    };
+    window.addEventListener(BG_MOTION_EVENT, onMotion);
+    return () => window.removeEventListener(BG_MOTION_EVENT, onMotion);
+  }, []);
+
+  useEffect(() => {
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) return;
+    if (prefersReduced || motionMode === 'static') {
+      if (photoRef.current) {
+        photoRef.current.style.transform = 'scale(1.04)';
+      }
+      return;
+    }
 
-    // Subtle 3D pointer parallax on the photograph layer
+    // Smooth 3D pointer parallax & magnetic tilt on the photograph layer
     let tx = 0;
     let ty = 0;
     let cx = 0;
     let cy = 0;
     let rafP = 0;
+    const strength = motionMode === 'mouse' ? 1.55 : 1.0;
 
     const onMove = (e: PointerEvent) => {
-      tx = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * -28;
-      ty = (e.clientY / Math.max(window.innerHeight, 1) - 0.5) * -18;
+      tx = (e.clientX / Math.max(window.innerWidth, 1) - 0.5) * -30 * strength;
+      ty = (e.clientY / Math.max(window.innerHeight, 1) - 0.5) * -20 * strength;
     };
 
     const tickP = () => {
-      cx += (tx - cx) * 0.05;
-      cy += (ty - cy) * 0.05;
+      cx += (tx - cx) * 0.06;
+      cy += (ty - cy) * 0.06;
       if (photoRef.current) {
-        const ry = (cx / -28) * 1.4;
-        const rx = (cy / 18) * 1.0;
+        const ry = (cx / -30) * 1.65;
+        const rx = (cy / 20) * 1.25;
         photoRef.current.style.transform = `perspective(1200px) translate3d(${cx.toFixed(2)}px, ${cy.toFixed(2)}px, 0) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg) scale(1.1)`;
       }
       rafP = window.requestAnimationFrame(tickP);
@@ -61,7 +79,7 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
       window.cancelAnimationFrame(rafP);
       window.removeEventListener('pointermove', onMove);
     };
-  }, []);
+  }, [motionMode]);
 
   useEffect(() => {
     const canvas = overlayRef.current;
@@ -72,7 +90,10 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
     const prefersReduced =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReduced) return;
+    if (prefersReduced || motionMode === 'static') {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      return;
+    }
 
     let w = 0;
     let h = 0;
@@ -217,11 +238,42 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
     let raf = 0;
     let last = performance.now();
     let lastStrikeIdx = -1;
+    let ptrX = w * 0.5;
+    let ptrY = h * 0.5;
+    let ptrVx = 0;
+    let ptrEnergy = 0;
+    const pointerRipples: Array<{ x: number; y: number; r: number; a: number; maxR: number }> = [];
+
+    const onPtrMove = (e: PointerEvent) => {
+      const dx = e.clientX - ptrX;
+      const dy = e.clientY - ptrY;
+      ptrX = e.clientX;
+      ptrY = e.clientY;
+      ptrVx = Math.max(-180, Math.min(180, dx * 6));
+      const spd = Math.hypot(dx, dy);
+      ptrEnergy = Math.min(1, ptrEnergy + spd * 0.02);
+      // Spawn smooth interactive ripples when moving mouse over water or anywhere in mouse-reactive mode
+      if (isWater || motionMode === 'mouse') {
+        if (spd > 6 && pointerRipples.length < 12) {
+          pointerRipples.push({
+            x: e.clientX,
+            y: e.clientY,
+            r: 5,
+            a: isWater ? 0.62 : 0.42,
+            maxR: isWater ? 95 : 68,
+          });
+        }
+      }
+    };
+    window.addEventListener('pointermove', onPtrMove, { passive: true });
 
     const frame = (ts: number) => {
-      const dt = Math.min(0.05, (ts - last) / 1000);
+      const rawDt = Math.min(0.05, (ts - last) / 1000);
       last = ts;
+      const dt = motionMode === 'mouse' ? rawDt * (0.14 + ptrEnergy * 2.1) : rawDt;
       const t = ts * 0.001;
+      ptrEnergy *= 0.94;
+      ptrVx *= 0.92;
 
       ctx.clearRect(0, 0, w, h);
       ctx.globalCompositeOperation = 'screen';
@@ -482,8 +534,19 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
       }
 
       for (const m of motes) {
-        m.x += m.vx * dt;
-        m.y += m.vy * dt;
+        // Gentle magnetic pointer push/swirl for interactive water, stars, snow, petals, embers
+        const mdx = m.x - ptrX;
+        const mdy = m.y - ptrY;
+        const mdist = Math.hypot(mdx, mdy);
+        let pushX = 0;
+        let pushY = 0;
+        if (mdist > 1 && mdist < 160 && ptrEnergy > 0.04) {
+          const force = (1 - mdist / 160) * 68 * ptrEnergy;
+          pushX = (mdx / mdist) * force + ptrVx * 0.28 * (1 - mdist / 160);
+          pushY = (mdy / mdist) * force;
+        }
+        m.x += (m.vx + pushX) * dt;
+        m.y += (m.vy + pushY) * dt;
         if (isBubble || isSnow || isPetal || isLeaf) m.x += Math.sin(t * 2.0 + m.ph) * 0.35;
         if (m.x > w + 60) m.x = -50;
         if (m.x < -60) m.x = w + 50;
@@ -568,6 +631,24 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
         }
       }
 
+      // Render interactive pointer water ripple rings / mouse glow rings
+      for (let i = pointerRipples.length - 1; i >= 0; i--) {
+        const rp = pointerRipples[i];
+        rp.r += 58 * rawDt;
+        rp.a -= 0.72 * rawDt;
+        if (rp.a <= 0 || rp.r >= rp.maxR) {
+          pointerRipples.splice(i, 1);
+          continue;
+        }
+        ctx.strokeStyle = isWater
+          ? `rgba(186,230,253,${rp.a.toFixed(3)})`
+          : `rgba(255,250,240,${(rp.a * 0.65).toFixed(3)})`;
+        ctx.lineWidth = isWater ? 1.6 : 1.1;
+        ctx.beginPath();
+        ctx.ellipse(rp.x, rp.y, rp.r, rp.r * (isWater ? 0.42 : 0.75), 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
       raf = window.requestAnimationFrame(frame);
     };
 
@@ -575,8 +656,9 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
     return () => {
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', resize);
+      window.removeEventListener('pointermove', onPtrMove);
     };
-  }, [id]);
+  }, [id, motionMode]);
 
   if (!photo) return null;
 
@@ -584,6 +666,7 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
     <div
       data-testid={`ambient-photo-${id}`}
       data-photo-fallback={photoFailed ? 'true' : 'false'}
+      data-motion={motionMode}
       aria-hidden="true"
       className={`pointer-events-none fixed inset-0 z-0 overflow-hidden ${blend ? 'mix-blend-screen' : ''}`}
       style={{
@@ -593,7 +676,7 @@ export function RealScenePhotoLayer({ id, blur = 0, blend = false }: Props) {
       }}
     >
       {!photoFailed && (
-        <div className="h-full w-full gt-kenburns-slow">
+        <div className={`h-full w-full ${motionMode === 'live' ? 'gt-kenburns-slow' : ''}`}>
           <img
             ref={photoRef}
             src={photo}

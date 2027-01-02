@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Search,
   Send,
+  Smile,
   Sparkles,
   Square,
   Star,
@@ -130,6 +131,11 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
   const [messages, setMessages] = useState<MessageRow[]>([]);
   const [reply, setReply] = useState('');
   const [replyTo, setReplyTo] = useState<{ id: number; tgMsgId: number | null; preview: string } | null>(null);
+  const [msgSearchOpen, setMsgSearchOpen] = useState(false);
+  const [msgSearchQuery, setMsgSearchQuery] = useState('');
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<number | null>(null);
+  const emojiRef = useRef<HTMLDivElement | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: number; originalText: string } | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [aiSuggestions, setAiSuggestions] = useState('');
@@ -239,11 +245,23 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
   }, [apiFetch]);
 
   useEffect(() => {
+    if (!emojiOpen) return;
+    const onDoc = (e: MouseEvent) => {
+      if (emojiRef.current && !emojiRef.current.contains(e.target as Node)) setEmojiOpen(false);
+    };
+    document.addEventListener('mousedown', onDoc);
+    return () => document.removeEventListener('mousedown', onDoc);
+  }, [emojiOpen]);
+
+  useEffect(() => {
     setAiSuggestions('');
     setMessages([]);
     setReplyTo(null);
     setEditingMsg(null);
     setConfirmDeleteId(null);
+    setMsgSearchOpen(false);
+    setMsgSearchQuery('');
+    setEmojiOpen(false);
     loadChats({ keepSelection: false });
   }, [loadChats]);
 
@@ -872,8 +890,8 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
             </div>
           ) : (
             <>
-              <div className="px-5 py-3 border-b border-[var(--border)] bg-black/20 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-3 min-w-0">
+              <div className="px-4 py-2.5 border-b border-[var(--border)] bg-black/20 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0 flex-1">
                   <div className={`w-10 h-10 rounded-full border flex items-center justify-center text-xs font-bold shrink-0 ${getAvatarToneClass(activeChat.tashqi_id || activeChat.id)}`}>
                     {getAvatarInitials(activeChat.ism)}
                   </div>
@@ -886,7 +904,35 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                     </div>
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMsgSearchOpen((v) => {
+                        if (v) setMsgSearchQuery('');
+                        return !v;
+                      });
+                    }}
+                    title={t('inbox.search_placeholder')}
+                    aria-label={t('inbox.search_placeholder')}
+                    data-testid="chat-search-toggle"
+                    className={`p-1.5 rounded-[var(--radius-sm)] border cursor-pointer transition-colors ${
+                      msgSearchOpen
+                        ? 'border-[var(--accent)] bg-[var(--accent-weak)] text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    <Search size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => activeChat && loadMessages(activeChat.id)}
+                    title={t('inbox.sync_btn')}
+                    aria-label={t('inbox.sync_btn')}
+                    className="p-1.5 rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--text-secondary)] hover:text-[var(--text)] cursor-pointer transition-colors"
+                  >
+                    <RefreshCw size={14} />
+                  </button>
                   {activeDeepLink && (
                     <a
                       href={activeDeepLink.webUrl}
@@ -905,6 +951,36 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                   )}
                 </div>
               </div>
+
+              {msgSearchOpen && (
+                <div className="px-4 py-2 border-b border-[var(--border)] bg-black/25 flex items-center gap-2">
+                  <Search size={13} className="text-[var(--text-muted)] shrink-0" />
+                  <input
+                    type="search"
+                    autoFocus
+                    value={msgSearchQuery}
+                    onChange={(e) => setMsgSearchQuery(e.target.value)}
+                    placeholder={t('inbox.search_placeholder')}
+                    className="flex-1 bg-transparent text-xs text-[var(--text)] placeholder:text-[var(--text-muted)] outline-none min-w-0"
+                  />
+                  {msgSearchQuery.trim() && (
+                    <span className="text-[10px] font-mono-num text-[var(--text-muted)] shrink-0">
+                      {messages.filter((mm) => String(mm.matn || '').toLowerCase().includes(msgSearchQuery.trim().toLowerCase())).length}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMsgSearchQuery('');
+                      setMsgSearchOpen(false);
+                    }}
+                    aria-label={t('common.close')}
+                    className="p-1 rounded hover:bg-white/10 text-[var(--text-muted)] cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
 
               <div
                 ref={msgListRef}
@@ -996,7 +1072,17 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                           </span>
                         </div>
                       )}
-                      <div className={`group flex flex-col ${isOut ? 'items-end' : 'items-start'} ${groupedWithPrev ? 'mt-0.5' : 'mt-2.5'}`}>
+                      <div
+                        key={m.id}
+                        id={`gt-msg-${m.id}`}
+                        className={`group flex flex-col ${isOut ? 'items-end' : 'items-start'} ${groupedWithPrev ? 'mt-0.5' : 'mt-2.5'} ${
+                          highlightedMsgId === m.id ? 'ring-2 ring-[var(--accent)]/80 bg-[var(--accent-weak)] rounded-2xl p-1 -m-1 transition-all' : ''
+                        } ${
+                          msgSearchQuery.trim() && !String(m.matn || '').toLowerCase().includes(msgSearchQuery.trim().toLowerCase())
+                            ? 'opacity-30 transition-opacity'
+                            : ''
+                        }`}
+                      >
                         <div
                           className={
                             isBareMedia
@@ -1011,15 +1097,28 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                           }
                         >
                           {m.reply_preview && !isBareMedia && (
-                            <div
-                              className={`px-2.5 py-1 rounded-lg border-l-2 text-xs truncate ${
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const target = messages.find(
+                                  (cand) =>
+                                    (m.reply_to_tg_id && cand.tg_msg_id === m.reply_to_tg_id) ||
+                                    (m.reply_preview && cand.matn.startsWith(m.reply_preview.slice(0, 18)))
+                                );
+                                if (target) {
+                                  document.getElementById(`gt-msg-${target.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                  setHighlightedMsgId(target.id);
+                                  window.setTimeout(() => setHighlightedMsgId((cur) => (cur === target.id ? null : cur)), 1600);
+                                }
+                              }}
+                              className={`w-full text-left px-2.5 py-1 rounded-r-md rounded-l-none border-l-[3px] text-xs truncate cursor-pointer transition-opacity hover:opacity-100 ${
                                 isOut && !isFailed
-                                  ? 'border-white/75 bg-black/15 text-white/90'
-                                  : 'border-[var(--accent)] bg-white/5 text-slate-200'
+                                  ? 'border-white/90 bg-black/20 text-white/95'
+                                  : 'border-[var(--accent)] bg-white/8 text-slate-200'
                               }`}
                             >
                               {m.reply_preview}
-                            </div>
+                            </button>
                           )}
                           {hasMedia && (
                             <ChatMediaBubble
@@ -1237,7 +1336,7 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                   </div>
                 </div>
               ) : (
-                <form onSubmit={submitComposer} className="p-4 border-t border-[var(--border)] flex items-center gap-2">
+                <form onSubmit={submitComposer} className="p-3.5 sm:p-4 pr-4 xl:pr-24 border-t border-[var(--border)] flex items-center gap-2">
                   <button
                     type="button"
                     disabled={aiBusy}
@@ -1258,6 +1357,39 @@ export function InboxPage({ onNavigate }: { onNavigate?: (path: string) => void 
                   >
                     {uploading ? <Loader2 size={15} className="animate-spin" /> : <Paperclip size={15} />}
                   </button>
+                  <div className="relative shrink-0" ref={emojiRef}>
+                    <button
+                      type="button"
+                      disabled={readOnly}
+                      onClick={() => setEmojiOpen((v) => !v)}
+                      title="Emoji"
+                      aria-label="Emoji"
+                      data-testid="chat-emoji-toggle"
+                      className={`gt-btn-secondary inline-flex items-center justify-center p-2 text-xs cursor-pointer disabled:opacity-50 ${
+                        emojiOpen ? 'border-[var(--accent)] text-[var(--accent)]' : ''
+                      }`}
+                    >
+                      <Smile size={15} />
+                    </button>
+                    {emojiOpen && (
+                      <div className="absolute bottom-12 left-0 z-30 w-[236px] p-2 rounded-[var(--radius-sm)] border border-[var(--border-strong)] bg-[var(--popover-bg)] shadow-2xl grid grid-cols-6 gap-1">
+                        {['👍', '🙏', '✈️', '✅', '❤️', '😊', '🔥', '📄', '💰', '⭐', '🤝', '📍', '🕒', '📞', '🎉', '👌', '👏', '💬', '🛂', '🏨', '📅', '🧳', '✨', '⚡'].map((em) => (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={() => {
+                              setReply((prev) => `${prev}${em}`);
+                              setEmojiOpen(false);
+                              composerRef.current?.focus();
+                            }}
+                            className="h-8 rounded hover:bg-white/10 text-base flex items-center justify-center cursor-pointer transition-transform hover:scale-110"
+                          >
+                            {em}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <input
                     ref={composerRef}
                     type="text"

@@ -18,6 +18,7 @@ import { FlightRoutesLayer } from '../components/FlightRoutesLayer';
 import { AmbientCanvasLayer, CANVAS_LAYER_IDS } from '../components/AmbientCanvasLayer';
 import { AmbientCssLayer } from '../components/AmbientCssLayer';
 import { RealScenePhotoLayer } from '../components/RealScenePhotoLayer';
+import { LiveWeatherBackground } from '../components/LiveWeatherBackground';
 import { getRealScenePhoto } from '../components/canvas/realPhotos';
 
 export interface UserProfile {
@@ -586,6 +587,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               </>
             ) : (
               activeBgLayers.map((layerId, idx) => {
+                if (layerId === 'live_weather') {
+                  return <LiveWeatherBackground key={layerId} blur={design.blur} blend={idx > 0} />;
+                }
                 if (getRealScenePhoto(layerId)) {
                   return <RealScenePhotoLayer key={layerId} id={layerId} blur={design.blur} blend={idx > 0} />;
                 }
